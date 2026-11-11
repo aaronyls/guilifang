@@ -570,3 +570,44 @@ export function cellIndexAt(cb, mx, my) {
 export function countOpenCells(cb) {
   return cb.cells.filter((c) => c.type === 'open').length;
 }
+
+/* ---------- 异形柜轮廓生成器（M2） ----------
+ * 坐标口径与 outline 一致：柜身局部 mm、原点=柜身左上、y 轴向下。
+ * 顶点列方向统一为「顺时针（y 向下）：左上 → 右上 → 右下 → 左下」，
+ * 与 makeRectOutline 同向，避免 outlineArea 符号翻转 / 拐角圆角偏移。
+ */
+
+/** 矩形轮廓：左上 → 右上 → 右下 → 左下（顺时针，y 向下） */
+export function makeRectOutline(w, h) {
+  const W = Math.max(0, Number(w) || 0);
+  const H = Math.max(0, Number(h) || 0);
+  return [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: H }, { x: 0, y: H }];
+}
+
+const OUTLINE_CORNERS = ['tl', 'tr', 'br', 'bl'];
+
+/**
+ * 矩形 + 指定角圆角（其它三角保持直角）
+ * @param {number} w 宽
+ * @param {number} h 高
+ * @param {number} r 圆角半径（mm；0/负值 = 纯矩形；实际退让距离由 geometry 按 0.45×边长夹住）
+ * @param {'tl'|'tr'|'br'|'bl'} corner 圆角所在角，缺省右上（圆弧转角柜立面）
+ */
+export function makeRoundCornerOutline(w, h, r, corner = 'tr') {
+  const pts = makeRectOutline(w, h);
+  const idx = OUTLINE_CORNERS.indexOf(corner);
+  if (idx < 0) return pts; // 非法角名按直角处理，别让坏参数把轮廓带崩
+  const rr = Math.max(0, Number(r) || 0);
+  if (rr > 0) pts[idx].r = rr;
+  return pts;
+}
+
+/** 圆弧转角柜立面轮廓 = 右上角圆角（柜体靠 cabinet.rotation 摆到墙角） */
+export function makeCornerOutline(w, h, r) {
+  return makeRoundCornerOutline(w, h, r, 'tr');
+}
+
+/** 斜接柜轮廓：立面仍是矩形（斜边由 cabinet.rotation 表达，M2 口径） */
+export function makeDiagonalOutline(w, h) {
+  return makeRectOutline(w, h);
+}

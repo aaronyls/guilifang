@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import { S, PAD } from '../core/constants.js';
+import { floorplanViewport } from '../core/render2d.js';
 import Canvas2D from './Canvas2D.vue';
 import Canvas3D from './Canvas3D.vue';
 import CtxToolbar from './CtxToolbar.vue';
@@ -29,10 +30,16 @@ let ro = null;
 function fitScale() {
   const el = scrollEl.value;
   if (!el) return 1;
-  const vbW = store.wall.w * S + PAD * 2;
-  const vbH = store.wall.h * S + PAD * 2;
   const cw = Math.max(200, el.clientWidth - 28);
   const ch = Math.max(200, el.clientHeight - 28);
+  /* M2 平面图：取景按「所有墙段包围盒 + 墙厚 + padding」，viewBox 单位=mm，
+   * 不能再按活动墙的 w/h 算（会切掉别的墙）。 */
+  if (store.canvasMode === 'floorplan') {
+    const vp = floorplanViewport(store.room);
+    if (vp && vp.vbW > 0 && vp.vbH > 0) return Math.min(cw / vp.vbW, ch / vp.vbH);
+  }
+  const vbW = store.wall.w * S + PAD * 2;
+  const vbH = store.wall.h * S + PAD * 2;
   return Math.min(1, cw / vbW, ch / vbH);
 }
 
@@ -65,8 +72,26 @@ onBeforeUnmount(() => {
   if (ro) ro.disconnect();
   window.removeEventListener('resize', applyFit);
 });
-/* 墙面尺寸变了要重新适配 */
-watch(() => [store.wall.w, store.wall.h], () => nextTick(applyFit));
+/* 视图切换 / 墙数 / 空间变化 → 重新适配取景 */
+watch(
+  () => [store.canvasMode, store.wallCount, store.currentCanvas],
+  () => nextTick(applyFit),
+);
+/* 墙面尺寸变化 → 立面重新适配。
+ * 平面图里不能跟：拖端点会连续改墙长，重算 zoom 会让「屏幕 → mm」比例
+ * 在拖拽中反复变化，形成缩放正反馈（墙长会直接冲上 20000 上限）。 */
+watch(
+  () => [store.wall.w, store.wall.h],
+  () => {
+    if (store.canvasMode === 'floorplan' || store.drag) return;
+    nextTick(applyFit);
+  },
+);
+/* 平面图拖拽结束后再按新取景适配一次 */
+watch(
+  () => store.drag,
+  (d) => { if (!d && store.canvasMode === 'floorplan') nextTick(applyFit); },
+);
 
 </script>
 

@@ -601,6 +601,9 @@ async (page) => {
     const onWall = s.room.cabinets.filter((c) => c.wallId === activeId);
     const src = onWall[onWall.length - 1];
     if (!src) return { ok: false, err: '活动墙上没有可复制的柜体' };
+    /* M2 起 addWall() 默认长 3000（链式 L 型），墙 B 可能已被 G4/G14.1 占满 →
+     * 复制会按设计返回 []（「墙面已没有足够空位」）。这里先把活动墙加长，保证有空位。 */
+    if (typeof s.setWallProp === 'function') s.setWallProp(activeId, 'length', 9000);
     s.setSelection({ type: 'cabinet', id: src.id });
     /* 先给原件一个 rotation=45：验证副本继承 rotation，同时 outline 仍保持 null */
     if (typeof s.setCabinetRotation === 'function') s.setCabinetRotation(src.id, 45);

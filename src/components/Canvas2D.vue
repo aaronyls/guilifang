@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import {
-  renderWallSVG, blockHandles, genBtnRect, cabMoveHandle,
+  renderWallSVG, renderFloorplanSVG, blockHandles, genBtnRect, cabMoveHandle,
   hitDivider, hitCellHandle, cabOrigin, bodyOrigin, hitDecor, hitDecorAnywhere, pickAt2D,
 } from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
@@ -16,9 +16,17 @@ const store = useDesignStore();
 const stageEl = ref(null);
 const cursor = ref('default');
 
-const svgString = computed(() => renderWallSVG(
-  store.wall, store.theme, store.selection, store.styleIdx,
-  { grid: store.showGrid, snapLines: store.snapLines, doors: store.showDoors, hover: store.hover },
+/* 2D 画布两种视图（M2）：
+ *   elevation = 单墙立面（原逻辑，一字不动）
+ *   floorplan = 多墙平面图（俯视，viewBox 单位 = mm）
+ * 组件层只做「按模式取渲染结果 + 指针换算」，平面图的绘制细节全在 render2d。 */
+const svgString = computed(() => (
+  store.canvasMode === 'floorplan'
+    ? renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, { grid: store.showGrid })
+    : renderWallSVG(
+      store.wall, store.theme, store.selection, store.styleIdx,
+      { grid: store.showGrid, snapLines: store.snapLines, doors: store.showDoors, hover: store.hover },
+    )
 ));
 
 /* 统一的选中入口：Shift 点击 = 加入/移出多选 */
@@ -45,6 +53,123 @@ function toCanvas(ev, svg) {
   return { mx: ((ev.clientX - rect.left) * vbW) / rect.width, my: ((ev.clientY - rect.top) * vbH) / rect.height };
 }
 
+/* 保存屏幕 → SVG 用户坐标的变换（拖拽期间冻结用） */
+function captureCTM(svg) {
+  try {
+    const m = svg && svg.getScreenCTM && svg.getScreenCTM();
+    if (m) return { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f };
+  } catch (e) { /* 忽略，回退 */ }
+  return null;
+}
+
+function ptFromMatrix(ev, m) {
+  if (!m) return null;
+  try {
+    const inv = new DOMMatrix([m.a, m.b, m.c, m.d, m.e, m.f]).inverse();
+    const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(inv);
+    if (Number.isFinite(p.x) && Number.isFinite(p.y)) return { x: p.x, y: p.y };
+  } catch (e) { /* 忽略，回退 */ }
+  return null;
+}
+
+/* ================= M2 平面图交互 =================
+ * 平面图 SVG 的 viewBox 单位就是 mm，所以指针换算必须用 CTM 反变换；
+ * 立面那套「rect.width / viewBox 宽」的比例换算在这里不成立（vbW 是 mm 不是 px）。
+ * 平面图分支一律早退，绝不进入立面的命中/拖拽逻辑。 */
+function floorplanPt(ev, svg) {
+  const viaCtm = ptFromMatrix(ev, captureCTM(svg));
+  if (viaCtm) return viaCtm;
+  /* 回退：按 preserveAspectRatio=xMidYMid meet 等比换算（含上下/左右留白） */
+  const vb = svg && svg.viewBox && svg.viewBox.baseVal;
+  const rect = svg && svg.getBoundingClientRect();
+  if (!vb || !rect || !rect.width || !rect.height) return null;
+  const scale = Math.min(rect.width / vb.width, rect.height / vb.height);
+  if (!scale) return null;
+  const ox = rect.left + (rect.width - vb.width * scale) / 2;
+  const oy = rect.top + (rect.height - vb.height * scale) / 2;
+  return { x: vb.x + (ev.clientX - ox) / scale, y: vb.y + (ev.clientY - oy) / scale };
+}
+
+function floorplanTarget(ev) {
+  const t = ev && ev.target;
+  if (!t || typeof t.closest !== 'function') return { wallEl: null, endEl: null, cabEl: null };
+  const endEl = t.closest('[data-wall-end]');
+  const wallEl = t.closest('[data-wall]');
+  const cabEl = t.closest('[data-cab]');
+  if (endEl) return { wallEl, endEl, cabEl };
+  /* 共享角点处：后画的墙「透明加宽命中线」会盖住前一面墙的端点手柄
+   * （渲染顺序决定的），直接看 ev.target 会拖不动转角。这里用 elementsFromPoint
+   * 取该点全部元素，手柄优先命中 —— 视觉上手柄就在最上层，交互应与视觉一致。 */
+  if (typeof document.elementsFromPoint === 'function') {
+    const list = document.elementsFromPoint(ev.clientX, ev.clientY) || [];
+    const hit = list.find((el) => el && el.hasAttribute && el.hasAttribute('data-wall-end'));
+    if (hit) return { wallEl: hit.closest('[data-wall]'), endEl: hit, cabEl };
+  }
+  return { wallEl, endEl: null, cabEl };
+}
+
+function selectWall(wallId) {
+  if (!wallId) return;
+  store.selectWall(wallId);
+  store.setSelection({ type: 'wall', wallId });
+}
+
+/* 平面图 pointerdown：
+ *  端点手柄 → 拖拽改墙长/朝向（按下时提交一次快照，热路径 noCommit）
+ *  墙体/标注 → 选中该墙；柜体/预留块 → 选中对应对象；空白 → 清回墙面选择 */
+function onFloorplanDown(ev) {
+  const { wallEl, endEl, cabEl } = floorplanTarget(ev);
+  const end = endEl && endEl.getAttribute('data-wall-end');
+  if (end && wallEl) {
+    const wallId = wallEl.getAttribute('data-wall');
+    if (!wallId) return;
+    store.commit();
+    /* 拖拽期间冻结「屏幕 → mm」变换：平面图 viewBox 会随墙长变化重新取景
+     * （SVG 宽度=mm 值，flex 居中会平移画布），用实时的 CTM 逐帧换算会形成
+     * 坐标反馈、墙长被放大数倍。冻结后指针位移与 mm 位移 1:1 对应。
+     * 直接写 drag 而不走 setDrag()：setDrag 在「无拖拽→有拖拽」时也会自动 commit，
+     * 会让一次端点拖拽压进两条重复撤销记录。整段拖拽只应进一条。 */
+    store.drag = { type: 'wallEnd', wallId, end, ctm: captureCTM(svgEl()) };
+    cursor.value = 'grabbing';
+    return;
+  }
+  if (wallEl) {
+    selectWall(wallEl.getAttribute('data-wall'));
+    return;
+  }
+  if (cabEl) {
+    const id = cabEl.getAttribute('data-cab');
+    const isCabinet = !!(id && (store.room.cabinets || []).some((c) => c.id === id));
+    if (id) { store.setSelection({ type: isCabinet ? 'cabinet' : 'block', id }); return; }
+  }
+  store.setSelection({ type: 'wall' });
+}
+
+function onFloorplanMove(ev, svg) {
+  const drag = store.drag;
+  if (drag && drag.type === 'wallEnd') {
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    store.moveWallEndpoint(drag.wallId, drag.end, pt, { noCommit: true });
+    cursor.value = 'grabbing';
+    return;
+  }
+  /* 无拖拽：端点给抓手，墙体/柜体给手型 */
+  const { wallEl, endEl, cabEl } = floorplanTarget(ev);
+  cursor.value = endEl ? 'grab' : ((wallEl || cabEl) ? 'pointer' : 'default');
+}
+
+/* 双击墙体 → 选中并回到该墙立面（平板现场快切视图） */
+function onDblClick(ev) {
+  if (store.canvasMode !== 'floorplan') return;
+  const { wallEl } = floorplanTarget(ev);
+  if (!wallEl) return;
+  const wallId = wallEl.getAttribute('data-wall');
+  if (!wallId) return;
+  selectWall(wallId);
+  store.setCanvasMode('elevation');
+}
+
 function resizeBlock(b, drag, dx, dy, wall) {
   const o = drag.orig;
   let x = o.x, y = o.y, w = o.w, h = o.h;
@@ -67,6 +192,8 @@ function resizeBlock(b, drag, dx, dy, wall) {
 function onMouseDown(ev) {
   if (ev.button !== 0) return;
   ev.preventDefault();
+  /* 平面图分支早退：不进入立面的任何命中/拖拽逻辑 */
+  if (store.canvasMode === 'floorplan') { onFloorplanDown(ev); return; }
   const svg = svgEl();
   if (!svg) return;
   const { mx, my } = toCanvas(ev, svg);
@@ -175,6 +302,8 @@ function onMouseDown(ev) {
 function onMouseMove(ev) {
   const svg = svgEl();
   if (!svg) return;
+  /* 平面图分支早退：立面的悬停轮廓/吸附/拖拽一律不参与 */
+  if (store.canvasMode === 'floorplan') { onFloorplanMove(ev, svg); return; }
   const { mx, my } = toCanvas(ev, svg);
   const drag = store.drag;
 
@@ -273,6 +402,8 @@ function onMouseMove(ev) {
 /* ---------- 从预置面板拖入装饰品 ---------- */
 function onDragOver(ev) {
   ev.preventDefault();
+  /* 平面图没有「落进柜内陈设」的语义：不接收拖放，避免按立面坐标算错位置 */
+  if (store.canvasMode === 'floorplan') { ev.dataTransfer.dropEffect = 'none'; return; }
   ev.dataTransfer.dropEffect = 'copy';
   cursor.value = 'copy';
 }
@@ -284,6 +415,7 @@ function onDragLeave() {
 function onDrop(ev) {
   ev.preventDefault();
   cursor.value = 'default';
+  if (store.canvasMode === 'floorplan') return;
   const raw = ev.dataTransfer.getData('application/x-decor') || ev.dataTransfer.getData('text/plain');
   const item = DECOR_BY_ID[raw];
   if (!item) return;
@@ -340,6 +472,7 @@ onBeforeUnmount(() => {
     :style="{ transform: 'scale(' + store.zoom + ')', cursor }"
     v-html="svgString"
     @pointerdown="onMouseDown"
+    @dblclick="onDblClick"
     @dragover="onDragOver"
     @dragleave="onDragLeave"
     @drop="onDrop"
@@ -356,5 +489,13 @@ onBeforeUnmount(() => {
   display: block;
   box-shadow: 0 3px 18px rgba(0, 0, 0, 0.1);
   border-radius: 2px;
+}
+/* 平面图 SVG 自带 style="max-width:100%;max-height:100%"：它的 width/height 是
+ * mm 数值（如 4520px），被 max-* 夹住会压扁 viewport（preserveAspectRatio 再缩一次，
+ * 平面图会缩成很窄一条）。缩放统一交给 CanvasPanel 的 fitScale + 根 div 的
+ * transform: scale(zoom)，这里必须把这两个响应式上限去掉。 */
+.canvas-stage :deep(svg[viewBox]) {
+  max-width: none !important;
+  max-height: none !important;
 }
 </style>

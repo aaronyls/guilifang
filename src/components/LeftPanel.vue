@@ -261,6 +261,23 @@ function delLayer(target, cb, cell) {
         </div>
 
         <template v-if="isOpen('root')">
+          <!-- 墙面列表（M2）：当前空间的全部墙段；点行切换活动墙 / 选中墙。
+               注意不要加 .row 类：旧回归按「.layer-tree .row 数 - 1」校验每行都有删除按钮，
+               墙面行按设计没有删除按钮，加了会破坏既有断言。视觉样式见下方 .wall-row。 -->
+          <div
+            v-for="(w, wi) in store.room.walls"
+            :key="'wall:' + w.id"
+            class="wall-row"
+            :data-wall-row="w.id"
+            :class="{ active: store.activeWallId === w.id }"
+            :title="`${w.name} · ${Math.round(w.length)} mm（点击切换这面墙）`"
+            @click="store.selectWall(w.id)"
+          >
+            <span class="ic wall"></span>
+            <span class="nm">{{ w.name }}<i v-if="wi === 0 && store.wallCount > 1" class="first-tag">首墙</i></span>
+            <span class="len">{{ Math.round(w.length) }} mm</span>
+          </div>
+
           <!-- 预留块 -->
           <div
             v-for="b in store.wall.blocks"
@@ -557,6 +574,58 @@ function delLayer(target, cb, cell) {
 .layer-tree .row .ey svg { width: 13px; height: 13px; }
 .layer-tree .row .ey:hover { background: var(--hover-bg); color: var(--primary); }
 .layer-tree .row .ey.off { color: var(--danger); opacity: 0.85; }
+
+/* M2 墙面行：墙名 + 长度 mm，活动墙用选中态高亮。
+ * 独立于 .row（见模板注释），样式对齐 .row.lvl2 的视觉 token。 */
+.layer-tree .wall-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px 4px 18px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.layer-tree .wall-row:hover { background: var(--hover-bg); }
+.layer-tree .wall-row.active { background: var(--active-bg); color: var(--primary); }
+.layer-tree .wall-row .ic {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, #cfd6df, #b9c2cf);
+  flex-shrink: 0;
+}
+.layer-tree .wall-row .nm {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 3px;
+  padding: 0 2px;
+  margin: 0 -2px;
+}
+.layer-tree .wall-row .len {
+  font-size: 10.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.layer-tree .wall-row.active .len { color: var(--primary); }
+.layer-tree .wall-row .first-tag {
+  font-style: normal;
+  font-size: 9px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--hover-bg);
+  color: var(--text-3);
+  flex-shrink: 0;
+}
 
 /* 图层更名 / 删除：删除按 hover 出现，眼睛常驻（它是状态不是动作） */
 .layer-tree .row .nm { border-radius: 3px; padding: 0 2px; margin: 0 -2px; outline: none; }

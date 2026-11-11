@@ -358,6 +358,8 @@ export const useDesignStore = defineStore('design', {
       selection: { type: 'wall' }, // wall | block | cabinet | board | divider | multi
       hover: null,                // 鼠标悬停对象：{ type, id, decorId? }（只做浅色轮廓，不进历史）
       viewMode: '2d',
+      /* M2：2D 画布的两种视图 —— elevation=单墙立面（现状）；floorplan=多墙平面图（俯视） */
+      canvasMode: 'elevation',
       zoom: 1,
       drag: null,
       snapLines: [],           // 拖动时命中的吸附参考线
@@ -408,6 +410,17 @@ export const useDesignStore = defineStore('design', {
     activeWall: (state) => {
       const r = state.canvases[state.currentCanvas];
       return r && Array.isArray(r.walls) ? r.walls[r.activeWallIdx || 0] || null : null;
+    },
+    /* M2 视图状态与墙体辅助 */
+    isFloorplan: (state) => state.canvasMode === 'floorplan',
+    wallCount: (state) => {
+      const r = state.canvases[state.currentCanvas];
+      return r && Array.isArray(r.walls) ? r.walls.length : 0;
+    },
+    activeWallId: (state) => {
+      const r = state.canvases[state.currentCanvas];
+      const seg = r && Array.isArray(r.walls) ? r.walls[r.activeWallIdx || 0] : null;
+      return seg ? seg.id : null;
     },
     /* 兼容 getter（M1 核心决策）：
      * - 单墙 room → 直接返回 room 本体（身份稳定，187 项回归 + QA ~50 处直写零破坏）
@@ -554,6 +567,8 @@ export const useDesignStore = defineStore('design', {
       const n = this.canvases.length + 1;
       this.canvases.push(newRoom(n));
       this.currentCanvas = this.canvases.length - 1;
+      /* 新空间只有一面墙 → 平面图无意义，回到立面 */
+      this.canvasMode = 'elevation';
       this.selection = { type: 'wall' };
       this.drag = null;
     },
@@ -562,6 +577,8 @@ export const useDesignStore = defineStore('design', {
       /* 切走前先把镜像写回旧空间的墙段，避免尺寸漂移 */
       this._syncActiveWallFromMirror();
       this.currentCanvas = i;
+      /* 目标空间是单墙 → 强制回立面（D2：单墙不提供平面图入口） */
+      if (this.wallCount <= 1) this.canvasMode = 'elevation';
       this.selection = { type: 'wall' };
       this.drag = null;
     },
@@ -575,39 +592,137 @@ export const useDesignStore = defineStore('design', {
       if (Array.isArray(room.walls) && room.walls.length === 1) room.walls[0].name = room.name;
     },
 
-    /* ---------- 多墙体（M1 数据地基；平面图/3D 在 M2/M3 接入） ---------- */
+    /* ---------- 多墙体（M1 数据地基；M2 接入平面图） ---------- */
     _activeWallId() {
-      const r = this.room;
-      const seg = r && Array.isArray(r.walls) ? r.walls[r.activeWallIdx || 0] : null;
-      return seg ? seg.id : null;
+      return this.activeWallId;
     },
-    /* 新增墙段并切为活动墙。P0 正交默认：angle=0，起点由平面图（M2）维护。 */
+    /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面 */
+    setCanvasMode(m) {
+      const next = m === 'floorplan' ? 'floorplan' : 'elevation';
+      if (next === this.canvasMode) return next;
+      if (next === 'floorplan' && this.wallCount <= 1) return this.canvasMode;
+      this.canvasMode = next;
+      this.drag = null;
+      this.hover = null;
+      return next;
+    },
+    /* 选中某面墙（平面图 / 左侧栏点选）：切活动墙 + 选中态 */
+    selectWall(wallIdOrIdx) {
+      const room = this.room;
+      if (!Array.isArray(room.walls)) return null;
+      const idx = typeof wallIdOrIdx === 'number'
+        ? wallIdOrIdx
+        : room.walls.findIndex((s) => s.id === wallIdOrIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= room.walls.length) return null;
+      this.switchActiveWall(idx);
+      this.selection = { type: 'wall', wallId: room.walls[idx].id };
+      return room.walls[idx];
+    },
+    /* 新增墙段并切为活动墙：默认接在最后一面墙末端、转 90°（形成 L/U 型） */
     addWall(opts = {}) {
       const room = this.room;
       this.commit();
-      const cur = room.walls[room.activeWallIdx || 0] || room.walls[0];
+      const last = room.walls[room.walls.length - 1] || room.walls[0];
       let maxN = 0;
       room.walls.forEach((s) => {
         const m = /^w(\d+)$/.exec(s.id || '');
         if (m) maxN = Math.max(maxN, Number(m[1]));
       });
+      const lastAngle = Number(last && last.angle) || 0;
+      const la = (lastAngle * Math.PI) / 180;
+      const lastEnd = {
+        x: Math.round((Number(last && last.x) || 0) + (Number(last && last.length) || 0) * Math.cos(la)),
+        y: Math.round((Number(last && last.y) || 0) + (Number(last && last.length) || 0) * Math.sin(la)),
+      };
       const seg = {
         ...makeWall(
           'w' + (maxN + 1),
-          opts.length != null ? opts.length : (cur && cur.length) || ROOM_W,
-          opts.height != null ? opts.height : (cur && cur.height) || ROOM_H,
+          opts.length != null ? opts.length : 3000,
+          opts.height != null ? opts.height : ((last && last.height) || ROOM_H),
           opts.name || `墙 ${room.walls.length + 1}`,
         ),
-        angle: opts.angle != null ? opts.angle : 0,
-        x: opts.x != null ? opts.x : 0,
-        y: opts.y != null ? opts.y : 0,
-        thickness: opts.thickness != null ? opts.thickness : ((cur && cur.thickness) || WALL_THICKNESS),
+        angle: opts.angle != null ? opts.angle : ((lastAngle + 90) % 360 + 360) % 360,
+        x: opts.x != null ? opts.x : lastEnd.x,
+        y: opts.y != null ? opts.y : lastEnd.y,
+        thickness: opts.thickness != null ? opts.thickness : ((last && last.thickness) || WALL_THICKNESS),
       };
       room.walls.push(seg);
       room.activeWallIdx = room.walls.length - 1;
       this._applyActiveWall(seg);
-      this.selection = { type: 'wall' };
+      this.canvasMode = 'floorplan';
+      this.selection = { type: 'wall', wallId: seg.id };
       this.drag = null;
+      return seg;
+    },
+    /* M2：平面图拖墙端点。
+     * - end：方向按 0/90 吸附（偏离 ≤8°），长度沿方向投影取 10mm
+     * - start：终点固定，反向求长度与角度；上一面墙的终点跟随（共享角点联动，只改长度）
+     * - opts.noCommit：拖拽热路径不逐帧进撤销栈（指针按下时由 UI 调一次 commit） */
+    moveWallEndpoint(wallId, end, pt, opts = {}) {
+      const room = this.room;
+      const walls = room.walls || [];
+      const i = walls.findIndex((s) => s.id === wallId);
+      if (i < 0 || !pt) return null;
+      const seg = walls[i];
+      if (!opts.noCommit) this.commit();
+      const start = { x: Number(seg.x) || 0, y: Number(seg.y) || 0 };
+      const angle = Number(seg.angle) || 0;
+      const ar = (angle * Math.PI) / 180;
+      const oldEnd = {
+        x: start.x + (Number(seg.length) || 0) * Math.cos(ar),
+        y: start.y + (Number(seg.length) || 0) * Math.sin(ar),
+      };
+      const snapAngle = (raw, current) => {
+        /* 只在吸附容差内改角度：0/45/90/…（D4 P0 正交偏好）。
+         * 偏离 >8° 时保持原角度、只按投影改长度 —— 否则用户侧向拖一下
+         * 就会把 L 型墙拧成 78° 这种尴尬角度。 */
+        const nearest = Math.round(raw / 45) * 45;
+        const diff = Math.abs((((raw - nearest) % 360) + 540) % 360 - 180);
+        const cur = Number(current) || 0;
+        return diff <= 8 ? ((nearest % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
+      };
+      if (end === 'end') {
+        const ang = snapAngle((Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI, angle);
+        const nar = (ang * Math.PI) / 180;
+        let len = Math.round(((pt.x - start.x) * Math.cos(nar) + (pt.y - start.y) * Math.sin(nar)) / 10) * 10;
+        len = Math.max(300, Math.min(20000, len));
+        seg.angle = ang;
+        seg.length = len;
+        const newEnd = { x: start.x + len * Math.cos(nar), y: start.y + len * Math.sin(nar) };
+        /* 共享角点：下一面墙原来起点就在旧终点 → 跟着挪（保持它自己的角度） */
+        const next = walls[i + 1];
+        if (next && Math.hypot((Number(next.x) || 0) - oldEnd.x, (Number(next.y) || 0) - oldEnd.y) <= 2) {
+          next.x = Math.round(newEnd.x);
+          next.y = Math.round(newEnd.y);
+        }
+      } else {
+        const ang = snapAngle((Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI, angle);
+        const nar = (ang * Math.PI) / 180;
+        let len = Math.round(Math.hypot(oldEnd.x - pt.x, oldEnd.y - pt.y) / 10) * 10;
+        len = Math.max(300, Math.min(20000, len));
+        seg.angle = ang;
+        seg.length = len;
+        seg.x = Math.round(oldEnd.x - len * Math.cos(nar));
+        seg.y = Math.round(oldEnd.y - len * Math.sin(nar));
+        /* 共享角点：上一面墙原来终点就在旧起点 → 只改它的长度（角度不变） */
+        const prev = walls[i - 1];
+        if (prev) {
+          const pa = ((Number(prev.angle) || 0) * Math.PI) / 180;
+          const prevEnd = {
+            x: (Number(prev.x) || 0) + (Number(prev.length) || 0) * Math.cos(pa),
+            y: (Number(prev.y) || 0) + (Number(prev.length) || 0) * Math.sin(pa),
+          };
+          if (Math.hypot(prevEnd.x - start.x, prevEnd.y - start.y) <= 2) {
+            const d = (Number(seg.x) - (Number(prev.x) || 0)) * Math.cos(pa)
+              + (Number(seg.y) - (Number(prev.y) || 0)) * Math.sin(pa);
+            prev.length = Math.max(300, Math.min(20000, Math.round(d)));
+          }
+        }
+      }
+      if (i === (room.activeWallIdx || 0)) {
+        room.w = seg.length;
+        room.h = seg.height;
+      }
       return seg;
     },
     /* 切换当前立面编辑的墙（先把旧墙的镜像尺寸写回） */

@@ -115,3 +115,297 @@ export function resolvePosition(wall, obj, nx, ny) {
   }
   return { x: Math.round(x), y: Math.round(y) };
 }
+
+/* =============================================================
+ * 异形轮廓（outline，M2；SCHEMA 3 已预留 cabinet.outline 数据位）
+ *
+ * 轮廓 = 柜身局部毫米坐标下的有序顶点列 [{x, y, r?}, ...]，首尾自动闭合：
+ *   x/y  = 顶点坐标（原点 = 柜身左上，y 轴向下，与 2D 立面一致）
+ *   r    = 该顶点的圆角半径（缺省 / 0 = 直角）
+ * 既有 5 个矩形函数保持不变；本段全部是纯函数，不改入参。
+ *
+ * 圆角是「报价粗估」精度（P0）的近似，不是精确圆弧：
+ *   沿两条相邻边各退 d = min(r, 0.45 × 边长A, 0.45 × 边长B)，
+ *   中间用二次贝塞尔（控制点 = 顶点）近似 1/4 圆，再按 16 段 de Casteljau 采样。
+ *   该二次贝塞尔弧中点比真实圆弧外凸约 6%·r（r=300 时约 18mm）；
+ *   切角面积比真实 1/4 圆少约 4.8%·r²（r=300 时约 4.3e3 mm²），
+ *   占 1000×2400 整柜面积仅约 0.18%，远小于 1% 报价容差；
+ *   M3 需要按真实圆弧开料/建模时再换参数方程。
+ * 非法输入一律安全降级：outlinePoints → []、outlineArea → 0、
+ *   pointInOutline → false、outlineToSvgPath → ''、outlineBounds → 零矩形。
+ * ============================================================= */
+
+const OUTLINE_EPS = 1e-9;
+const OUTLINE_SAMPLES = 16;
+
+/* 清洗点列：去非法顶点 / 连续重复点 / 尾部重复首点；有效点 < 3 → null */
+function sanitizeOutline(outline) {
+  if (!Array.isArray(outline) || outline.length < 3) return null;
+  const pts = [];
+  for (const p of outline) {
+    if (!p || typeof p !== 'object') return null;
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    const q = { x: p.x, y: p.y };
+    if (Number.isFinite(p.r) && p.r > 0) q.r = p.r;
+    const last = pts[pts.length - 1];
+    if (last && Math.abs(last.x - q.x) < OUTLINE_EPS && Math.abs(last.y - q.y) < OUTLINE_EPS) continue;
+    pts.push(q);
+  }
+  while (pts.length >= 2) {
+    const a = pts[0];
+    const b = pts[pts.length - 1];
+    if (Math.abs(a.x - b.x) < OUTLINE_EPS && Math.abs(a.y - b.y) < OUTLINE_EPS) pts.pop();
+    else break;
+  }
+  return pts.length >= 3 ? pts : null;
+}
+
+const lerpPoint = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+/* 二次贝塞尔按 n 段等参采样：de Casteljau 两次线性插值（与展开式等价） */
+function quadSample(p0, c, p2, n) {
+  const out = [p0];
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    out.push(lerpPoint(lerpPoint(p0, c, t), lerpPoint(c, p2, t), t));
+  }
+  return out;
+}
+
+/* 单个顶点的圆角：退让起点 p0、终点 p2，控制点 = 顶点本身；直角返回 null */
+function cornerArc(v, prev, next, samples) {
+  const r = Number.isFinite(v.r) && v.r > 0 ? v.r : 0;
+  if (!r) return null;
+  const la = Math.hypot(prev.x - v.x, prev.y - v.y);
+  const lb = Math.hypot(next.x - v.x, next.y - v.y);
+  if (la < OUTLINE_EPS || lb < OUTLINE_EPS) return null;
+  /* 0.45 上限：相邻两个圆角之间至少留 10% 的直边，不会互相吃掉 */
+  const d = Math.min(r, 0.45 * la, 0.45 * lb);
+  if (!(d > OUTLINE_EPS)) return null;
+  const p0 = { x: v.x + ((prev.x - v.x) / la) * d, y: v.y + ((prev.y - v.y) / la) * d };
+  const p2 = { x: v.x + ((next.x - v.x) / lb) * d, y: v.y + ((next.y - v.y) / lb) * d };
+  const n = Math.max(1, Math.min(64, Math.round(Number(samples) || OUTLINE_SAMPLES)));
+  return { p0, p2, control: { x: v.x, y: v.y }, pts: quadSample(p0, { x: v.x, y: v.y }, p2, n) };
+}
+
+/**
+ * 轮廓 → 展开折线（圆角按 samples 段采样；闭合但不重复首点）
+ * 直角顶点 1 点；圆角顶点 = 退让起点 + (samples-1) 个弧内点 + 终点。
+ * @param {Array<{x:number,y:number,r?:number}>} outline
+ * @param {number} samples 每段圆角的贝塞尔采样段数（默认 16）
+ * @returns {Array<{x:number,y:number}>}
+ */
+export function outlinePoints(outline, samples = OUTLINE_SAMPLES) {
+  const pts = sanitizeOutline(outline);
+  if (!pts) return [];
+  const n = pts.length;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const v = pts[i];
+    const arc = cornerArc(v, pts[(i - 1 + n) % n], pts[(i + 1) % n], samples);
+    if (!arc) out.push({ x: v.x, y: v.y });
+    else for (const p of arc.pts) out.push({ x: p.x, y: p.y });
+  }
+  return out;
+}
+
+/**
+ * 轮廓 → SVG path 字符串（圆角输出 Q，其余 L；闭合 Z）
+ * @param {Array} outline 顶点列
+ * @param {number} ox 平移 x（变换后 = ox + x*k）
+ * @param {number} oy 平移 y
+ * @param {number} k 缩放系数
+ * @param {number} digits 坐标保留小数位（默认 2）
+ * @returns {string} 例：'M 0 0 L 900 0 L 900 2400 L 0 2400 Z'
+ */
+export function outlineToSvgPath(outline, ox = 0, oy = 0, k = 1, digits = 2) {
+  const pts = sanitizeOutline(outline);
+  if (!pts) return '';
+  const dx = Number(ox) || 0;
+  const dy = Number(oy) || 0;
+  const kk = Number.isFinite(Number(k)) ? Number(k) : 1;
+  const dg = Math.max(0, Math.min(6, Math.round(Number.isFinite(Number(digits)) ? Number(digits) : 2)));
+  const nf = (v) => {
+    const r = Number(v.toFixed(dg));
+    return String(Object.is(r, -0) ? 0 : r);
+  };
+  const xy = (p) => `${nf(dx + p.x * kk)} ${nf(dy + p.y * kk)}`;
+  const parts = [];
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const v = pts[i];
+    const arc = cornerArc(v, pts[(i - 1 + n) % n], pts[(i + 1) % n], OUTLINE_SAMPLES);
+    if (!arc) {
+      parts.push((parts.length ? 'L ' : 'M ') + xy(v));
+    } else {
+      parts.push((parts.length ? 'L ' : 'M ') + xy(arc.p0));
+      parts.push('Q ' + xy(arc.control) + ' ' + xy(arc.p2));
+    }
+  }
+  parts.push('Z');
+  return parts.join(' ');
+}
+
+/* 点是否落在线段上（含端点，容差 1e-6，用于边界命中） */
+function onSegment(px, py, a, b) {
+  const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+  if (Math.abs(cross) > 1e-6) return false;
+  const len2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+  if (len2 < OUTLINE_EPS) return Math.abs(px - a.x) < 1e-6 && Math.abs(py - a.y) < 1e-6;
+  const dot = (px - a.x) * (b.x - a.x) + (py - a.y) * (b.y - a.y);
+  return dot >= -1e-6 && dot <= len2 + 1e-6;
+}
+
+/**
+ * 点是否在轮廓内（射线法 + 边界命中；用展开折线判定）
+ * @returns {boolean} 非法轮廓 / 点数 < 3 / 非有限坐标 → false
+ */
+export function pointInOutline(outline, px, py) {
+  const pts = outlinePoints(outline);
+  if (!pts || pts.length < 3) return false;
+  const x = Number(px);
+  const y = Number(py);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    if (onSegment(x, y, pts[j], pts[i])) return true;
+  }
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i];
+    const b = pts[j];
+    if ((a.y > y) !== (b.y > y)) {
+      const xx = a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y);
+      if (x < xx) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/**
+ * 轮廓包围盒（含圆角采样点；圆角不会超出原直边，包围盒通常仍是原矩形）
+ * @returns {{x:number,y:number,w:number,h:number}} 非法 → 零矩形
+ */
+export function outlineBounds(outline) {
+  const pts = outlinePoints(outline);
+  if (!pts || !pts.length) return { x: 0, y: 0, w: 0, h: 0 };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+/**
+ * 轮廓面积（鞋带公式取绝对值；圆角按采样折线计入）
+ * @returns {number} 点数 < 3 / 非法 → 0
+ */
+export function outlineArea(outline) {
+  const pts = outlinePoints(outline);
+  if (!pts || pts.length < 3) return 0;
+  let sum = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return Math.abs(sum) / 2;
+}
+
+/**
+ * 多个轮廓的并集面积（报价用：重叠柜体不重复计面积）
+ * 算法：取所有轮廓 bbox 的并，按 y 以 5mm 步长扫描；
+ *   每条扫描线先按轮廓各自求 x 交点、奇数交点兜底后两两配对成区间，
+ *   再合并所有轮廓的区间求并集长度 × 该扫描条带高度。
+ * 圆角弧段已在 outlinePoints 内按折线采样，这里不再区分。
+ * @param {Array<Array>} outlines 轮廓数组
+ * @returns {number} 空/非法 → 0
+ */
+export function outlineUnionArea(outlines) {
+  const list = Array.isArray(outlines) ? outlines : [];
+  const polys = [];
+  for (const o of list) {
+    const pts = outlinePoints(o);
+    if (pts && pts.length >= 3) polys.push(pts);
+  }
+  if (!polys.length) return 0;
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const poly of polys) {
+    for (const p of poly) {
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  if (!(maxY - minY > OUTLINE_EPS)) return 0;
+
+  const STEP = 5; // 5mm 扫描步长：远高于「报价粗估」所需精度
+  let total = 0;
+  for (let y0 = minY; y0 < maxY - OUTLINE_EPS; y0 += STEP) {
+    const y1 = Math.min(maxY, y0 + STEP);
+    const yc = (y0 + y1) / 2;
+    const band = y1 - y0;
+    const spans = [];
+    for (const poly of polys) {
+      const xs = [];
+      const n = poly.length;
+      for (let i = 0; i < n; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % n];
+        /* 半开区间：水平边与「顶点正好落在扫描线」不会重复计数 */
+        if ((a.y <= yc && b.y > yc) || (b.y <= yc && a.y > yc)) {
+          xs.push(a.x + ((yc - a.y) / (b.y - a.y)) * (b.x - a.x));
+        }
+      }
+      if (xs.length < 2) continue;
+      xs.sort((m, q) => m - q);
+      if (xs.length % 2) xs.pop(); // 数值退化兜底：奇数交点丢弃末位
+      for (let i = 0; i + 1 < xs.length; i += 2) spans.push([xs[i], xs[i + 1]]);
+    }
+    if (!spans.length) continue;
+    spans.sort((a, b) => a[0] - b[0]);
+    let len = 0;
+    let s0 = spans[0][0];
+    let e0 = spans[0][1];
+    for (let i = 1; i < spans.length; i++) {
+      const s = spans[i][0];
+      const e = spans[i][1];
+      if (s <= e0 + OUTLINE_EPS) {
+        if (e > e0) e0 = e;
+      } else {
+        len += e0 - s0;
+        s0 = s;
+        e0 = e;
+      }
+    }
+    len += e0 - s0;
+    total += len * band;
+  }
+  return total;
+}
+
+/**
+ * 轮廓缩放/平移：返回新点列，绝不改原数组
+ *   新顶点 = (ox + x*k, oy + y*k)；圆角半径按 |k| 同比缩放（镜像时仍为正）
+ * @returns {Array<{x:number,y:number,r?:number}>}
+ */
+export function scaleOutline(outline, ox = 0, oy = 0, k = 1) {
+  if (!Array.isArray(outline)) return [];
+  const dx = Number(ox) || 0;
+  const dy = Number(oy) || 0;
+  const kk = Number.isFinite(Number(k)) ? Number(k) : 1;
+  const out = [];
+  for (const p of outline) {
+    if (!p || typeof p !== 'object' || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    const q = { x: dx + p.x * kk, y: dy + p.y * kk };
+    if (Number.isFinite(p.r) && p.r > 0) q.r = p.r * Math.abs(kk);
+    out.push(q);
+  }
+  return out;
+}
