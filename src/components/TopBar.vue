@@ -1,4 +1,4 @@
-<script setup>
+﻿<script setup>
 import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
@@ -8,26 +8,16 @@ const store = useDesignStore();
 const fileInput = ref(null);
 
 const canvasName = computed(() => store.wall.name);
-/* M2 多墙体：顶部显示「墙 N / 共 M 面」，多墙时才有意义 */
+/* 多墙体：顶部只保留墙位小字「墙 N / 共 M 面」。
+ * M2.2 起加墙/视图切换等「墙面操作区」全部移除，导航改由画布左上角 MiniPlan 承担。 */
 const wallCount = computed(() => store.wallCount);
 const wallInfo = computed(() => {
-  if (wallCount.value <= 1) return '';
+  const n = wallCount.value;
+  if (n <= 0) return '';
   const idx = ((store.room && store.room.activeWallIdx) || 0) + 1;
-  return `墙 ${idx} / 共 ${wallCount.value} 面`;
+  return `墙 ${idx} / 共 ${n} 面`;
 });
 
-/* M2：新增墙面 → 默认接在最后一面墙末端并自动切到平面图 */
-function onAddWall() {
-  const seg = store.addWall();
-  const nm = (seg && seg.name) || '墙面';
-  ElMessage.success(store.canvasMode === 'floorplan'
-    ? `已新增「${nm}」，已切到平面图`
-    : `已新增「${nm}」`);
-}
-
-function onSetMode(m) {
-  if (typeof store.setCanvasMode === 'function') store.setCanvasMode(m);
-}
 const saveText = computed(() => {
   if (store.noPersist) return '本地自动保存已关闭（?fresh=1）';
   if (!store.savedAt) return '尚未自动保存';
@@ -106,21 +96,6 @@ async function onRename() {
       <span class="meta">{{ store.wall.w }} × {{ store.wall.h }} mm</span>
       <span v-if="wallInfo" class="meta wall-info" data-role="wall-info">{{ wallInfo }}</span>
       <span class="save-dot" :class="{ off: store.noPersist }" :title="saveText"></span>
-    </div>
-
-    <button class="btn wall-add" data-role="add-wall" title="在当前墙末端按 90° 接续新增一面墙，并切到平面图"
-      @click="onAddWall">＋ 墙面</button>
-    <!-- M2.1：2D 三视图切换。顶视图单墙也可用（异形柜圆角编辑）；平面图需 ≥2 面墙 -->
-    <div class="mode-group" role="group" aria-label="2D 视图切换">
-      <button class="mbtn" :class="{ active: store.canvasMode === 'elevation' }"
-        :data-active="store.canvasMode === 'elevation' ? 'true' : null"
-        data-role="mode-elevation" title="立面视图" @click="onSetMode('elevation')">立面</button>
-      <button v-if="store.wallCount > 1" class="mbtn" :class="{ active: store.canvasMode === 'floorplan' }"
-        :data-active="store.canvasMode === 'floorplan' ? 'true' : null"
-        data-role="mode-floorplan" title="平面图视图" @click="onSetMode('floorplan')">平面图</button>
-      <button class="mbtn" :class="{ active: store.canvasMode === 'top' }"
-        :data-active="store.canvasMode === 'top' ? 'true' : null"
-        data-role="mode-top" title="顶视图：拖柜体四角调圆角（异形柜）" @click="onSetMode('top')">顶视</button>
     </div>
 
     <div class="vdiv"></div>
@@ -240,38 +215,6 @@ async function onRename() {
 .doc .meta { font-size: 10.5px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .doc .wall-info { color: var(--text-2); }
 
-/* M2 视图切换（分段按钮）*/
-.wall-add { color: var(--text-2); }
-.mode-group {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--input-bg);
-  flex-shrink: 0;
-}
-.mode-group .mbtn {
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
-}
-.mode-group .mbtn:hover { color: var(--text); }
-.mode-group .mbtn.active {
-  background: var(--panel);
-  border-color: var(--active-border);
-  color: var(--primary);
-  font-weight: 500;
-  box-shadow: var(--shadow-1);
-}
 .save-dot {
   width: 5px;
   height: 5px;

@@ -1,30 +1,35 @@
 /* =============================================================
- * R21 · 柜立方 M2/M2.1 专项回归（几何轮廓 / 平面图 / 多墙交互）
+ * R21 · 柜立方 M2/M2.1/M2.2 专项回归（几何轮廓 / 平面图 / 多墙交互）
  *
- * 覆盖 10 组契约（M2.1 改完后必须全绿）：
+ * 覆盖 10 组契约（M2.2 改完后必须全绿）：
  *  G1  几何库（/src/core/geometry.js 动态 import 后纯计算）
  *      outlinePoints / outlineToSvgPath / pointInOutline / outlineBounds
  *      / outlineArea / outlineUnionArea / scaleOutline
  *  G2  平面轮廓生成器（M2.1 口径：outline = 平面 footprint，x 沿墙、y 深度）
  *      makePlanOutline(w,d,radii) / cabinetPlanOutline(cb)
- *  G3  预置收敛（corner-arc 已移除）+ 顶视图拖角生成 cornerR/outline + 分格不受影响
+ *  G3  预置收敛（corner-arc 已移除）+ cornerR/outline 生成 + 分格不受影响
  *  G4  平面图渲染：renderFloorplanSVG 的 <svg>/viewBox(mm)/data-wall/data-cab/选中色
  *  G5  store 多墙链式：addWall（末端接续 +90°）/ activeWallIdx / canvasMode / getter
  *  G6  平面图拖端点：moveWallEndpoint('end' 取整保向 / 'start' 前墙联动 / noCommit 不进 undo)
  *  G7  视图切换：setCanvasMode floorplan ↔ elevation 时 Canvas2D DOM 的 data-wall
- *  G8  UI 交互：TopBar 加墙 + 视图按钮、点墙选中、双击回立面、LeftPanel 墙列表
- *  G9  异形语义=平面 footprint：立面不再 clip-path/轮廓命中 → 平面图多边形 + 顶视图角手柄
+ *  G8  UI 导航（M2.2）：顶栏墙面操作区已移除 → MiniPlan 进平面图 / 双击墙 / Esc 回立面 /
+ *      LeftPanel 墙列表
+ *  G9  异形语义=平面 footprint：立面无 clip-path、平面图多边形；M2.2 起仅远端 br/bl 可圆角，
+ *      贴墙侧 tl/tr 必须被拒绝
  *  G10 兼容：单墙 wall===room、模式切换不破坏立面状态、全程零 pageerror
  *
- * 运行（脚本内默认端口 5190，可用 QA_BASE 覆盖）：
- *   node node_modules/vite/bin/vite.js --port 5190 --host 127.0.0.1
+ * M2.2 口径变化：顶视图已删除（renderTopViewSVG/topViewViewport 不再存在），
+ * 本脚本不再引用；TopBar 的 add-wall / mode-* 断言改为「必须不存在」。
+ *
+ * 运行（脚本内默认端口 5193，可用 QA_BASE 覆盖）：
+ *   node node_modules/vite/bin/vite.js --port 5193 --host 127.0.0.1
  *   node qa/_runner.mjs qa/regression21-m2.mjs --channel chromium
  *
  * 说明：每个 page.evaluate 独立 try/catch（run() 把异常折成 {ok:false,err}），
  *       单项未实现/未落地只让对应断言变红，不会中断整套脚本。
  * ============================================================= */
 async (page) => {
-  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5190';
+  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5193';
   const log = [];
   const ok = (n, c, e) => log.push((c ? 'PASS' : 'FAIL') + ' | ' + n + (e ? ' | ' + e : ''));
   const errs = [];
@@ -219,9 +224,10 @@ async (page) => {
     gOk(g2) && g2.roundedHasR === 150 && g2.roundedArea > 0 && g2.roundedArea < g2.wd,
     gErr(g2) || show({ r: g2 && g2.roundedHasR, area: g2 && g2.roundedArea, wd: g2 && g2.wd }));
 
-  /* ================= G3 预置收敛 + 顶视图拖角生成平面轮廓 =================
+  /* ================= G3 预置收敛 + 平面图拖角生成平面轮廓 =================
    * M2.1 口径：撤销「圆弧转角柜」预置；任意柜体通过 setCabinetCornerRadius 生成
-   * cornerR + 平面 outline（x=沿墙、y=深度），内部矩形分格完全不受影响。 */
+   * cornerR + 平面 outline（x=沿墙、y=深度），内部矩形分格完全不受影响。
+   * M2.2 口径：只允许远端两角 br/bl（贴墙侧 tl/tr 被拒绝）。 */
   const g3 = await run(async () => {
     const { PRESETS, PRESET_SVGS } = await import('/src/data/presets.js');
     const geo = await import('/src/core/geometry.js');
@@ -229,7 +235,7 @@ async (page) => {
     s.addCanvas();                                   // 干净单墙空间（4200×2800）
     const cb = s.createCabinetFromPreset(0);         // 衣柜 1800×2400×600
     const made = cb && typeof s.setCabinetCornerRadius === 'function'
-      ? s.setCabinetCornerRadius(cb.id, 'tr', 160) : null;
+      ? s.setCabinetCornerRadius(cb.id, 'br', 160) : null;   // M2.2：贴墙侧 tr 已被拒绝，改测远端 br
     const outline = made && Array.isArray(made.outline) ? made.outline : null;
     const cells = made && Array.isArray(made.cells) ? made.cells : [];
     const oldCorner = PRESETS.find((p) => p.id === 'corner') || null;
@@ -245,7 +251,7 @@ async (page) => {
       cornerR: made && made.cornerR ? { tl: made.cornerR.tl, tr: made.cornerR.tr, br: made.cornerR.br, bl: made.cornerR.bl } : null,
       outlineIsArray: !!outline,
       outlineLen: outline ? outline.length : -1,
-      outlineRawR: outline && outline[1] ? outline[1].r : null,
+      outlineRawR: outline && outline[2] ? outline[2].r : null,
       ptsLen: outline ? geo.outlinePoints(outline).length : -1,
       area: outline ? geo.outlineArea(outline) : -1,
       wd: made ? made.w * made.d : -1,
@@ -263,10 +269,10 @@ async (page) => {
     gOk(g3) && !!g3.cornerPreset && g3.cornerPreset.name === '转角柜'
       && g3.cornerPreset.w === 2400 && g3.cornerPreset.d === 600 && g3.cornerPreset.hasOutline === false,
     gErr(g3) || show({ corner: g3 && g3.cornerPreset }));
-  ok('G3.4 setCabinetCornerRadius(cb,"tr",160) 写回 cornerR.tr=160',
-    gOk(g3) && g3.cbMade === true && !!g3.cornerR && g3.cornerR.tr === 160,
+  ok('G3.4 setCabinetCornerRadius(cb,"br",160) 写回 cornerR.br=160',
+    gOk(g3) && g3.cbMade === true && !!g3.cornerR && g3.cornerR.br === 160,
     gErr(g3) || show({ cornerR: g3 && g3.cornerR }));
-  ok('G3.5 生成平面 outline 合法（tr 带 r=160，展开折线 > 4 点）',
+  ok('G3.5 生成平面 outline 合法（br 带 r=160，展开折线 > 4 点）',
     gOk(g3) && g3.outlineIsArray === true && g3.outlineRawR === 160 && g3.ptsLen > 4,
     gErr(g3) || show({ rawR: g3 && g3.outlineRawR, pts: g3 && g3.ptsLen }));
   ok('G3.6 平面轮廓面积 < 柜体 w×d（圆角吃掉角部 footprint）',
@@ -509,41 +515,37 @@ async (page) => {
     gOk(g7b) && g7b.mode === 'elevation' && gOk(g7el) && g7el.wallEls === 0 && g7el.hasSvg === true,
     gErr(g7b) || gErr(g7el) || show({ mode: g7b && g7b.mode, wallEls: g7el && g7el.wallEls }));
 
-  /* ================= G8 UI 交互 ================= */
+  /* ================= G8 UI 导航（M2.2 口径） =================
+   * M2.2：顶栏「＋墙面 / 立面 / 平面图 / 顶视」操作区全部移除；
+   * 视图导航改为：MiniPlan 点击进平面图、双击墙回立面、Esc 回立面。 */
   const g8prep = await run(() => {
     const s = window.__design;
-    s.addCanvas();                                 // 干净单墙空间
-    return { ok: true, wallCount: s.wallCount, mode: s.canvasMode, canvasIdx: s.currentCanvas };
+    s.addCanvas();                                   // 干净单墙空间
+    s.addWall();                                     // 2 面墙（store 直建，不依赖顶栏按钮）
+    s.setCanvasMode('floorplan');
+    return { ok: true, wallCount: s.wallCount, mode: s.canvasMode, wallIds: (s.room.walls || []).map((w) => w.id) };
   });
-  await page.waitForTimeout(400);
-  const addWallClick = await clickSel('[data-role="add-wall"]');
-  await page.waitForTimeout(500);
-  const g8a = await run(() => {
-    const s = window.__design;
-    const modeBtn = document.querySelector('[data-role="mode-floorplan"]');
-    return {
-      ok: true,
-      wallCount: s.wallCount,
-      mode: s.canvasMode,
-      addWallBtn: !!document.querySelector('[data-role="add-wall"]'),
-      modeFloorplanBtn: !!modeBtn,
-      modeActive: !!modeBtn && modeBtn.getAttribute('data-active') === 'true',
-      modeElevationBtn: !!document.querySelector('[data-role="mode-elevation"]'),
-      wallIds: (s.room.walls || []).map((w) => w.id),
-    };
-  });
-  ok('G8.1 点击 TopBar [data-role="add-wall"] 后 wallCount === 2',
-    gOk(g8prep) && g8prep.wallCount === 1 && addWallClick.ok && gOk(g8a) && g8a.wallCount === 2,
-    gErr(g8prep) || (addWallClick.ok ? '' : addWallClick.err) || show({ walls: g8a && g8a.wallCount }));
-  ok('G8.2 点击加墙后自动切到平面图（canvasMode=floorplan）',
-    gOk(g8a) && g8a.mode === 'floorplan', gErr(g8a) || show({ mode: g8a && g8a.mode }));
-  ok('G8.3 多墙时出现 [data-role="mode-floorplan"] / [data-role="mode-elevation"]',
-    gOk(g8a) && g8a.modeFloorplanBtn && g8a.modeElevationBtn,
-    gErr(g8a) || show({ fp: g8a && g8a.modeFloorplanBtn, el: g8a && g8a.modeElevationBtn }));
-  ok('G8.4 当前模式按钮 data-active="true"（平面图）',
-    gOk(g8a) && g8a.modeActive === true, gErr(g8a) || (gOk(g8a) ? '' : 'mode-floorplan 未带 data-active="true"'));
+  await page.waitForTimeout(600);
+  const g8top = await run(() => ({
+    ok: true,
+    addWall: !!document.querySelector('[data-role="add-wall"]'),
+    modeEl: !!document.querySelector('[data-role="mode-elevation"]'),
+    modeFp: !!document.querySelector('[data-role="mode-floorplan"]'),
+    modeTop: !!document.querySelector('[data-role="mode-top"]'),
+    wallInfo: !!document.querySelector('[data-role="wall-info"]'),
+    miniInFloorplan: !!document.querySelector('[data-role="mini-plan"]'),
+  }));
+  ok('G8.1 顶栏已无墙面操作区（add-wall / mode-elevation / mode-floorplan / mode-top 全不存在）',
+    gOk(g8prep) && g8top.addWall === false && g8top.modeEl === false
+      && g8top.modeFp === false && g8top.modeTop === false,
+    gErr(g8top) || show(g8top));
+  ok('G8.2 顶栏保留 [data-role="wall-info"]（墙 N / 共 M 面）',
+    gOk(g8top) && g8top.wallInfo === true, gErr(g8top) || show({ wallInfo: g8top && g8top.wallInfo }));
+  ok('G8.3 平面图模式下 MiniPlan 隐藏',
+    gOk(g8top) && g8top.miniInFloorplan === false,
+    gErr(g8top) || show({ mini: g8top && g8top.miniInFloorplan }));
 
-  /* 单击第二面墙（竖向墙，位于画布右侧中部，避开顶部视图 tab / 底部缩放条） */
+  /* 单击第二面墙（竖向墙，位于画布右侧中部） */
   const waitWalls = await waitDom(() => {
     const s = window.__design;
     return document.querySelectorAll('.canvas-stage g[data-wall]').length >= 2
@@ -585,7 +587,7 @@ async (page) => {
       activeIdx: s.room.activeWallIdx,
     };
   });
-  ok('G8.5 点击平面图墙体后 store.selection.wallId 正确',
+  ok('G8.4 点击平面图墙体后 store.selection.wallId 正确',
     waitWalls && gOk(wallPt) && clickWallOk && gOk(g8b) && g8b.wallId === wallPt.wallId,
     gErr(wallPt) || show({ want: wallPt && wallPt.wallId, got: g8b && g8b.wallId, type: g8b && g8b.selType }));
 
@@ -601,9 +603,32 @@ async (page) => {
   }
   await page.waitForTimeout(450);
   const g8c = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
-  ok('G8.6 双击平面图墙体 → canvasMode 回到 "elevation"',
+  ok('G8.5 双击平面图墙体 → canvasMode 回到 "elevation"',
     dblOk && gOk(g8c) && g8c.mode === 'elevation',
     show({ mode: g8c && g8c.mode, dbl: dblOk }));
+
+  /* MiniPlan 导航：立面显示 → 点击进平面图 → Esc 回立面 */
+  await page.waitForTimeout(300);
+  const g8miniA = await run(() => ({
+    ok: true,
+    mode: window.__design.canvasMode,
+    present: !!document.querySelector('[data-role="mini-plan"]'),
+  }));
+  ok('G8.6 立面模式显示 MiniPlan（可点击导航）',
+    gOk(g8miniA) && g8miniA.mode === 'elevation' && g8miniA.present === true,
+    gErr(g8miniA) || show(g8miniA));
+  const miniClick = await clickSel('[data-role="mini-plan"]');
+  await page.waitForTimeout(450);
+  const g8miniB = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
+  ok('G8.7 点击 MiniPlan → 进入 floorplan',
+    miniClick.ok && gOk(g8miniB) && g8miniB.mode === 'floorplan',
+    (miniClick.ok ? '' : miniClick.err) || show({ mode: g8miniB && g8miniB.mode }));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(450);
+  const g8esc = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
+  ok('G8.8 平面图下按 Esc → 回到 elevation',
+    gOk(g8esc) && g8esc.mode === 'elevation',
+    gErr(g8esc) || show({ mode: g8esc && g8esc.mode }));
 
   /* LeftPanel 墙列表 */
   const g8d = await run(() => {
@@ -611,7 +636,7 @@ async (page) => {
     const rows = [...document.querySelectorAll('[data-wall-row]')].map((el) => el.getAttribute('data-wall-row'));
     return { ok: true, rows, wallIds: (s.room.walls || []).map((w) => w.id), activeIdx: s.room.activeWallIdx };
   });
-  ok('G8.7 LeftPanel 墙列表 [data-wall-row] 数量 === wallCount',
+  ok('G8.9 LeftPanel 墙列表 [data-wall-row] 数量 === wallCount',
     gOk(g8d) && Array.isArray(g8d.rows) && g8d.rows.length === 2 && g8d.rows.length === g8d.wallIds.length,
     gErr(g8d) || show({ rows: g8d && g8d.rows, walls: g8d && g8d.wallIds }));
   const rowClick = await clickSel('[data-wall-row="' + ((g8d && g8d.wallIds && g8d.wallIds[0]) || '') + '"]');
@@ -620,15 +645,14 @@ async (page) => {
     const s = window.__design;
     return { ok: true, activeIdx: s.room.activeWallIdx, activeWallId: s.activeWallId, selWallId: s.selection && s.selection.wallId };
   });
-  ok('G8.8 点击 LeftPanel 墙行切换 activeWallIdx 到该墙（0）',
+  ok('G8.10 点击 LeftPanel 墙行切换 activeWallIdx 到该墙（0）',
     gOk(g8d) && g8d.activeIdx === 1 && rowClick.ok && gOk(g8e) && g8e.activeIdx === 0
       && g8e.activeWallId === (g8d.wallIds[0]),
     (rowClick.ok ? '' : rowClick.err) || show({ before: g8d && g8d.activeIdx, after: g8e && g8e.activeIdx }));
 
-  /* ================= G9 异形语义 = 平面 footprint（渲染 / 命中 / 顶视图） =================
-   * M2.1 口径变更：outline 不再裁切立面（renderWallSVG 无 clip-path），
-   * 立面 pickAt2D 也不再按 outline 判定；平面图按平面轮廓出多边形；
-   * 顶视图在选中柜体时给出 4 个可拖拽的角手柄。 */
+  /* ================= G9 异形语义 = 平面 footprint（M2.2：仅远端两角可圆角） =================
+   * M2.1 起 outline 不再裁切立面（renderWallSVG 无 clip-path），立面 pickAt2D 也不按 outline；
+   * M2.2 起顶视图删除，圆角改在平面图直接拖柜体 br/bl 角（贴墙侧 tl/tr 必须被拒绝）。 */
   const g9 = await run(async () => {
     const s = window.__design;
     const geo = await import('/src/core/geometry.js');
@@ -637,9 +661,15 @@ async (page) => {
     s.addCanvas();                                   // 干净单墙空间
     const cb = s.createCabinetFromPreset(0);         // 衣柜 1800×2400×600
     if (!cb) return { ok: false, err: 'createCabinetFromPreset(0) 返回 null' };
-    /* 平面圆角（不是立面轮廓） */
-    s.setCabinetCornerRadius(cb.id, 'tr', 200);
+    /* 远端角 br 允许圆角；贴墙侧 tl/tr 必须被拒绝 */
+    const rBr = s.setCabinetCornerRadius(cb.id, 'br', 200);
     const cbNow = s.cabinetById(cb.id);
+    const outlineAfterBr = JSON.stringify(cbNow.outline || null);
+    const rTl = s.setCabinetCornerRadius(cb.id, 'tl', 120);
+    const outlineAfterTl = JSON.stringify(cbNow.outline || null);
+    const rTr = s.setCabinetCornerRadius(cb.id, 'tr', 120);
+    const outlineAfterTr = JSON.stringify(cbNow.outline || null);
+    const corner = cbNow.cornerR ? { ...cbNow.cornerR } : null;
     const bo = rnd.bodyOrigin(cbNow);
     /* 立面：不再裁切 → 无 clip-path；右上角点在立面仍命中 */
     const wallSvg = String(rnd.renderWallSVG(s.wall, s.theme, null, s.styleIdx));
@@ -656,31 +686,28 @@ async (page) => {
       const q = polyPts[(i + 1) % polyPts.length];
       return acc + p.x * q.y - q.x * p.y;
     }, 0)) / 2 : -1;
-    /* 顶视图：选中柜体才有 4 个角手柄 */
-    const topSel = String(rnd.renderTopViewSVG(s.room, s.theme, { type: 'cabinet', id: cb.id }, s.styleIdx, {}));
-    const topPlain = String(rnd.renderTopViewSVG(s.room, s.theme, null, s.styleIdx, {}));
-    const corners = [...topSel.matchAll(/data-cab-corner="([^"]+)"/g)].map((m) => m[1]);
     return {
       ok: true,
       cbId: cb.id,
-      cornerR: cbNow.cornerR ? { ...cbNow.cornerR } : null,
+      rBrOk: !!rBr,
+      rTlRejected: rTl === null || rTl === undefined,
+      rTrRejected: rTr === null || rTr === undefined,
+      corner,
       outlineRawLen: Array.isArray(cbNow.outline) ? cbNow.outline.length : -1,
+      outlineBrR: Array.isArray(cbNow.outline) && cbNow.outline[2] ? cbNow.outline[2].r : null,
       outlinePts: Array.isArray(cbNow.outline) ? geo.outlinePoints(cbNow.outline).length : -1,
+      outlineUnchangedByReject: outlineAfterBr === outlineAfterTl && outlineAfterBr === outlineAfterTr,
       hasClip: wallSvg.indexOf('clip-path') >= 0,
       faceHitId: hitFaceCorner ? hitFaceCorner.id : null,
       planPolyLen: polyPts.length,
       planPolyArea: polyArea,
       wd: cbNow.w * cbNow.d,
-      topHasSvg: /^<svg/.test(topSel),
-      topHasWall: topSel.indexOf('data-wall="' + s.activeWallId + '"') >= 0,
-      topHasCab: topSel.indexOf('data-cab="' + cb.id + '"') >= 0,
-      corners,
-      plainCorners: (topPlain.match(/data-cab-corner=/g) || []).length,
     };
   });
-  ok('G9.1 设置平面圆角后 cornerR.tr=200 且平面 outline 展开 > 4 点',
-    gOk(g9) && !!g9.cornerR && g9.cornerR.tr === 200 && g9.outlineRawLen === 4 && g9.outlinePts > 4,
-    gErr(g9) || show({ cornerR: g9 && g9.cornerR, raw: g9 && g9.outlineRawLen, pts: g9 && g9.outlinePts }));
+  ok('G9.1 setCabinetCornerRadius("br",200) 生效：cornerR.br=200、outline 的 br 顶点带 r',
+    gOk(g9) && g9.rBrOk === true && !!g9.corner && g9.corner.br === 200
+      && g9.outlineRawLen === 4 && g9.outlineBrR === 200 && g9.outlinePts > 4,
+    gErr(g9) || show({ corner: g9 && g9.corner, raw: g9 && g9.outlineRawLen, brR: g9 && g9.outlineBrR }));
   ok('G9.2 renderWallSVG 不含 clip-path（立面裁切语义已撤）',
     gOk(g9) && g9.hasClip === false, gErr(g9) || show({ hasClip: g9 && g9.hasClip }));
   ok('G9.3 立面 pickAt2D 在右上角点仍命中该柜（不再按平面 outline 裁切）',
@@ -691,15 +718,10 @@ async (page) => {
   ok('G9.5 平面多边形面积 < 柜体 w×d（圆角吃掉角部 footprint）',
     gOk(g9) && g9.planPolyArea > 0 && g9.wd > 0 && g9.planPolyArea < g9.wd,
     gErr(g9) || show({ area: g9 && g9.planPolyArea, wd: g9 && g9.wd }));
-  ok('G9.6 renderTopViewSVG 含当前墙 data-wall 与柜体 data-cab',
-    gOk(g9) && g9.topHasSvg === true && g9.topHasWall === true && g9.topHasCab === true,
-    gErr(g9) || show({ svg: g9 && g9.topHasSvg, wall: g9 && g9.topHasWall, cab: g9 && g9.topHasCab }));
-  ok('G9.7 选中柜体时顶视图含 4 个角手柄（tl/tr/br/bl）',
-    gOk(g9) && g9.corners.length === 4
-      && ['tl', 'tr', 'br', 'bl'].every((c) => g9.corners.indexOf(c) >= 0),
-    gErr(g9) || show({ corners: g9 && g9.corners }));
-  ok('G9.8 未选中时顶视图不含角手柄（对照）',
-    gOk(g9) && g9.plainCorners === 0, gErr(g9) || show({ corners: g9 && g9.plainCorners }));
+  ok('G9.6 M2.2：贴墙侧 tl/tr 圆角必须被拒绝（返回 null 且 cornerR/outline 不变）',
+    gOk(g9) && g9.rTlRejected === true && g9.rTrRejected === true
+      && g9.corner && g9.corner.tl === 0 && g9.corner.tr === 0 && g9.outlineUnchangedByReject === true,
+    gErr(g9) || show({ rTl: g9 && g9.rTlRejected, rTr: g9 && g9.rTrRejected, corner: g9 && g9.corner }));
 
   /* ================= G10 兼容 / 零 pageerror ================= */
   const g10 = await run(async () => {

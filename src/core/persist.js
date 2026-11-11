@@ -158,12 +158,13 @@ function normalizeOutline(outline) {
   return pts;
 }
 
-/* M2.1：柜体平面四角圆角（顶视图拖角产生）。缺省全 0 = 矩形 footprint */
+/* M2.1：柜体平面四角圆角（平面图拖角产生）。缺省全 0 = 矩形 footprint。
+ * M2.2：贴墙一侧（tl/tr）强制 0 —— 「贴合墙体的那一面」必须是直边。 */
 function normalizeCornerR(cr, w, d) {
   const src = cr && typeof cr === 'object' ? cr : {};
   const maxR = Math.max(0, Math.min(num(w, 0), num(d, 0)) / 2 - 10);
   const one = (v) => Math.max(0, Math.min(maxR, Math.round(num(v, 0))));
-  return { tl: one(src.tl), tr: one(src.tr), br: one(src.br), bl: one(src.bl) };
+  return { tl: 0, tr: 0, br: one(src.br), bl: one(src.bl) };
 }
 
 function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {

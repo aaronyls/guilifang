@@ -1,4 +1,4 @@
-﻿# 柜立方 · 项目交接与 AI 迭代手册
+# 柜立方 · 项目交接与 AI 迭代手册
 
 > 本手册是给**接手者（人 + AI）**的统一入口：读完能快速理解项目、复现构建、上手迭代。
 > 目标：**用最少 Token 让 AI 进入工作状态**。文末附「AI 快速启动模板」可直接复制。
@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.2 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M2.1 用户反馈 7 条**（已完成；M3 多墙 3D / M4 交付闭环待做） |
-| 验证水位 | 在线 **580 PASS / 0 FAIL** = 187（9 套主口径）+ 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 78（r22 M2.1）+ 54（M1 单测）+ 86（outline 单测）；离线 **23 PASS / 0 FAIL**；`dist` 6,933,322 B、构建自检 14 项 |
-| 接手状态 | 2026-11-11 已完成「环境恢复 + 基线复验 + M1/M2/M2.1 落地」，详见 `docs/迭代准备-多墙体P0开工.md` |
+| 当前版本 | v3.3 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M2.1 用户反馈 7 条** + **M2.2 交互修正 5 条**（已完成；M3 多墙 3D / M4 交付闭环待做） |
+| 验证水位 | 在线 **638 PASS / 0 FAIL** = 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 56（r23 M2.2）+ 54（M1 单测）+ 86（outline 单测）；离线 **23 PASS / 0 FAIL**、构建自检 14 项 |
+| 接手状态 | 2026-11-11 已完成「环境恢复 + 基线复验 + M1/M2/M2.1/M2.2 落地」，详见 `docs/迭代准备-多墙体P0开工.md` |
 
 ---
 
@@ -68,7 +68,7 @@ src/
   core/
     cabinet.js          分格引擎：splitCells/removeDivider/bodyOf/ensureSpecs + 平面轮廓生成器 makePlanOutline/cabinetPlanOutline
     parts.js            BOM/开料/报价：buildBOM/summarizeParts/cabinetFootprintArea（顶封板出三块）
-    render2d.js         2D 渲染：renderWallSVG / renderFloorplanSVG / renderTopViewSVG / renderMiniPlanSVG / drawCabinet / pickAt2D
+    render2d.js         2D 渲染：renderWallSVG / renderFloorplanSVG（含闭合区域）/ renderMiniPlanSVG / drawCabinet / pickAt2D
     geometry.js         几何：矩形运算 + outline 轮廓（path/命中/面积/并集/投影，二次贝塞尔近似）
     decorPlace.js       陈设挂载：mount(inside/top/face/floor/wall)+dz+rotY
     exporters.js        导出：三视图/标注立面/CSV/JSON
@@ -78,7 +78,7 @@ src/
     sceneBridge.js      3D API 桥（registerThree/getThreeApi/capture）
     modelSources.json   模型唯一真相源 → modelManifest.json（61 件）
   components/
-    Canvas2D.vue        2D 画布：立面 / 平面图 / 顶视图 三模式 + 全部指针交互
+    Canvas2D.vue        2D 画布：立面 / 平面图 两模式 + 全部指针交互（墙体拖拽、柜体圆角、跨墙拖柜）
     MiniPlan.vue        画布左上角半透明迷你平面图（点击切平面图）
     Canvas3D.vue        ★ 3D 场景（v-if 按需挂载，1900 行，单墙映射）
     LeftPanel/RightPanel/TopBar/StatusBar  图层（画布→墙→对象三级）/属性/顶栏/底栏
@@ -116,7 +116,7 @@ block   = { id, name, x, y, w, h, d, wallId, hidden }
 cell    = { type: 'open'|'door'|'drawer', mat, x, y, w, h, leaves, hinge, handle }
 decor   = { did, kind, x, y, w, h, d, dz, rotY }   // 坐标相对柜身左上
 ```
-- `cabinet.outline` = **平面 footprint**（x 沿墙、y 深度；顶点可带 `r` 圆角），`cornerR={tl,tr,br,bl}` 是顶视图拖角写入的四角半径，`commit()`/normalize 会用 `makePlanOutline` 派生 outline；`outline=null` = 矩形。
+- `cabinet.outline` = **平面 footprint**（x 沿墙、y 深度，深度 0 = 墙内表面；顶点可带 `r` 圆角），`cornerR={br,bl}` 是**平面图里拖前侧两角**写入的圆角半径（贴墙侧 `tl/tr` 恒为 0，保证贴墙边是直边），`commit()`/normalize 用 `makePlanOutline` 派生 outline；`outline=null` = 矩形。
 - `cabinet.x` **允许越出墙面**（阳角转角柜可负值/超墙宽）。
 
 - **真相源**：`walls[activeWallIdx].length/height`；`room.w/h` 只是活动墙尺寸的**兼容镜像**（`commit()` 会把裸写的 `room.w/h` 反推回墙段）。
@@ -174,8 +174,8 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
 - **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
-- **门禁合计 580** = 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 78（r22 M2.1）+ 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）；离线 `verify-offline` 23 另算。**任何一项红都不合并。**
-- **专项清单**：`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/视图切换/点选）、`regression22-ux`（78：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶视图圆角/顶封板三块）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
+- **门禁合计 638** = 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 56（r23 M2.2）+ 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）；离线 `verify-offline` 23 另算。**任何一项红都不合并。**
+- **专项清单**：`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（56：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
@@ -212,10 +212,12 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
 - 3D 拖拽 y 向视觉偏移含两部分：吸附落座（几十 mm）+ 挂载迁移的 Z 重算。
 - 3D 拖拽比例必须在**物品实际深度**上量（`dragScaleAt(obj, worldZ)`），固定 d/2 会偏 30%+。
 - 门板/抽面后的陈设，**2D 立面也绘制**（v2.1 起 `render2d.js decorVisibleIn2D()` 恒 true；旧文「按施工图惯例不画」已过时）。
-- **异形柜 `outline` 是「平面 footprint」**（M2.1 起）：`x`=沿墙方向、`y`=深度（0=贴墙），单位 mm；与 `cells` 矩形分格解耦。2D 立面**不按 outline 裁切**（立面永远看正面矩形），形状只在**平面图/顶视图**表达；顶视图拖四角写 `cabinet.cornerR` 并派生 outline。旧的「立面轮廓」语义已废止。
-- **柜体允许越出墙面**（阳角转角柜）：persist 不再把 `cb.x` 夹回墙内（仅极端范围保护）；平面图/顶视图取景会把越界部分包进来。
+- **异形柜 `outline` 是「平面 footprint」**（M2.1 起）：`x`=沿墙方向、`y`=深度（0=墙内表面），单位 mm；与 `cells` 矩形分格解耦。2D 立面**不按 outline 裁切**（立面永远看正面矩形），形状只在**平面图**表达：选中柜体后直接拖**前侧两角**手柄写 `cabinet.cornerR` 并派生 outline（贴墙侧不允许圆角）。3D 按轮廓 `ExtrudeGeometry` 挤出（前脸敞开的 U 形壳体 + 顶/底板），圆弧在 3D 可见。旧的「立面轮廓」语义已废止。
+- **柜体允许越出墙面**（阳角转角柜）：persist 不再把 `cb.x` 夹回墙内（仅极端范围保护）；平面图取景会把越界部分包进来。
 - **顶封板 = 前 + 左 + 右三面围合、内部中空**：2D 立面看到的是前板整条（标签仍 `顶封板 N`），3D 是三块竖板围合、开料单出三块（`topFill` + `topFillL/topFillR`，侧板深度=柜身深），靠墙一面不封。
-- **2D 有三视图**：`canvasMode = 'elevation' | 'floorplan' | 'top'`。单墙不提供平面图（无意义），顶视图任意墙数可用；顶视图只显示**活动墙**的柜体，切顶视图时若已选中柜体会自动把活动墙切到该柜所属墙。
+- **2D 只有两个视图**（M2.2 起删除顶视图）：`canvasMode = 'elevation' | 'floorplan'`，传 `'top'` 会被归一为 `elevation`。导航：**左上角迷你平面图**（任何墙数都显示，单墙也显示）点击进平面图；平面图里**双击墙体**或按 **Esc** 回立面；顶栏**没有**加墙/视图切换按钮（按用户要求移除）。加墙方式：平面图里**单击墙端点** = 从该点 +90° 续接新墙。
+- **墙体拖拽与闭合区域**：平面图里可拖**墙体本体**平移（`moveWall`）或拖**端点**改长（`moveWallEndpoint`），端点会**吸附到其它墙端点**（容差 220mm），两端都吸附时按两点重定角度/长度；`geometry.findClosedLoops` 检测首尾相接的墙环，平面图用浅色 `data-loop` 多边形填充（可拼出密闭房间）。
+- **柜体贴墙**：平面图里柜体深度 0 = **墙内表面**（离墙中心线 `thickness/2`），拖柜改墙/改位置时贴墙边始终贴合；贴墙侧两角不允许圆角（`setCabinetCornerRadius('tl'|'tr')` 被拒绝）。
 
 ---
 
@@ -241,9 +243,16 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
   - #3 墙体可删除且**级联**删除其下所有柜体/块（`deleteWall`，剩 1 面墙禁用；Delete 键亦可）；
   - #4 画布左上角**半透明迷你平面图**（`MiniPlan.vue`，点击切平面图、平面图模式隐藏、仅多墙显示）；
   - #5 平面图增强：缩放范围 **8%–400%**；**单击墙端点 = 从该端点 +90° 续接新墙**（位移 ≤4px 算单击、>4px 算拖拽改长）；选中墙 Delete 删除；**柜体可拖拽跨墙**且允许越出墙面；
-  - #6 **异形柜改由顶视图编辑**：新增第三视图「顶视图」（墙带在上、柜体按深度向下），拖柜体四角 → `cornerR` 圆角 → `makePlanOutline` 派生平面 outline；**撤掉「圆弧转角柜」预置**（不再靠预置，任意柜都能异形）；柜体允许超出墙面（阳角柜）；
+  - #6 **异形柜改由顶视图编辑**（*M2.2 已撤销顶视图，改为平面图直接拖前侧两角*）：新增第三视图「顶视图」（墙带在上、柜体按深度向下），拖柜体四角 → `cornerR` 圆角 → `makePlanOutline` 派生平面 outline；**撤掉「圆弧转角柜」预置**（不再靠预置，任意柜都能异形）；柜体允许超出墙面（阳角柜）；
   - #7 **顶封板改三面围合中空**（3D U 形三块竖板、开料单三块、靠墙不封）。
-  - 新增/更新测试：`regression22-ux`（78）、`regression21-m2`（79）、`unit-outline`（86）；r4/r10/r18/r20 零改动仍全绿。
+  - 新增/更新测试：`regression22-ux`（M2.2 后 80）、`regression21-m2`（79）、`unit-outline`（86）；r4/r10/r18/r20 零改动仍全绿。
+- **M2.2 用户第二轮反馈 5 条**（2026-11-11，用户实测 M2.1 后提出）：
+  - #1 **删除顶视图**：圆角改为在平面图里直接拖柜体前侧两角；顶栏墙面操作区（＋墙面 / 立面 / 平面图 / 顶视）**整组移除**；导航改为 左上角迷你平面图（单墙也显示）→平面图，双击墙体 / Esc →立面。
+  - #2 **墙体拖拽 + 端点吸附**：`moveWall`（整面墙平移）/ `moveWallEndpoint`（改长）都会吸附到其它墙端点（220mm），两端吸附时按两点重定角度/长度；新增 `findClosedLoops` 闭合环检测，平面图填充 `data-loop` 浅色区域表示空间已闭合。
+  - #3 **删除平面图比例尺与操作提示文字**。
+  - #4 **柜体始终贴合墙体**：平面图柜体深度 0 = 墙内表面（离中心线 `thickness/2`）；贴墙侧 `tl/tr` 圆角被强制为 0；跨墙拖动时贴墙边保持贴合。
+  - #5 **3D 显示圆弧结构**：Canvas3D 按平面轮廓 `ExtrudeGeometry` 挤出（外轮廓 + 内缩 t 的 U 形三面壳体 + 顶/底板），门板/层板按轮廓可用宽度收窄；无圆角柜完全走原 box 路径。
+  - 新增 `regression23-m22`（56）；r21→79、r22→80（口径更新），r4/r10/r18/r20 零改动。门禁 **638**。
 
 ### 待实施（M3–M4）
 
@@ -267,9 +276,9 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 【必读文件，按顺序】
 1. src/store/design.js（数据中枢：state/getters/actions）
 2. src/core/parts.js（开料/报价/投影面积）
-3. src/core/render2d.js（2D 渲染与拾取：立面 + 平面图 + 顶视图 + 迷你平面图）
+3. src/core/render2d.js（2D 渲染与拾取：立面 + 平面图（含闭合区域）+ 迷你平面图）
 4. src/core/geometry.js（矩形几何 + outline 轮廓）
-5. src/components/Canvas2D.vue（2D 画布：canvasMode = elevation | floorplan | top）+ MiniPlan.vue（左上角迷你平面图）
+5. src/components/Canvas2D.vue（2D 画布：canvasMode = elevation | floorplan）+ MiniPlan.vue（左上角迷你平面图，点击进平面图；双击墙/Esc 回立面）
 6. src/components/Canvas3D.vue（3D 场景，v-if 按需挂载）
 5. src/core/persist.js（持久化，SCHEMA=3）
 
@@ -286,7 +295,7 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （580 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 78 r22 + 127 单测；本机没有 playwright-cli）
+   （638 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 56 r23 + 127 单测；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

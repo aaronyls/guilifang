@@ -1,11 +1,11 @@
-import { S, PAD } from './constants.js';
+﻿import { S, PAD } from './constants.js';
 import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell, cabinetPlanOutline } from './cabinet.js';
 import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints } from './geometry.js';
+import { outlinePoints, findClosedLoops } from './geometry.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -777,8 +777,8 @@ export function floorplanViewport(room, opts = {}) {
       minY = Math.min(minY, py - r); maxY = Math.max(maxY, py + r);
     });
   });
-  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
-  /* M2.1：柜体可能越出墙面（阳角转角柜），取景必须把它包进来，否则会被裁掉 */
+  /* M2.1：柜体可能越出墙面（阳角转角柜），取景必须把它包进来，否则会被裁掉。
+   * M2.2：先展开柜体/块，再加 padding —— 否则 pad 不覆盖柜体前缘，选中角手柄会被裁掉一半。 */
   const byId = new Map(segs.map((sg) => [sg.id, sg]));
   const fallback = segs[Number((room && room.activeWallIdx) || 0)] || segs[0];
   const expand = (worldPts) => worldPts.forEach((p) => {
@@ -793,7 +793,17 @@ export function floorplanViewport(room, opts = {}) {
     const sg = byId.get(b.wallId) || fallback;
     if (sg) expand(planRectWorld(sg, b));
   });
+  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
   return { minX, minY, vbW: Math.max(800, maxX - minX), vbH: Math.max(800, maxY - minY), segs };
+}
+
+/* 平面局部坐标 (u=沿墙, v=深度) → 世界坐标。
+ * M2.2：深度 0 从「墙内表面」起算（+墙厚/2），保证柜子贴墙那条边始终贴墙。 */
+function planLocalToWorld(sg, along0, u, v) {
+  return {
+    x: sg.x + sg.dx * (along0 + u) - sg.dy * (sg.t / 2 + v),
+    y: sg.y + sg.dy * (along0 + u) + sg.dx * (sg.t / 2 + v),
+  };
 }
 
 /* 柜体平面轮廓 → 世界坐标点列（沿墙 x、深度 y；cornerR 圆角按采样折线展开） */
@@ -806,10 +816,7 @@ function planOutlineWorld(sg, cb) {
   return outlinePoints(outline).map((p) => {
     const lu = p.x * cos - p.y * sin;
     const lv = p.x * sin + p.y * cos;
-    return {
-      x: sg.x + sg.dx * (along0 + lu) - sg.dy * lv,
-      y: sg.y + sg.dy * (along0 + lu) + sg.dx * lv,
-    };
+    return planLocalToWorld(sg, along0, lu, lv);
   });
 }
 
@@ -818,11 +825,12 @@ function planRectWorld(sg, b) {
   const along0 = Number(b.x) || 0;
   const w = Math.max(1, Number(b.w) || 0);
   const d = Math.max(1, Number(b.d) || 600);
-  const p = (u, v) => ({
-    x: sg.x + sg.dx * (along0 + u) - sg.dy * v,
-    y: sg.y + sg.dy * (along0 + u) + sg.dx * v,
-  });
-  return [p(0, 0), p(w, 0), p(w, d), p(0, d)];
+  return [
+    planLocalToWorld(sg, along0, 0, 0),
+    planLocalToWorld(sg, along0, w, 0),
+    planLocalToWorld(sg, along0, w, d),
+    planLocalToWorld(sg, along0, 0, d),
+  ];
 }
 
 /* 柜体/预留块的俯视投影矩形：沿墙偏移 offset、宽 width、向内 depth（可再按 rotation 旋转） */
@@ -864,6 +872,18 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   s += `<rect x="${r2(minX)}" y="${r2(minY)}" width="${r2(vbW)}" height="${r2(vbH)}" fill="${cBg}"/>`;
   if (opts.grid !== false) s += `<rect x="${r2(minX)}" y="${r2(minY)}" width="${r2(vbW)}" height="${r2(vbH)}" fill="url(#p-plan-grid)"/>`;
 
+  /* ---- 闭合区域：墙段首尾相接成环 → 填充浅色地面（表示空间已闭合） ---- */
+  let loops = [];
+  try {
+    loops = findClosedLoops(segs);
+  } catch (e) {
+    loops = [];
+  }
+  loops.forEach((lp) => {
+    const pts = lp.points.map((p) => `${r2(p.x)},${r2(p.y)}`).join(' ');
+    s += `<polygon data-loop="1" points="${pts}" fill="${dark ? 'rgba(37,99,235,0.10)' : 'rgba(37,99,235,0.06)'}" stroke="${dark ? 'rgba(126,166,220,0.55)' : 'rgba(37,99,235,0.25)'}" stroke-width="14" stroke-dasharray="60 40"/>`;
+  });
+
   /* ---- 柜体（平面 footprint 轮廓）/ 预留块俯视 ---- */
   (planRoom.cabinets || []).forEach((cb) => {
     const sg = byId.get(cb.wallId) || activeSeg;
@@ -874,8 +894,23 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     const ys = world.map((p) => p.y);
     const sel = selCabId === cb.id;
     s += `<g data-cab="${escXml(cb.id)}">`;
-    s += `<polygon points="${pts}" fill="${cCab}" fill-opacity="${cb.hidden ? 0.35 : 0.95}" stroke="${sel ? cSel : cCabLine}" stroke-width="${sel ? 60 : 18}"${cb.cornerR && Object.values(cb.cornerR).some((v) => v > 0) ? '' : ''}/>`;
+    s += `<polygon points="${pts}" fill="${cCab}" fill-opacity="${cb.hidden ? 0.35 : 0.95}" stroke="${sel ? cSel : cCabLine}" stroke-width="${sel ? 60 : 18}"/>`;
     s += `<text x="${r2((Math.min(...xs) + Math.max(...xs)) / 2)}" y="${r2((Math.min(...ys) + Math.max(...ys)) / 2 + 34)}" text-anchor="middle" font-size="96" fill="${sel ? cSel : cText}" style="pointer-events:none">${escXml(cb.name || '')}</text>`;
+    /* M2.2：选中柜体 → 平面图里直接拖「前侧两角」做圆角（贴墙侧 tl/tr 由 store 拒绝） */
+    if (sel) {
+      const along0 = Number(cb.x) || 0;
+      const cw = Number(cb.w) || 0;
+      const cd = Number(cb.d) || 0;
+      const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const cornerWorld = (u, v) => planLocalToWorld(sg, along0, u * cos - v * sin, u * sin + v * cos);
+      const cr = (cb.cornerR && typeof cb.cornerR === 'object') ? cb.cornerR : {};
+      [['br', cw, cd], ['bl', 0, cd]].forEach(([id, u, v]) => {
+        const cp = cornerWorld(u, v);
+        s += `<circle data-cab="${escXml(cb.id)}" data-cab-corner="${id}" cx="${r2(cp.x)}" cy="${r2(cp.y)}" r="130" fill="${cr[id] > 0 ? cSel : '#ffffff'}" stroke="${cSel}" stroke-width="34" style="cursor:grab"/>`;
+      });
+    }
     s += `</g>`;
   });
   (planRoom.blocks || []).forEach((b) => {
@@ -918,119 +953,6 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     });
   });
 
-  /* 比例尺（1 m）+ 操作提示 */
-  const barY = minY + vbH - 260;
-  const barX = minX + 240;
-  s += `<g style="pointer-events:none"><line x1="${r2(barX)}" y1="${r2(barY)}" x2="${r2(barX + 1000)}" y2="${r2(barY)}" stroke="${cText}" stroke-width="22"/>`;
-  s += `<line x1="${r2(barX)}" y1="${r2(barY - 60)}" x2="${r2(barX)}" y2="${r2(barY + 60)}" stroke="${cText}" stroke-width="22"/>`;
-  s += `<line x1="${r2(barX + 1000)}" y1="${r2(barY - 60)}" x2="${r2(barX + 1000)}" y2="${r2(barY + 60)}" stroke="${cText}" stroke-width="22"/>`;
-  s += `<text x="${r2(barX + 500)}" y="${r2(barY - 90)}" text-anchor="middle" font-size="104" fill="${cText}">1 m</text>`;
-  s += `<text x="${r2(minX + vbW - 240)}" y="${r2(minY + vbH - 200)}" text-anchor="end" font-size="104" fill="${cText}">双击墙体进入该墙立面 · 拖动端点调整墙长</text></g>`;
-
-  s += `</svg>`;
-  return s;
-}
-
-/* =================================================================
- * M2.1：顶视图（当前墙的俯视）——用户 #6 的异形柜编辑入口
- *  坐标：x = 沿墙方向（0..wall.length），y = 深度（0 = 贴墙，向下为正）；viewBox 单位 mm
- *  墙 = 顶部横带（y ∈ [-t/2, t/2]）；柜体 = 从 y=0 向下的平面 footprint（cornerR 圆角可见）
- *  选中柜体时渲染 4 个角手柄 [data-cab-corner="tl|tr|br|bl"]，供拖拽调圆角
- *  柜体允许越出墙面（阳角柜），取景会把越界部分包进来
- * ================================================================= */
-export function topViewViewport(room, opts = {}) {
-  const r = room || {};
-  const walls = r.walls || [];
-  const aw = walls[r.activeWallIdx || 0] || walls[0];
-  const len = aw ? Math.max(0, Number(aw.length) || 0) : 4200;
-  const t = aw ? Math.max(40, Number(aw.thickness) || 120) : 120;
-  const pad = opts.pad != null ? opts.pad : 420;
-  let minX = 0;
-  let maxX = len;
-  let minY = -t / 2;
-  let maxY = 0;
-  (r.cabinets || []).forEach((cb) => {
-    if (cb.wallId && aw && cb.wallId !== aw.id) return;
-    const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const along0 = Number(cb.x) || 0;
-    outlinePoints(cabinetPlanOutline(cb)).forEach((p) => {
-      const x = along0 + p.x * cos - p.y * sin;
-      const y = p.x * sin + p.y * cos;
-      minX = Math.min(minX, x); maxX = Math.max(maxX, x);
-      minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-    });
-  });
-  minX -= pad; minY -= pad; maxX += pad; maxY += pad;
-  return { minX, minY, vbW: Math.max(600, maxX - minX), vbH: Math.max(600, maxY - minY), wall: aw, len, thick: t };
-}
-
-export function renderTopViewSVG(room, theme, selection, styleIdx, opts = {}) {
-  const dark = theme === 'dark';
-  const cBg = dark ? '#1f2126' : '#f6f7f9';
-  const cGrid = dark ? '#2c2f36' : '#e7e9ee';
-  const cWall = dark ? '#8b9099' : '#b4b9c2';
-  const cCab = dark ? '#2a2c31' : '#ffffff';
-  const cCabLine = dark ? '#6b6e76' : '#909399';
-  const cText = dark ? '#9aa0a8' : '#6b7280';
-  const cSel = SELECT_COLOR;
-  const planRoom = room || {};
-  const vp = topViewViewport(planRoom, opts);
-  const { minX, minY, vbW, vbH, wall, len, thick } = vp;
-  const wallId = wall ? wall.id : null;
-  const selCabId = selection && selection.type === 'cabinet' ? selection.id : null;
-  const selWall = selection && selection.type === 'wall';
-
-  let s = `<svg width="${r2(vbW)}" height="${r2(vbH)}" viewBox="${r2(minX)} ${r2(minY)} ${r2(vbW)} ${r2(vbH)}" xmlns="http://www.w3.org/2000/svg">`;
-  s += `<defs><pattern id="p-top-grid" width="500" height="500" patternUnits="userSpaceOnUse" x="${r2(minX)}" y="${r2(minY)}"><path d="M 500 0 L 0 0 0 500" fill="none" stroke="${cGrid}" stroke-width="6"/></pattern></defs>`;
-  s += `<rect x="${r2(minX)}" y="${r2(minY)}" width="${r2(vbW)}" height="${r2(vbH)}" fill="${cBg}"/>`;
-  if (opts.grid !== false) s += `<rect x="${r2(minX)}" y="${r2(minY)}" width="${r2(vbW)}" height="${r2(vbH)}" fill="url(#p-top-grid)"/>`;
-
-  /* 墙带（沿墙方向铺开，深度方向的 0 线在墙内表面） */
-  if (wall) {
-    s += `<g data-wall="${escXml(wall.id)}">`;
-    s += `<rect x="0" y="${r2(-thick)}" width="${r2(len)}" height="${r2(thick)}" fill="${selWall ? cSel : cWall}" opacity="${selWall ? 0.85 : 0.9}"/>`;
-    s += `<rect x="0" y="${r2(-thick)}" width="${r2(len)}" height="${r2(thick + 260)}" fill="transparent" style="cursor:pointer"/>`;
-    s += `<text x="${r2(len / 2)}" y="${r2(-thick - 90)}" text-anchor="middle" font-size="120" fill="${cText}">${escXml(wall.name || '')} · 墙长 ${Math.round(len)} mm</text>`;
-    s += `</g>`;
-  }
-
-  /* 柜体平面轮廓 + 选中态角手柄 */
-  (planRoom.cabinets || []).forEach((cb) => {
-    if (cb.wallId && wallId && cb.wallId !== wallId) return;
-    const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const along0 = Number(cb.x) || 0;
-    const world = outlinePoints(cabinetPlanOutline(cb)).map((p) => ({
-      x: along0 + p.x * cos - p.y * sin,
-      y: p.x * sin + p.y * cos,
-    }));
-    const pts = world.map((p) => `${r2(p.x)},${r2(p.y)}`).join(' ');
-    const sel = selCabId === cb.id;
-    s += `<g data-cab="${escXml(cb.id)}">`;
-    s += `<polygon points="${pts}" fill="${cCab}" fill-opacity="${cb.hidden ? 0.35 : 0.96}" stroke="${sel ? cSel : cCabLine}" stroke-width="${sel ? 46 : 16}"/>`;
-    s += `<text x="${r2(along0 + (Number(cb.w) || 0) / 2)}" y="${r2((Number(cb.d) || 0) / 2 + 30)}" text-anchor="middle" font-size="92" fill="${sel ? cSel : cText}" style="pointer-events:none">${escXml(cb.name || '')} · 深 ${Math.round(Number(cb.d) || 0)}</text>`;
-    /* 角手柄：矩形四角（tl=贴墙左、tr=贴墙右、br=远端右、bl=远端左） */
-    if (sel) {
-      const corners = [
-        { id: 'tl', x: along0, y: 0 },
-        { id: 'tr', x: along0 + (Number(cb.w) || 0), y: 0 },
-        { id: 'br', x: along0 + (Number(cb.w) || 0), y: Number(cb.d) || 0 },
-        { id: 'bl', x: along0, y: Number(cb.d) || 0 },
-      ];
-      const cr = (cb.cornerR && typeof cb.cornerR === 'object') ? cb.cornerR : {};
-      corners.forEach((c) => {
-        s += `<circle data-cab="${escXml(cb.id)}" data-cab-corner="${c.id}" cx="${r2(c.x)}" cy="${r2(c.y)}" r="110" fill="${cr[c.id] > 0 ? cSel : '#ffffff'}" stroke="${cSel}" stroke-width="30" style="cursor:grab"/>`;
-      });
-    }
-    s += `</g>`;
-  });
-
-  /* 尺寸提示 + 操作提示 */
-  s += `<g style="pointer-events:none"><text x="${r2(minX + 200)}" y="${r2(minY + vbH - 260)}" font-size="104" fill="${cText}">顶视图 · 拖柜体四角调圆角（可越出墙面）</text>`;
-  s += `<text x="${r2(minX + 200)}" y="${r2(minY + vbH - 120)}" font-size="104" fill="${cText}">墙长 ${Math.round(len)} mm ｜ 墙厚 ${Math.round(thick)} mm</text></g>`;
   s += `</svg>`;
   return s;
 }

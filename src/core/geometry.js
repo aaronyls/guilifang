@@ -1,4 +1,4 @@
-import { SNAP_DIST } from './constants.js';
+﻿import { SNAP_DIST } from './constants.js';
 
 /* 矩形相交检测 */
 export function overlaps(ax, ay, aw, ah, bx, by, bw, bh) {
@@ -420,4 +420,83 @@ export function projectOnSegment(px, py, ax, ay, bx, by) {
   const x = ax + dx * t;
   const y = ay + dy * t;
   return { t, x, y, dist: Math.hypot(px - x, py - y) };
+}
+
+/* =============================================================
+ * M2.2：闭合区域检测（平面图用）
+ * 把墙段端点按 tol(mm) 归并成顶点，找简单环（每条边的「去掉自身后的最短回路」），
+ * 用于平面图填充「密闭区域」。返回按面积降序的环：{ points, area }
+ * ============================================================= */
+export function findClosedLoops(segments, tol = 2) {
+  const list = Array.isArray(segments) ? segments : [];
+  const snap = (v) => Math.round(v / tol) * tol;
+  const nodeOf = new Map();
+  const keyOf = (x, y) => `${snap(x)},${snap(y)}`;
+  const edges = [];
+  const adj = new Map();
+  const pushAdj = (from, to, edge) => {
+    if (!adj.has(from)) adj.set(from, []);
+    adj.get(from).push({ to, edge });
+  };
+  list.forEach((s) => {
+    if (!s) return;
+    const ax = Number(s.x) || 0;
+    const ay = Number(s.y) || 0;
+    const bx = Number(s.ex != null ? s.ex : Number(s.x) + Number(s.length) || 0) || 0;
+    const by = Number(s.ey != null ? s.ey : Number(s.y) + Number(s.length) || 0) || 0;
+    const a = keyOf(ax, ay);
+    const b = keyOf(bx, by);
+    if (a === b) return;
+    if (!nodeOf.has(a)) nodeOf.set(a, { x: ax, y: ay });
+    if (!nodeOf.has(b)) nodeOf.set(b, { x: bx, y: by });
+    const id = edges.length;
+    edges.push({ a, b, id });
+    pushAdj(a, b, id);
+    pushAdj(b, a, id);
+  });
+  const area2 = (pts) => {
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const q = pts[(i + 1) % pts.length];
+      s += p.x * q.y - q.x * p.y;
+    }
+    return s;
+  };
+  const loops = [];
+  const seen = new Set();
+  edges.forEach((e) => {
+    /* BFS：找 e.a → e.b 不经过 e 的最短路径 */
+    const prev = new Map([[e.a, null]]);
+    const q = [e.a];
+    let found = false;
+    while (q.length && !found) {
+      const cur = q.shift();
+      const nbs = adj.get(cur) || [];
+      for (let k = 0; k < nbs.length; k++) {
+        const nb = nbs[k];
+        if (nb.edge === e.id || prev.has(nb.to)) continue;
+        prev.set(nb.to, { from: cur, edge: nb.edge });
+        if (nb.to === e.b) { found = true; break; }
+        q.push(nb.to);
+      }
+    }
+    if (!found) return;
+    const keys = [];
+    let cur = e.b;
+    while (prev.get(cur)) {
+      keys.push(cur);
+      cur = prev.get(cur).from;
+    }
+    keys.push(e.a);
+    keys.reverse(); /* 环 = e.a → … → e.b（闭合边由 e 本身补上） */
+    const canon = [...keys].sort().join('|');
+    if (seen.has(canon)) return;
+    const pts = keys.map((k) => ({ ...nodeOf.get(k) }));
+    const area = Math.abs(area2(pts) / 2);
+    if (area < 10000) return; /* 忽略 <0.01㎡ 的伪环 */
+    seen.add(canon);
+    loops.push({ points: pts, area });
+  });
+  return loops.sort((a, b) => b.area - a.area);
 }

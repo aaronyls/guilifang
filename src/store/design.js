@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia';
+﻿import { defineStore } from 'pinia';
 import { ElMessage } from 'element-plus';
 import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
@@ -81,9 +81,11 @@ function ensureRoom(room) {
     if (!cb.wallId) cb.wallId = activeId;
     if (cb.outline === undefined) cb.outline = null;
     if (cb.rotation == null) cb.rotation = 0;
-    /* M2.1：plan footprint 圆角（顶视图拖角产生）；有非零半径时 outline 由它派生 */
+    /* M2.1/M2.2：plan footprint 圆角（平面图拖角产生）；贴墙侧 tl/tr 强制 0（贴合边必须直） */
     if (!cb.cornerR || typeof cb.cornerR !== 'object') cb.cornerR = { tl: 0, tr: 0, br: 0, bl: 0 };
-    if (cb.cornerR && Object.values(cb.cornerR).some((v) => Number(v) > 0)) {
+    cb.cornerR.tl = 0;
+    cb.cornerR.tr = 0;
+    if (Number(cb.cornerR.br) > 0 || Number(cb.cornerR.bl) > 0) {
       cb.outline = makePlanOutline(cb.w, cb.d, cb.cornerR);
     }
   });
@@ -537,8 +539,10 @@ export const useDesignStore = defineStore('design', {
       /* M2.1：柜体宽/深被改过后，圆角 outline 必须重新派生，否则平面图/3D 形状与世界尺寸不一致 */
       (this.room.cabinets || []).forEach((cb) => {
         const cr = cb.cornerR;
-        if (cr && Object.values(cr).some((v) => Number(v) > 0)) {
-          cb.outline = makePlanOutline(cb.w, cb.d, cr);
+        if (cr) {
+          cr.tl = 0;
+          cr.tr = 0;
+          if (Number(cr.br) > 0 || Number(cr.bl) > 0) cb.outline = makePlanOutline(cb.w, cb.d, cr);
         }
       });
       this._undo.push(JSON.stringify(this.room));
@@ -641,32 +645,16 @@ export const useDesignStore = defineStore('design', {
       return this.activeWallId;
     },
     /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面；顶视图任意墙数可用 */
+    /* M2.2：2D 只有两种视图。平面图是异形柜圆角/墙体布局的唯一入口（单墙也允许进入） */
     setCanvasMode(m) {
-      const next = (m === 'floorplan' || m === 'top') ? m : 'elevation';
+      const next = m === 'floorplan' ? 'floorplan' : 'elevation';
       if (next === this.canvasMode) return next;
-      if (next === 'floorplan' && this.wallCount <= 1) return this.canvasMode;
       this.canvasMode = next;
       this.drag = null;
       this.hover = null;
-      /* 顶视图是「编辑选中柜体形状」的入口：
-       * - 有选中的柜体 → 把活动墙切到该柜所属墙（否则顶视图过滤不到它，看着像丢了）
-       * - 没选中柜体 → 回落到墙选中 */
-      if (next === 'top') {
-        const sel = this.selection;
-        if (sel && sel.type === 'cabinet') {
-          const cb = (this.room.cabinets || []).find((c) => c.id === sel.id);
-          const room = this.room;
-          if (cb && Array.isArray(room.walls)) {
-            const wi = room.walls.findIndex((w) => w.id === cb.wallId);
-            if (wi >= 0 && wi !== (room.activeWallIdx || 0)) {
-              this._syncActiveWallFromMirror();
-              room.activeWallIdx = wi;
-              this._applyActiveWall(room.walls[wi]);
-            }
-          }
-        } else {
-          this.selection = { type: 'wall', wallId: this.activeWallId };
-        }
+      if (next === 'elevation') {
+        /* 回立面时选中当前活动墙，避免残留平面图里的柜体选中态 */
+        this.selection = { type: 'wall', wallId: this.activeWallId };
       }
       return next;
     },
@@ -792,6 +780,8 @@ export const useDesignStore = defineStore('design', {
      * - end：方向按 0/90 吸附（偏离 ≤8°），长度沿方向投影取 10mm
      * - start：终点固定，反向求长度与角度；上一面墙的终点跟随（共享角点联动，只改长度）
      * - opts.noCommit：拖拽热路径不逐帧进撤销栈（指针按下时由 UI 调一次 commit） */
+    /* M2.2：墙端点拖拽。方向按 0/45/90 吸附；端点会吸附到其它墙的端点
+     * （两个端点相交即可拼出闭合区域）。opts.noCommit 供拖拽热路径。 */
     moveWallEndpoint(wallId, end, pt, opts = {}) {
       const room = this.room;
       const walls = room.walls || [];
@@ -806,19 +796,42 @@ export const useDesignStore = defineStore('design', {
         x: start.x + (Number(seg.length) || 0) * Math.cos(ar),
         y: start.y + (Number(seg.length) || 0) * Math.sin(ar),
       };
+      const SNAP = 220;
+      const others = [];
+      walls.forEach((w, wi) => {
+        if (wi === i) return;
+        const wa = ((Number(w.angle) || 0) * Math.PI) / 180;
+        others.push({ x: Number(w.x) || 0, y: Number(w.y) || 0 });
+        others.push({
+          x: (Number(w.x) || 0) + (Number(w.length) || 0) * Math.cos(wa),
+          y: (Number(w.y) || 0) + (Number(w.length) || 0) * Math.sin(wa),
+        });
+      });
+      const nearest = (p) => {
+        let best = null;
+        let bd = SNAP;
+        others.forEach((o) => {
+          const d = Math.hypot(o.x - p.x, o.y - p.y);
+          if (d <= bd) { bd = d; best = o; }
+        });
+        return best;
+      };
+      const dirAngle = (from, to) => ((Math.round((Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI) % 360) + 360) % 360;
       const snapAngle = (raw, current) => {
-        /* 只在吸附容差内改角度：0/45/90/…（D4 P0 正交偏好）。
-         * 偏离 >8° 时保持原角度、只按投影改长度 —— 否则用户侧向拖一下
-         * 就会把 L 型墙拧成 78° 这种尴尬角度。 */
-        const nearest = Math.round(raw / 45) * 45;
-        const diff = Math.abs((((raw - nearest) % 360) + 540) % 360 - 180);
+        /* 只在吸附容差内改角度：0/45/90/…；偏离 >8° 时保持原角度、只改长度 */
+        const near = Math.round(raw / 45) * 45;
+        const diff = Math.abs((((raw - near) % 360) + 540) % 360 - 180);
         const cur = Number(current) || 0;
-        return diff <= 8 ? ((nearest % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
+        return diff <= 8 ? ((near % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
       };
       if (end === 'end') {
-        const ang = snapAngle((Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI, angle);
+        const hit = nearest(pt);
+        const ang = hit ? dirAngle(start, hit)
+          : snapAngle((Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI, angle);
         const nar = (ang * Math.PI) / 180;
-        let len = Math.round(((pt.x - start.x) * Math.cos(nar) + (pt.y - start.y) * Math.sin(nar)) / 10) * 10;
+        let len = hit
+          ? Math.round(Math.hypot(hit.x - start.x, hit.y - start.y))
+          : Math.round(((pt.x - start.x) * Math.cos(nar) + (pt.y - start.y) * Math.sin(nar)) / 10) * 10;
         len = Math.max(300, Math.min(20000, len));
         seg.angle = ang;
         seg.length = len;
@@ -830,9 +843,13 @@ export const useDesignStore = defineStore('design', {
           next.y = Math.round(newEnd.y);
         }
       } else {
-        const ang = snapAngle((Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI, angle);
+        const hit = nearest(pt);
+        const ang = hit ? dirAngle(hit, oldEnd)
+          : snapAngle((Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI, angle);
         const nar = (ang * Math.PI) / 180;
-        let len = Math.round(Math.hypot(oldEnd.x - pt.x, oldEnd.y - pt.y) / 10) * 10;
+        let len = hit
+          ? Math.round(Math.hypot(oldEnd.x - hit.x, oldEnd.y - hit.y))
+          : Math.round(Math.hypot(oldEnd.x - pt.x, oldEnd.y - pt.y) / 10) * 10;
         len = Math.max(300, Math.min(20000, len));
         seg.angle = ang;
         seg.length = len;
@@ -859,7 +876,62 @@ export const useDesignStore = defineStore('design', {
       }
       return seg;
     },
-    /* 切换当前立面编辑的墙（先把旧墙的镜像尺寸写回） */
+    /* M2.2：整面墙体拖拽。起点/终点双向吸附到其它墙端点；
+     * 两端都吸附时按两点重定角度与长度 → 可拼出闭合区域。 */
+    moveWall(wallId, pt, opts = {}) {
+      const room = this.room;
+      const walls = room.walls || [];
+      const i = walls.findIndex((s) => s.id === wallId);
+      if (i < 0 || !pt) return null;
+      const seg = walls[i];
+      if (!opts.noCommit) this.commit();
+      const angle = Number(seg.angle) || 0;
+      const ar = (angle * Math.PI) / 180;
+      const len = Math.max(300, Number(seg.length) || 3000);
+      const dir = { x: Math.cos(ar), y: Math.sin(ar) };
+      const SNAP = 220;
+      const others = [];
+      walls.forEach((w, wi) => {
+        if (wi === i) return;
+        const wa = ((Number(w.angle) || 0) * Math.PI) / 180;
+        others.push({ x: Number(w.x) || 0, y: Number(w.y) || 0 });
+        others.push({
+          x: (Number(w.x) || 0) + (Number(w.length) || 0) * Math.cos(wa),
+          y: (Number(w.y) || 0) + (Number(w.length) || 0) * Math.sin(wa),
+        });
+      });
+      const nearest = (p) => {
+        let best = null;
+        let bd = SNAP;
+        others.forEach((o) => {
+          const d = Math.hypot(o.x - p.x, o.y - p.y);
+          if (d <= bd) { bd = d; best = o; }
+        });
+        return best;
+      };
+      let start = { x: Math.round(Number(pt.x) || 0), y: Math.round(Number(pt.y) || 0) };
+      let end = { x: start.x + len * dir.x, y: start.y + len * dir.y };
+      const sHit = nearest(start);
+      if (sHit) {
+        start = { x: sHit.x, y: sHit.y };
+        end = { x: start.x + len * dir.x, y: start.y + len * dir.y };
+      }
+      const eHit = nearest(end);
+      if (eHit) {
+        const d = Math.hypot(eHit.x - start.x, eHit.y - start.y);
+        if (d >= 300) {
+          seg.angle = ((Math.round((Math.atan2(eHit.y - start.y, eHit.x - start.x) * 180) / Math.PI) % 360) + 360) % 360;
+          seg.length = Math.max(300, Math.min(20000, Math.round(d)));
+        }
+      }
+      seg.x = Math.round(start.x);
+      seg.y = Math.round(start.y);
+      if (i === (room.activeWallIdx || 0)) {
+        room.w = seg.length;
+        room.h = seg.height;
+      }
+      return seg;
+    },    /* 切换当前立面编辑的墙（先把旧墙的镜像尺寸写回） */
     switchActiveWall(i) {
       const room = this.room;
       if (!Array.isArray(room.walls) || i < 0 || i >= room.walls.length) return null;
@@ -931,13 +1003,17 @@ export const useDesignStore = defineStore('design', {
     },
     /* M2.1：顶视图拖柜体四角 → 该角圆角半径；outline 由 makePlanOutline 派生。
      * corner ∈ tl/tr/br/bl；radius 夹到 (min(w,d)/2 - 10)；opts.noCommit 供拖拽热路径 */
+    /* M2.2：平面图拖柜体前侧两角做圆角。贴墙一侧（tl/tr）**不允许圆角**，
+     * 保证「柜子贴合墙体的那一面始终贴合」。 */
     setCabinetCornerRadius(cbId, corner, radius, opts = {}) {
       const cb = this.cabinetById(cbId);
       if (!cb) return null;
-      const CORNERS = ['tl', 'tr', 'br', 'bl'];
-      if (!CORNERS.includes(corner)) return null;
+      const ALLOWED = ['br', 'bl'];
+      if (!ALLOWED.includes(corner)) return null;
       if (!opts.noCommit) this.commit();
       const cur = { tl: 0, tr: 0, br: 0, bl: 0, ...(cb.cornerR || {}) };
+      cur.tl = 0;
+      cur.tr = 0;
       const maxR = Math.max(0, Math.min(Number(cb.w) || 0, Number(cb.d) || 0) / 2 - 10);
       cur[corner] = Math.max(0, Math.min(maxR, Math.round(Number(radius) || 0)));
       cb.cornerR = cur;

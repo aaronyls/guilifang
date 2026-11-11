@@ -3,7 +3,8 @@ import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
-import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset } from '../core/cabinet.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline } from '../core/cabinet.js';
+import { outlinePoints } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -94,6 +95,90 @@ function addCyl(parent, radius, height, material, userData) {
   mesh.receiveShadow = true;
   if (userData) mesh.userData = userData;
   parent.add(mesh);
+  return mesh;
+}
+
+/* ---------------- 异形（平面圆角）柜体：挤出壳体 ---------------- */
+/* 平面轮廓（x=沿墙、y=深度，0=贴墙，单位 mm）→ 3D 挤出用的 2D 路径。
+ * 返回 null = 轮廓不是标准四边形（带圆角）→ 调用方回退到原矩形 box 路径。
+ *   outerLoop：外轮廓整圈点列（顶 / 底板薄片用）
+ *   band     ：左 + 后 + 右 三面围合带点列（前脸敞开，避免和门板 / 层板打架）
+ * 三面带在 y = D − t 处截断：等价于「环形截面去掉前脸那一道假前板」。
+ * 内轮廓 = 外轮廓向内缩一个板厚（圆角半径同步减 t），再平移到 (t, t)。
+ */
+function planExtrudeLoops(outline, W, D, t) {
+  if (!Array.isArray(outline) || outline.length !== 4) return null;
+  const rad = outline.map((p) => (p && Number(p.r) > 0 ? Number(p.r) : 0));
+  const cutY = D - t;
+  if (!(cutY > 0) || !(W > 2 * t) || !(D > 2 * t)) return null;
+  const outerPts = outlinePoints(outline, 24);
+  if (!outerPts || outerPts.length < 4) return null;
+  const n = outerPts.length;
+  const cross = (side) => {
+    for (let i = 0; i < n; i++) {
+      const a = outerPts[i];
+      const b = outerPts[(i + 1) % n];
+      if ((a.y <= cutY) === (b.y <= cutY)) continue;
+      const k = (cutY - a.y) / (b.y - a.y);
+      const x = a.x + (b.x - a.x) * k;
+      if (side === 'L' ? x <= W / 2 : x > W / 2) return { i, x };
+    }
+    return null;
+  };
+  const cutL = cross('L');
+  const cutR = cross('R');
+  if (!cutL || !cutR) return null;
+  const outer = [{ x: cutL.x, y: cutY }];
+  for (let k = 1; k <= n + 1; k++) {
+    const idx = (cutL.i + k) % n;
+    outer.push({ x: outerPts[idx].x, y: outerPts[idx].y });
+    if (idx === cutR.i) break;
+  }
+  outer.push({ x: cutR.x, y: cutY });
+  const innerRaw = makePlanOutline(W - 2 * t, D - 2 * t, {
+    tl: Math.max(0, rad[0] - t), tr: Math.max(0, rad[1] - t),
+    br: Math.max(0, rad[2] - t), bl: Math.max(0, rad[3] - t),
+  });
+  const innerPts = outlinePoints(innerRaw, 24).map((p) => ({ x: p.x + t, y: p.y + t }));
+  if (!innerPts || innerPts.length < 4) return null;
+  const maxY = Math.max(...innerPts.map((p) => p.y));
+  let iR = -1;
+  let iL = -1;
+  innerPts.forEach((p, i) => {
+    if (Math.abs(p.y - maxY) > 1e-6) return;
+    if (p.x > W / 2) iR = i; else iL = i;
+  });
+  if (iR < 0 || iL < 0) return null;
+  const band = outer.map((p) => [p.x, p.y]);
+  band.push([innerPts[iR].x, innerPts[iR].y]);
+  for (let k = 1; k <= innerPts.length; k++) {
+    const idx = (iR - k + innerPts.length) % innerPts.length;
+    band.push([innerPts[idx].x, innerPts[idx].y]);
+    if (idx === iL) break;
+  }
+  return { band, outerLoop: outerPts.map((p) => [p.x, p.y]) };
+}
+
+/* 2D 路径（已换算成世界米）→ THREE.Shape */
+function makePlanShape(pts) {
+  const shape = new THREE.Shape();
+  pts.forEach(([x, y], i) => {
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  });
+  shape.closePath();
+  return shape;
+}
+
+/* 平面路径沿「世界 −Y」挤出 depth（shape +y 经 rotation.x=+90° 映射到世界 +Z，不镜像）：
+ * 调用方把 mesh.position.y 设成该块板的上沿高度即可（板向下长）。 */
+function extrudePlan(shape, depth, material, userData) {
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.001, depth), bevelEnabled: false, curveSegments: 1 });
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.rotation.x = Math.PI / 2;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  if (userData) mesh.userData = userData;
   return mesh;
 }
 
@@ -314,6 +399,39 @@ function buildCabinet(cb) {
   const ud = { kind: 'cabinet', id: cb.id, cellIndex: -1 };
   const hp = spec.hideParts || {};
 
+  /* M2.2 异形柜：平面轮廓（cabinetPlanOutline，x=沿墙 y=深度，顶点可带 r）有圆角时，
+   * 3D 用「挤出壳体 + 顶底板薄片」表达；无圆角时下面全部走原 box 路径（行为完全不变）。 */
+  const planOutline = cabinetPlanOutline(cb);
+  const hasRound = Array.isArray(planOutline) && planOutline.some((p) => p && Number(p.r) > 0);
+  const tMM = Math.max(9, Math.round(Number(spec.thick) || 18));
+  const planLoops = hasRound ? planExtrudeLoops(planOutline, cb.w, cb.d, tMM) : null;
+  const useShell = !!planLoops;   // 轮廓异常（非标准四边形）时安全回退到 box 路径
+  const rads = useShell
+    ? planOutline.map((p) => (p && Number(p.r) > 0 ? Number(p.r) : 0))
+    : [0, 0, 0, 0];
+  /* 圆角把前/后脸两侧吃进去：门/抽面/踢脚板/层板等构件按可用区间收窄。
+   * EDGE_M = 板件与壳体外表面留 2mm，避免共面闪烁。 */
+  const EDGE_M = 2;
+  const sweep = (r) => Math.sqrt(Math.max(0, r * r - Math.max(0, r - tMM + EDGE_M) ** 2));
+  const frontLimitFor = (r) => (r > tMM ? cb.d - r + sweep(r) : cb.d);
+  const backLimitFor = (r) => (r > tMM ? r - sweep(r) : 0);
+  const frontLimitMM = Math.min(frontLimitFor(rads[2]), frontLimitFor(rads[3]));
+  const backLimitMM = Math.max(backLimitFor(rads[0]), backLimitFor(rads[1]));
+  const xRangeAt = (zMM) => {
+    let lo = 0;
+    let hi = cb.w;
+    const z = Number(zMM) || 0;
+    if (rads[2] > 0 && z > cb.d - rads[2]) {
+      const dy = z - (cb.d - rads[2]);
+      hi = cb.w - rads[2] + Math.sqrt(Math.max(0, rads[2] * rads[2] - dy * dy));
+    }
+    if (rads[3] > 0 && z > cb.d - rads[3]) {
+      const dy = z - (cb.d - rads[3]);
+      lo = rads[3] - Math.sqrt(Math.max(0, rads[3] * rads[3] - dy * dy));
+    }
+    return [lo, hi];
+  };
+
   // 柜身板件：背板贴墙，向 +Z 方向延伸柜深
   // topStyle：side=侧盖顶（侧板通到顶，顶板夹中间）| top=顶盖侧（顶板通长，侧板压在顶板下）
   const topOver = (spec.topStyle || 'side') === 'top';
@@ -331,21 +449,57 @@ function buildCabinet(cb) {
   const bodyZc = bodyZ0 + bodyD / 2;
   const innerZ0 = backMode === 'overlay' ? tb : GROOVE + tb;
 
-  if (!hp.bottom) addBox(g, W - 2 * t, t, bodyD, W / 2, botGap + t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
-  if (!hp.top) addBox(g, topOver ? W : W - 2 * t, t, bodyD, W / 2, bTop - t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
-  if (!hp.left) addBox(g, t, sideH, bodyD, t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
-  if (!hp.right) addBox(g, t, sideH, bodyD, W - t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
-  if (!hp.back && tb > 0) {
+  /* 有圆角时原矩形侧板 / 顶底板 / 背板会戳出轮廓，改由下面的挤出壳体承担 */
+  if (!hp.bottom && !useShell) addBox(g, W - 2 * t, t, bodyD, W / 2, botGap + t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.top && !useShell) addBox(g, topOver ? W : W - 2 * t, t, bodyD, W / 2, bTop - t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.left && !useShell) addBox(g, t, sideH, bodyD, t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
+  if (!hp.right && !useShell) addBox(g, t, sideH, bodyD, W - t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
+  if (!hp.back && tb > 0 && !useShell) {
     const inG = backMode === 'groove' ? 2 * 6 * SCALE : 0;
     const backZ = backMode === 'groove' ? GROOVE + tb / 2 : tb / 2;
     addBox(g, W - 2 * t + inG, bH - 2 * t + inG, tb, W / 2, botGap + bH / 2, backZ,
       getInteriorMat(THREE, bodyKey, W, bH), ud);
   }
 
+  /* M2.2 异形柜壳体（圆角平面轮廓在 3D 里可见）：
+   *   shell  = 左 + 后 + 右三面围合带（内缩一个板厚）沿柜身高度挤出；前脸敞开；
+   *   top/bottom = 外轮廓挤出的顶 / 底板薄片，圆角随形。
+   * 映射：shape(x, y) = 平面 (沿墙, 深度)，rotation.x=+90° 后 → 世界 (X, Z)；
+   *       挤出方向是世界 −Y，故 position.y 取该板的上沿（向下长）。 */
+  if (useShell) {
+    const outerShape = makePlanShape(planLoops.outerLoop.map(([x, y]) => [x * SCALE, y * SCALE]));
+    const bandShape = makePlanShape(planLoops.band.map(([x, y]) => [x * SCALE, y * SCALE]));
+    const shellMat = getMatSized(THREE, bodyKey, W, Math.max(0.1, bH));
+    const plateMat = getMatSized(THREE, bodyKey, W, Math.max(0.1, D));
+    const shell = extrudePlan(bandShape, bH, shellMat, { ...ud, m22: 'shell' });
+    shell.position.y = botGap + bH;             // 占 [botGap, bTop]
+    g.add(shell);
+    if (!hp.top) {
+      const plateTop = extrudePlan(outerShape, t, plateMat, { ...ud, m22: 'plate' });
+      plateTop.position.y = botGap + bH;        // 向下 t：占 [bTop−t, bTop]
+      g.add(plateTop);
+    }
+    if (!hp.bottom) {
+      const plateBottom = extrudePlan(outerShape, t, plateMat, { ...ud, m22: 'plate' });
+      plateBottom.position.y = botGap + t;      // 向下 t：占 [botGap, botGap+t]
+      g.add(plateBottom);
+    }
+  }
+
   // 层板 / 中竖板（按实际线段，局部层板也正确；深度减前缩让位，与开料单一致）
   const inset = Math.max(0, Number(spec.inset) || 0) * SCALE;
-  const innerD = Math.max(0.05, D - inset - innerZ0);
-  const innerZ = innerZ0 + innerD / 2;
+  let innerZStart = innerZ0;
+  let innerD = Math.max(0.05, D - inset - innerZ0);
+  let railFrontZ = D - inset;
+  if (useShell) {
+    /* 圆角让前后轮廓收窄：层板 / 竖板前后缘退到「轮廓仍够宽」的区间，避免戳出壳体 */
+    const z0 = Math.max(innerZ0, backLimitMM * SCALE);
+    const z1 = Math.min(D - inset, frontLimitMM * SCALE);
+    innerZStart = z0;
+    innerD = Math.max(0.05, z1 - z0);
+    railFrontZ = Math.min(railFrontZ, z1);
+  }
+  const innerZ = innerZStart + innerD / 2;
   const seg = cabinetDividerSegments(cb);
   /* 层板 / 竖板必须让位给柜身板：贴外框的一端让一个板厚，接层板的一端让半个板厚 ——
    * 和开料单（parts.js 里的 lf/rt/up/dn）同一套口径。
@@ -368,26 +522,42 @@ function buildCabinet(cb) {
     railsOf(cb).forEach((r) => {
       if (r.dir === 'h') {
         addBox(g, r.span * SCALE, r.width * SCALE, t,
-          (t + r.span / 2) * SCALE, bTop - (r.pos + r.width / 2) * SCALE, D - inset - t / 2,
+          (t + r.span / 2) * SCALE, bTop - (r.pos + r.width / 2) * SCALE, railFrontZ - t / 2,
           getInteriorMat(THREE, bodyKey, r.span * SCALE, r.width * SCALE), ud);
       } else {
         addBox(g, r.width * SCALE, r.span * SCALE, t,
-          (r.pos + r.width / 2) * SCALE, bTop - (t + r.span / 2) * SCALE, D - inset - t / 2,
+          (r.pos + r.width / 2) * SCALE, bTop - (t + r.span / 2) * SCALE, railFrontZ - t / 2,
           getInteriorMat(THREE, bodyKey, r.width * SCALE, r.span * SCALE), ud);
       }
     });
   }
 
-  /* 底部底座：底部侧板 ×2 + 踢脚板（内退 plinthBack）+ 支撑板（中竖板向下延伸） */
+  /* 底部底座：底部侧板 ×2 + 踢脚板（内退 plinthBack）+ 支撑板（中竖板向下延伸）
+   * 圆角柜：底座侧板前沿退到轮廓内（D − 前角半径），踢脚板宽度按该深度处的可用宽度收窄 */
   const plinth = plinthOf(cb, body.bottom);
   if (botGap > 0.02 && plinth.hasBase) {
     const pH = Math.min(body.bottom, plinth.plinthH) * SCALE;
     const back = plinth.plinthBack * SCALE;
-    if (!hp.left) addBox(g, t, botGap, bodyD, t / 2, botGap / 2, bodyZc, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
-    if (!hp.right) addBox(g, t, botGap, bodyD, W - t / 2, botGap / 2, bodyZc, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+    const baseZ0 = useShell ? Math.max(bodyZ0, backLimitMM * SCALE) : bodyZ0;
+    const baseFrontL = useShell ? Math.min(D, (cb.d - rads[3]) * SCALE) : D;
+    const baseFrontR = useShell ? Math.min(D, (cb.d - rads[2]) * SCALE) : D;
+    const baseDepthL = Math.max(0.02, baseFrontL - baseZ0);
+    const baseDepthR = Math.max(0.02, baseFrontR - baseZ0);
+    if (!hp.left) addBox(g, t, botGap, baseDepthL, t / 2, botGap / 2, baseZ0 + baseDepthL / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+    if (!hp.right) addBox(g, t, botGap, baseDepthR, W - t / 2, botGap / 2, baseZ0 + baseDepthR / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
     if (pH > 0.005) {
-      addBox(g, Math.max(0.01, W - 2 * t), pH, t, W / 2, pH / 2, D - back - t / 2,
-        getMatSized(THREE, bodyKey, W, pH), ud);
+      let kx0 = 0;
+      let kx1 = cb.w;
+      if (useShell) {
+        const rng = xRangeAt(cb.d - plinth.plinthBack);
+        kx0 = Math.max(0, rng[0]);
+        kx1 = Math.min(cb.w, rng[1]);
+      }
+      const kw = Math.max(0, (kx1 - kx0) - 2 * t) * SCALE;
+      if (kw > 0.01) {
+        addBox(g, kw, pH, t, ((kx0 + kx1) / 2) * SCALE, pH / 2, D - back - t / 2,
+          getMatSized(THREE, bodyKey, kw, pH), ud);
+      }
     }
     const sd = Math.max(0.02, D - innerZ0 - back - t);
     cabinetDividerSegments(cb).v.forEach((s) => {
@@ -408,12 +578,26 @@ function buildCabinet(cb) {
       const EPS3 = 0.002;
       const panelH = Math.max(0.001, topGap - EPS3);
       const panelY = bTop + topGap / 2;
-      const sideD = Math.max(0.02, bodyD - EPS3);
-      addBox(g, Math.max(0.01, W - EPS3), panelH, t, W / 2, panelY, D - t / 2,
-        getMatSized(THREE, bodyKey, W, topGap), ud);
-      addBox(g, t, panelH, sideD, t / 2, panelY, bodyZc - EPS3 / 2,
+      /* 圆角柜：前板按前脸可用区间收窄、左右板前沿退到轮廓内 */
+      let tfX0 = 0;
+      let tfX1 = cb.w;
+      if (useShell) {
+        const rng = xRangeAt(cb.d);
+        tfX0 = Math.max(0, rng[0]);
+        tfX1 = Math.min(cb.w, rng[1]);
+      }
+      const tfW = Math.max(0.01, (tfX1 - tfX0) * SCALE - EPS3);
+      const tfCx = ((tfX0 + tfX1) / 2) * SCALE;
+      const tfZ0 = useShell ? Math.max(bodyZ0, backLimitMM * SCALE) : bodyZ0;
+      const tfFrontL = (useShell ? Math.min(D, (cb.d - rads[3]) * SCALE) : D) - EPS3;
+      const tfFrontR = (useShell ? Math.min(D, (cb.d - rads[2]) * SCALE) : D) - EPS3;
+      const sideDL = Math.max(0.02, tfFrontL - tfZ0);
+      const sideDR = Math.max(0.02, tfFrontR - tfZ0);
+      addBox(g, tfW, panelH, t, tfCx, panelY, D - t / 2,
+        getMatSized(THREE, bodyKey, tfW, topGap), ud);
+      addBox(g, t, panelH, sideDL, t / 2, panelY, tfZ0 + sideDL / 2,
         getMatSized(THREE, bodyKey, bodyD, topGap), ud);
-      addBox(g, t, panelH, sideD, W - t / 2, panelY, bodyZc - EPS3 / 2,
+      addBox(g, t, panelH, sideDR, W - t / 2, panelY, tfZ0 + sideDR / 2,
         getMatSized(THREE, bodyKey, bodyD, topGap), ud);
       /* 中间区域不放任何实体 —— 保持中空 */
     } else {
@@ -422,23 +606,41 @@ function buildCabinet(cb) {
     }
   }
 
-  // 侧封板：贴在柜体左右外沿，填与墙 / 相邻柜之间的竖缝
+  // 侧封板：贴在柜体左右外沿，填与墙 / 相邻柜之间的竖缝（圆角柜前沿退到轮廓内）
   const fillL = Math.max(0, Number(spec.fillL) || 0) * SCALE;
   const fillR = Math.max(0, Number(spec.fillR) || 0) * SCALE;
+  const fillZ0 = useShell ? Math.max(0, backLimitMM * SCALE) : 0;
+  const fillFrontL = useShell ? Math.min(D, (cb.d - rads[3]) * SCALE) : D;
+  const fillFrontR = useShell ? Math.min(D, (cb.d - rads[2]) * SCALE) : D;
+  const fillDL = Math.max(0.02, fillFrontL - fillZ0);
+  const fillDR = Math.max(0.02, fillFrontR - fillZ0);
   if (fillL > 0.002) {
-    addBox(g, fillL, H, D, fillL / 2, H / 2, D / 2, getMatSized(THREE, bodyKey, fillL, H), ud);
+    addBox(g, fillL, H, fillDL, fillL / 2, H / 2, fillZ0 + fillDL / 2, getMatSized(THREE, bodyKey, fillL, H), ud);
   }
   if (fillR > 0.002) {
-    addBox(g, fillR, H, D, W - fillR / 2, H / 2, D / 2, getMatSized(THREE, bodyKey, fillR, H), ud);
+    addBox(g, fillR, H, fillDR, W - fillR / 2, H / 2, fillZ0 + fillDR / 2, getMatSized(THREE, bodyKey, fillR, H), ud);
   }
 
   // 门板 / 抽屉面 / 翻门
   const GAP = 0.006; // 6mm 门缝
   cb.cells.forEach((c, i) => {
     if (c.hidden) return;
-    const cw = c.w * SCALE;
+    /* 圆角柜：前脸两侧被圆角吃掉，面板按前脸可用 x 区间收窄（否则会穿出壳体） */
+    let x0 = c.x;
+    let x1 = c.x + c.w;
+    if (useShell) {
+      const rng = xRangeAt(cb.d);
+      x0 = Math.max(x0, rng[0]);
+      x1 = Math.min(x1, rng[1]);
+      if (x1 - x0 < 20) return;   // 整格被圆角吃掉，不画面板（内部仍保留）
+    }
+    const cellX = x0;
+    const cellW = Math.max(1, x1 - x0);
+    /* 把手定位用的单元格：收窄后与门板同一宽度，避免把手悬空 */
+    const hc = (useShell && (cellX !== c.x || cellW !== c.w)) ? { ...c, x: cellX, w: cellW } : c;
+    const cw = cellW * SCALE;
     const ch = c.h * SCALE;
-    const cx = (c.x + c.w / 2) * SCALE;
+    const cx = (cellX + cellW / 2) * SCALE;
     const cy = bTop - (c.y + c.h / 2) * SCALE;
     const udCell = { kind: 'cell', id: cb.id, cellIndex: i };
     /* 登记单元格世界包围盒：选中面板 / 悬停时画外轮廓 */
@@ -482,19 +684,31 @@ function buildCabinet(cb) {
       pivot.userData = udCell;
       g.add(pivot);
       doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
-      addHandles(pivot, c, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
+      addHandles(pivot, hc, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
     }
-    if (c.type !== 'door') addHandles(g, c, bTop, D, udCell);
+    if (c.type !== 'door') addHandles(g, hc, bTop, D, udCell);
   });
 
   /* 跨格门板：一块门板盖住两个相邻开放格（属性面板「合并门板」生成）。
    * 开合逻辑与单元格门板同一套：pivot 挂在合页边、柜体前平面，把手进同一个 pivot。 */
   if (!hp.spanPanels && store.showDoors) {
     (cb.panels || []).forEach((p) => {
-      const synth = panelAsCell(p);
-      const pw = p.w * SCALE;
-      const ph = p.h * SCALE;
-      const px0 = p.x * SCALE;
+      /* 圆角柜：跨格门板同样按前脸可用 x 区间收窄 */
+      let qx0 = p.x;
+      let qx1 = p.x + p.w;
+      if (useShell) {
+        const rng = xRangeAt(cb.d);
+        qx0 = Math.max(qx0, rng[0]);
+        qx1 = Math.min(qx1, rng[1]);
+        if (qx1 - qx0 < 20) return;
+      }
+      const pc = (useShell && (qx0 !== p.x || qx1 !== p.x + p.w))
+        ? { ...p, x: qx0, w: qx1 - qx0 }
+        : p;
+      const synth = panelAsCell(pc);
+      const pw = pc.w * SCALE;
+      const ph = pc.h * SCALE;
+      const px0 = pc.x * SCALE;
       const pyc = bTop - (p.y + p.h / 2) * SCALE;
       const udP = { kind: 'panel', id: cb.id, pid: p.pid };
       const pmat = getMatSized(THREE, p.mat, pw, ph);
@@ -1322,6 +1536,9 @@ function initScene() {
       /* 回转体数量：花瓶/水壶/台灯/果盘/花盆这些不该再是圆柱 */
       latheMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.geometry && o.geometry.type === 'LatheGeometry') n++; }); return n; })(),
       panelMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'panel') n++; }); return n; })(),
+      /* M2.2 异形柜：挤出壳体 / 顶底板薄片数量（自动化验证圆角确实进了 3D） */
+      extrudeMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.geometry && o.geometry.type === 'ExtrudeGeometry') n++; }); return n; })(),
+      roundShells: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.m22) n++; }); return n; })(),
       cabs: group.children.filter((g) => g.userData && g.userData.kind === 'cabinet')
         .map((g) => [+g.position.x.toFixed(2), +g.position.y.toFixed(2)]),
       doors: doorPivots.length,
@@ -1332,6 +1549,38 @@ function initScene() {
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
       bg: scene && scene.background ? '#' + scene.background.getHexString() : null,
     }),
+    /* M2.2 调试：异形柜挤出壳体 / 薄片的世界包围盒 + 最前缘 maxX（自动化验证圆角真的进了 3D） */
+    m22Shells: () => {
+      const out = [];
+      if (!group) return out;
+      group.traverse((o) => {
+        if (!o.isMesh || !o.userData || !o.userData.m22) return;
+        o.updateWorldMatrix(true, false);
+        const attr = o.geometry && o.geometry.attributes ? o.geometry.attributes.position : null;
+        if (!attr) return;
+        const v = new THREE.Vector3();
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let i = 0; i < attr.count; i++) {
+          v.fromBufferAttribute(attr, i).applyMatrix4(o.matrixWorld);
+          minX = Math.min(minX, v.x); maxX = Math.max(maxX, v.x);
+          minZ = Math.min(minZ, v.z); maxZ = Math.max(maxZ, v.z);
+        }
+        /* 最前缘（z 接近 maxZ）那批点的 x 范围：圆角柜应明显小于总宽 */
+        let frontMaxX = -Infinity;
+        let frontMinX = Infinity;
+        for (let i = 0; i < attr.count; i++) {
+          v.fromBufferAttribute(attr, i).applyMatrix4(o.matrixWorld);
+          if (v.z < maxZ - 1e-3) continue;
+          frontMaxX = Math.max(frontMaxX, v.x);
+          frontMinX = Math.min(frontMinX, v.x);
+        }
+        out.push({ kind: o.userData.m22, verts: attr.count, minX, maxX, minZ, maxZ, frontMinX, frontMaxX });
+      });
+      return out;
+    },
   };
   registerThree(api);
   /* 便于自动化回归检查场景状态 */

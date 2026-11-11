@@ -40,11 +40,6 @@ function fitScale() {
     const vp = typeof render2dNS.floorplanViewport === 'function' ? render2dNS.floorplanViewport(store.room) : null;
     if (vp && vp.vbW > 0 && vp.vbH > 0) return Math.min(cw / vp.vbW, ch / vp.vbH);
   }
-  /* M2.1 顶视图：当前墙横带 + 柜体深度（含越界柜体）的取景 */
-  if (store.canvasMode === 'top') {
-    const vp = typeof render2dNS.topViewViewport === 'function' ? render2dNS.topViewViewport(store.room) : null;
-    if (vp && vp.vbW > 0 && vp.vbH > 0) return Math.min(cw / vp.vbW, ch / vp.vbH);
-  }
   const vbW = store.wall.w * S + PAD * 2;
   const vbH = store.wall.h * S + PAD * 2;
   return Math.min(1, cw / vbW, ch / vbH);
@@ -110,8 +105,8 @@ watch(
 
 <template>
   <main class="canvas-area">
-    <!-- M2.1 用户 #4：画布左上角半透明迷你平面图，点是进入平面图（平面图模式下隐藏） -->
-    <MiniPlan v-if="is2d && store.wallCount > 1 && store.canvasMode !== 'floorplan'" />
+    <!-- M2.2 用户 #4：画布左上角半透明迷你平面图（2D 下始终显示，含单墙），点击进入平面图 -->
+    <MiniPlan v-if="is2d && store.canvasMode !== 'floorplan'" />
 
     <div class="view-tabs">
       <button :class="{ active: is2d }" @click="store.viewMode = '2d'">2D 立面</button>

@@ -1,24 +1,28 @@
 /* =============================================================
- * R22 · 柜立方 M2.1 用户体验专项回归（用户 7 条意见全覆盖）
+ * R22 · 柜立方 M2.1/M2.2 用户体验专项回归（用户 7 条意见全覆盖）
  *
  * 覆盖 7 条产品意见 + 零 pageerror（≥60 条断言）：
  *  #1 画布删除：deleteCanvas 减一 / currentCanvas 合法 / 最少保留 1 个
  *  #2 图层三级：空间 → 墙体（[data-wall-row]）→ 该墙柜体/预留块；跨墙切换
  *  #3 墙体删除级联：deleteWall 级联删该墙对象 / activeWallIdx 修正 / 最少 1 面
- *  #4 迷你平面图 MiniPlan：存在 / 半透明 / 点击进平面图 / 平面图下隐藏
- *  #5 平面图增强：缩放到 8%、端点单击建墙、跨墙拖柜体、Delete 删墙、柜体可越界
- *  #6 顶视图：renderTopViewSVG 墙带+柜体+角手柄、setCabinetCornerRadius、越界取景
+ *  #4 迷你平面图 MiniPlan（M2.2：单墙也显示）+ 顶栏墙面操作区移除（只留 wall-info）
+ *  #5 平面图增强：缩放到 8%、端点单击建墙、跨墙拖柜体、Delete 删墙、柜体可越界、
+ *     M2.2 新增 moveWall 整面拖拽 + 端点吸附
+ *  #6 平面图拖柜体圆角（M2.2 删除顶视图）：仅 br/bl 两角手柄，贴墙侧 tl/tr 被拒绝
  *  #7 顶封板三面围合：topFill（前板）+ topFillL/R（侧板）、文案保留
  *
- * 运行（dev server 端口 5190，QA_BASE 可覆盖）：
- *   node node_modules/vite/bin/vite.js --port 5190 --host 127.0.0.1
+ * 运行（dev server 端口 5193，QA_BASE 可覆盖）：
+ *   node node_modules/vite/bin/vite.js --port 5193 --host 127.0.0.1
  *   node qa/_runner.mjs qa/regression22-ux.mjs --channel chromium
+ *
+ * M2.2 口径变化：顶视图已删除（不再有 renderTopViewSVG / canvasMode='top'），
+ * 顶栏 add-wall / mode-* 已移除；本脚本相应断言改为「必须不存在」/平面图视角。
  *
  * 说明：每个 page.evaluate 独立 try/catch（run() 把异常折成 {ok:false,err}），
  *       单项未实现/未落地只让对应断言变红，不会中断整套脚本。
  * ============================================================= */
 async (page) => {
-  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5190';
+  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5193';
   const log = [];
   const ok = (n, c, e) => log.push((c ? 'PASS' : 'FAIL') + ' | ' + n + (e ? ' | ' + e : ''));
   const errs = [];
@@ -403,18 +407,26 @@ async (page) => {
     gOk(g3) && g3.after1.selType === 'wall',
     gErr(g3) || show({ selType: g3 && g3.after1 && g3.after1.selType }));
 
-  /* ================= #4 G4 迷你平面图 MiniPlan ================= */
+  /* ================= #4 G4 迷你平面图 + 顶栏精简（M2.2 口径） =================
+   * M2.2：顶栏墙面操作区全部移除（add-wall / mode-* 不存在，只留 wall-info）；
+   * MiniPlan 在 2D 立面下始终显示（含单墙），点击进平面图（单墙也允许），平面图下隐藏。 */
   const g4pre = await run(() => {
     const s = window.__design;
-    s.addCanvas();
-    s.addWall();                                       // 2 面墙 → floorplan
+    s.addCanvas();                                     // 干净单墙空间
     s.setCanvasMode('elevation');
     return { ok: true, walls: s.wallCount, mode: s.canvasMode };
   });
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(650);
   const g4 = await run(() => {
     const el = document.querySelector('[data-role="mini-plan"]');
-    if (!el) return { ok: true, exists: false };
+    const topbar = {
+      addWall: !!document.querySelector('[data-role="add-wall"]'),
+      modeEl: !!document.querySelector('[data-role="mode-elevation"]'),
+      modeFp: !!document.querySelector('[data-role="mode-floorplan"]'),
+      modeTop: !!document.querySelector('[data-role="mode-top"]'),
+      wallInfo: !!document.querySelector('[data-role="wall-info"]'),
+    };
+    if (!el) return { ok: true, exists: false, topbar };
     const cs = getComputedStyle(el);
     const bg = cs.backgroundColor || '';
     const m = /rgba?\(([^)]+)\)/.exec(bg);
@@ -431,6 +443,7 @@ async (page) => {
       opacity: parseFloat(cs.opacity),
       hasSvg: !!el.querySelector('svg'),
       mode: window.__design.canvasMode,
+      topbar,
     };
   });
   const miniClick = await clickSel('[data-role="mini-plan"]');
@@ -439,9 +452,24 @@ async (page) => {
   await run(() => { const s = window.__design; s.setCanvasMode('elevation'); return { ok: true }; });
   await page.waitForTimeout(500);
   const g4back = await run(() => ({ ok: true, present: !!document.querySelector('[data-role="mini-plan"]') }));
-  ok('G4.1 多墙立面模式出现迷你平面图 [data-role="mini-plan"]',
+  /* 多墙时顶栏保留 wall-info（墙 N / 共 M 面） */
+  await run(() => {
+    const s = window.__design;
+    s.addWall();
+    s.setCanvasMode('elevation');
+    return { ok: true };
+  });
+  await page.waitForTimeout(500);
+  const g4info = await run(() => ({
+    ok: true,
+    wallInfo: !!document.querySelector('[data-role="wall-info"]'),
+    addWall: !!document.querySelector('[data-role="add-wall"]'),
+    modeFp: !!document.querySelector('[data-role="mode-floorplan"]'),
+    modeTop: !!document.querySelector('[data-role="mode-top"]'),
+  }));
+  ok('G4.1 单墙立面也显示迷你平面图 [data-role="mini-plan"]（M2.2：不再限多墙）',
     gOk(g4pre) && gOk(g4) && g4.exists === true,
-    gErr(g4) || show({ exists: g4 && g4.exists }));
+    gErr(g4) || show({ walls: g4pre && g4pre.walls, exists: g4 && g4.exists }));
   ok('G4.2 MiniPlan 内含迷你平面图 SVG',
     gOk(g4) && g4.hasSvg === true, gErr(g4) || show({ hasSvg: g4 && g4.hasSvg }));
   ok('G4.3 MiniPlan 半透明（背景 alpha<1）',
@@ -450,7 +478,7 @@ async (page) => {
   ok('G4.4 MiniPlan 尺寸紧凑（画布左上角 HUD，120–260 × 90–200）',
     gOk(g4) && g4.w >= 120 && g4.w <= 260 && g4.h >= 90 && g4.h <= 200,
     gErr(g4) || show({ w: g4 && g4.w, h: g4 && g4.h }));
-  ok('G4.5 点击 MiniPlan → canvasMode 切到 floorplan',
+  ok('G4.5 单墙点击 MiniPlan → canvasMode 切到 floorplan（M2.2：单墙也允许）',
     miniClick.ok && gOk(g4after) && g4after.mode === 'floorplan',
     (miniClick.ok ? '' : miniClick.err) || show({ mode: g4after && g4after.mode }));
   ok('G4.6 平面图模式下 MiniPlan 隐藏',
@@ -459,6 +487,13 @@ async (page) => {
   ok('G4.7 切回立面后 MiniPlan 重新出现',
     gOk(g4back) && g4back.present === true,
     gErr(g4back) || show({ present: g4back && g4back.present }));
+  ok('G4.8 顶栏墙面操作区全部不存在（add-wall / mode-elevation / mode-floorplan / mode-top）',
+    gOk(g4) && g4.topbar && g4.topbar.addWall === false && g4.topbar.modeEl === false
+      && g4.topbar.modeFp === false && g4.topbar.modeTop === false,
+    gErr(g4) || show(g4 && g4.topbar));
+  ok('G4.9 顶栏保留 [data-role="wall-info"]（多墙时显示墙位）',
+    gOk(g4info) && g4info.wallInfo === true && g4info.addWall === false && g4info.modeFp === false && g4info.modeTop === false,
+    gErr(g4info) || show(g4info));
 
   /* ================= #5 G5 平面图增强 ================= */
   /* (a) 缩放：可以缩到 30% 以下，下限 8% */
@@ -674,114 +709,149 @@ async (page) => {
     gOk(dkAfter) && dkAfter.mode === 'elevation' && dkAfter.selType === 'wall',
     gErr(dkAfter) || show({ mode: dkAfter && dkAfter.mode, selType: dkAfter && dkAfter.selType }));
 
-  /* ================= #6 G6 顶视图（异形圆角编辑） ================= */
+  /* (f) M2.2 墙体整面拖拽 moveWall + 端点吸附 */
+  const mw = await run(() => {
+    const s = window.__design;
+    s.addCanvas();
+    const w1 = s.room.walls[0];                        // (0,0) angle0 len4200
+    const w2 = s.addWall();                            // start(4200,0) angle90 len3000
+    /* 无吸附平移：移到远离所有端点处 */
+    s.moveWall(w2.id, { x: 3700, y: 500 }, { noCommit: true });
+    const noSnap = { x: w2.x, y: w2.y, len: w2.length, angle: w2.angle };
+    /* 单端吸附：起点靠近 w1 终点 (4200,0)，应吸附过去 */
+    s.moveWall(w2.id, { x: 4300, y: 100 }, { noCommit: true });
+    const startSnap = { x: w2.x, y: w2.y, len: w2.length, angle: w2.angle };
+    /* 两端吸附：w3 竖直长 3000，拖到 w1 终点与 w2 终点附近 → 按两点重定角度/长度 */
+    const w3 = s.addWall();
+    s.setWallProp(w3.id, 'x', 4100);
+    s.setWallProp(w3.id, 'y', 250);
+    s.setWallProp(w3.id, 'angle', 90);
+    s.setWallProp(w3.id, 'length', 3000);
+    const undo0 = s._undo.length;
+    s.moveWall(w3.id, { x: 4140, y: 140 }, { noCommit: true });
+    const undo1 = s._undo.length;
+    const rad = ((Number(w3.angle) || 0) * Math.PI) / 180;
+    const both = {
+      x: w3.x, y: w3.y, angle: w3.angle, len: w3.length,
+      end: { x: w3.x + w3.length * Math.cos(rad), y: w3.y + w3.length * Math.sin(rad) },
+    };
+    /* moveWallEndpoint 也吸附：w3 的 end 拖到 w2 终点附近 → 精确吸附到 (4200,3000) */
+    s.moveWallEndpoint(w3.id, 'end', { x: 4250, y: 2950 }, { noCommit: true });
+    const rad2 = ((Number(w3.angle) || 0) * Math.PI) / 180;
+    const epSnap = {
+      end: { x: w3.x + w3.length * Math.cos(rad2), y: w3.y + w3.length * Math.sin(rad2) },
+      angle: w3.angle, len: w3.length,
+    };
+    return {
+      ok: true,
+      w1Id: w1.id, w2Id: w2.id, w3Id: w3.id,
+      anchorA: { x: 4200, y: 0 },
+      anchorB: { x: 4200, y: 3000 },
+      noSnap, startSnap, both, epSnap, undo0, undo1,
+      w3Start: { x: w3.x, y: w3.y },
+    };
+  });
+  ok('G5.22 moveWall 无吸附平移：起点落到目标坐标、角度/长度不变',
+    gOk(mw) && mw.noSnap.x === 3700 && mw.noSnap.y === 500
+      && mw.noSnap.len === 3000 && mw.noSnap.angle === 90,
+    gErr(mw) || show({ noSnap: mw && mw.noSnap }));
+  ok('G5.23 moveWall 起点吸附到其它墙端点（±1mm）',
+    gOk(mw) && Math.hypot(mw.startSnap.x - mw.anchorA.x, mw.startSnap.y - mw.anchorA.y) <= 1,
+    gErr(mw) || show({ got: mw && mw.startSnap, anchor: mw && mw.anchorA }));
+  ok('G5.24 moveWall 两端都吸附时按两点重定角度/长度（90° / 3000 / 终点吸附）',
+    gOk(mw) && mw.both.angle === 90 && Math.abs(mw.both.len - 3000) <= 2
+      && Math.hypot(mw.both.end.x - mw.anchorB.x, mw.both.end.y - mw.anchorB.y) <= 2,
+    gErr(mw) || show({ both: mw && mw.both, anchor: mw && mw.anchorB }));
+  ok('G5.25 moveWall({noCommit:true}) 不进撤销栈',
+    gOk(mw) && mw.undo0 === mw.undo1, gErr(mw) || show({ undo0: mw && mw.undo0, undo1: mw && mw.undo1 }));
+  ok('G5.26 moveWallEndpoint 端点吸附：end 拖到其它墙端点附近 → 精确吸附',
+    gOk(mw) && Math.hypot(mw.epSnap.end.x - mw.anchorB.x, mw.epSnap.end.y - mw.anchorB.y) <= 2,
+    gErr(mw) || show({ got: mw && mw.epSnap, anchor: mw && mw.anchorB }));
+
+  /* ================= #6 G6 平面图拖柜体圆角（M2.2：仅 br/bl 两角） =================
+   * M2.2 删除顶视图：异形圆角改在平面图直接拖选中柜体的「前侧两角」；
+   * 贴墙侧 tl/tr 不允许圆角（store 必须拒绝），保证贴墙那一面始终平直。 */
   const g6 = await run(async () => {
     const s = window.__design;
     const rnd = await import('/src/core/render2d.js');
     const geo = await import('/src/core/geometry.js');
-    s.addCanvas();                                      // 单墙空间（顶视图任意墙数可用）
-    const cb = s.createCabinetFromPreset(0);            // 衣柜 1800×2400×600
+    s.addCanvas();
+    const cb = s.createCabinetFromPreset(0);           // 衣柜 1800×2400×600
     if (!cb) return { ok: false, err: '柜体创建失败' };
     s.switchActiveWall(0);
-    const modeRet = s.setCanvasMode('top');
-    const mode = s.canvasMode;
-    const svgPlain = String(rnd.renderTopViewSVG(s.room, s.theme, null, s.styleIdx, {}));
-    const svgSel = String(rnd.renderTopViewSVG(s.room, s.theme, { type: 'cabinet', id: cb.id }, s.styleIdx, {}));
-    const vbM = /viewBox="([^"]+)"/.exec(svgSel);
-    const vb = vbM ? vbM[1].trim().split(/[\s,]+/).map(Number) : [];
+    s.setCanvasMode('floorplan');                      // M2.2：单墙也允许
+    const svgPlain = String(rnd.renderFloorplanSVG(s.room, s.theme, null, s.styleIdx, {}));
+    const svgSel = String(rnd.renderFloorplanSVG(s.room, s.theme, { type: 'cabinet', id: cb.id }, s.styleIdx, {}));
     const corners = [...svgSel.matchAll(/data-cab-corner="([^"]+)"/g)].map((m) => m[1]);
     const undo0 = s._undo.length;
-    const r1 = s.setCabinetCornerRadius(cb.id, 'tr', 180);
+    const r1 = s.setCabinetCornerRadius(cb.id, 'br', 150);
     const set1 = {
       cornerR: cb.cornerR ? { ...cb.cornerR } : null,
-      outlineLen: Array.isArray(cb.outline) ? cb.outline.length : -1,
+      rawLen: Array.isArray(cb.outline) ? cb.outline.length : -1,
+      brR: Array.isArray(cb.outline) && cb.outline[2] ? cb.outline[2].r : null,
       pts: Array.isArray(cb.outline) ? geo.outlinePoints(cb.outline).length : -1,
       area: Array.isArray(cb.outline) ? geo.outlineArea(cb.outline) : -1,
       wd: cb.w * cb.d,
     };
-    s.setCabinetCornerRadius(cb.id, 'tr', 99999);
-    const clamp = {
-      r: cb.cornerR ? cb.cornerR.tr : null,
-      max: Math.min(cb.w, cb.d) / 2 - 10,
-      area: geo.outlineArea(cb.outline),
-      wd: cb.w * cb.d,
-    };
+    const outlineAfterBr = JSON.stringify(cb.outline || null);
+    const rTl = s.setCabinetCornerRadius(cb.id, 'tl', 120);   // 贴墙侧：必须拒绝
+    const rTr = s.setCabinetCornerRadius(cb.id, 'tr', 120);   // 贴墙侧：必须拒绝
+    const outlineAfterReject = JSON.stringify(cb.outline || null);
+    const cornerR2 = cb.cornerR ? { ...cb.cornerR } : null;
     const undo1 = s._undo.length;
-    s.setCabinetCornerRadius(cb.id, 'tl', 100, { noCommit: true });
+    s.setCabinetCornerRadius(cb.id, 'bl', 80, { noCommit: true });
     const undo2 = s._undo.length;
-    /* 越界柜体：顶视图取景必须包含 */
-    s.moveCabinetInPlan(cb.id, { wallId: cb.wallId, x: -300 }, { noCommit: true });
-    const svgOob = String(rnd.renderTopViewSVG(s.room, s.theme, { type: 'cabinet', id: cb.id }, s.styleIdx, {}));
-    const vbOobM = /viewBox="([^"]+)"/.exec(svgOob);
-    const vbOob = vbOobM ? vbOobM[1].trim().split(/[\s,]+/).map(Number) : [];
-    s.moveCabinetInPlan(cb.id, { wallId: cb.wallId, x: 0 }, { noCommit: true });
     s.setSelection({ type: 'cabinet', id: cb.id });
-    const vp = typeof rnd.topViewViewport === 'function' ? rnd.topViewViewport(s.room) : null;
     return {
       ok: true,
       cbId: cb.id,
-      modeRet,
-      mode,
-      modeGetter: s.canvasMode,
-      hasSvg: /^<svg/.test(svgSel),
-      hasWall: svgSel.indexOf('data-wall="' + s.activeWallId + '"') >= 0,
-      hasCab: svgSel.indexOf('data-cab="' + cb.id + '"') >= 0,
-      vb,
+      mode: s.canvasMode,
+      modeRet: s.canvasMode,
       plainCorners: (svgPlain.match(/data-cab-corner=/g) || []).length,
       corners,
       undo0, undo1, undo2,
       r1: !!r1,
+      rTl: rTl,
+      rTr: rTr,
+      tlRejected: rTl === null || rTl === undefined,
+      trRejected: rTr === null || rTr === undefined,
       set1,
-      clamp,
-      vbOob,
-      vpOk: !!vp && vp.vbW > 0 && vp.vbH > 0,
-      wallLen: Number(s.activeWall && s.activeWall.length) || 0,
+      cornerR2,
+      outlineUnchanged: outlineAfterBr === outlineAfterReject,
     };
   });
   await page.waitForTimeout(600);
   const g6dom = await run(() => ({
     ok: true,
     mode: window.__design.canvasMode,
-    cornerEls: document.querySelectorAll('.canvas-stage [data-cab-corner]').length,
-    wallEls: document.querySelectorAll('.canvas-stage [data-wall]').length,
-    cabEls: document.querySelectorAll('.canvas-stage [data-cab]').length,
+    corners: [...document.querySelectorAll('.canvas-stage [data-cab-corner]')].map((el) => el.getAttribute('data-cab-corner')),
+    tl: document.querySelectorAll('.canvas-stage [data-cab-corner="tl"]').length,
+    tr: document.querySelectorAll('.canvas-stage [data-cab-corner="tr"]').length,
   }));
-  ok('G6.1 setCanvasMode("top") 单墙也可用，canvasMode=top',
-    gOk(g6) && g6.modeRet === 'top' && g6.mode === 'top', gErr(g6) || show({ ret: g6 && g6.modeRet, mode: g6 && g6.mode }));
-  ok('G6.2 renderTopViewSVG 返回 <svg> 且 viewBox 单位 mm（覆盖墙长）',
-    gOk(g6) && g6.hasSvg === true && Array.isArray(g6.vb) && g6.vb.length === 4
-      && g6.vb[2] >= g6.wallLen,
-    gErr(g6) || show({ hasSvg: g6 && g6.hasSvg, vb: g6 && g6.vb, wallLen: g6 && g6.wallLen }));
-  ok('G6.3 顶视图含当前墙带 data-wall 与柜体 data-cab',
-    gOk(g6) && g6.hasWall === true && g6.hasCab === true,
-    gErr(g6) || show({ wall: g6 && g6.hasWall, cab: g6 && g6.hasCab }));
-  ok('G6.4 选中柜体时顶视图含 4 个角手柄（tl/tr/br/bl），未选中时 0 个',
-    gOk(g6) && g6.corners.length === 4 && ['tl', 'tr', 'br', 'bl'].every((c) => g6.corners.indexOf(c) >= 0)
-      && g6.plainCorners === 0,
-    gErr(g6) || show({ corners: g6 && g6.corners, plain: g6 && g6.plainCorners }));
-  ok('G6.5 setCabinetCornerRadius(cb,"tr",180) 写回 cornerR.tr=180 且 outline 带 r',
-    gOk(g6) && g6.r1 === true && !!g6.set1.cornerR && g6.set1.cornerR.tr === 180
-      && g6.set1.outlineLen === 4 && g6.set1.pts > 4,
-    gErr(g6) || show({ cornerR: g6 && g6.set1 && g6.set1.cornerR, raw: g6 && g6.set1 && g6.set1.outlineLen }));
-  ok('G6.6 圆角后平面轮廓面积 < 柜体 w×d',
+  ok('G6.1 平面图选中柜体只有 2 个角手柄，且仅 br/bl（无 tl/tr）',
+    gOk(g6) && g6.corners.length === 2 && g6.corners.indexOf('br') >= 0 && g6.corners.indexOf('bl') >= 0
+      && g6.corners.indexOf('tl') < 0 && g6.corners.indexOf('tr') < 0,
+    gErr(g6) || show({ corners: g6 && g6.corners }));
+  ok('G6.2 未选中柜体时平面图无角手柄（对照）',
+    gOk(g6) && g6.plainCorners === 0, gErr(g6) || show({ plain: g6 && g6.plainCorners }));
+  ok('G6.3 setCabinetCornerRadius("br",150) 生效：cornerR.br=150、outline 的 br 顶点带 r',
+    gOk(g6) && g6.r1 === true && !!g6.set1.cornerR && g6.set1.cornerR.br === 150
+      && g6.set1.rawLen === 4 && g6.set1.brR === 150 && g6.set1.pts > 4,
+    gErr(g6) || show({ cornerR: g6 && g6.set1 && g6.set1.cornerR, brR: g6 && g6.set1 && g6.set1.brR }));
+  ok('G6.4 圆角后平面轮廓面积 < 柜体 w×d',
     gOk(g6) && g6.set1.area > 0 && g6.set1.area < g6.set1.wd,
     gErr(g6) || show({ area: g6 && g6.set1 && g6.set1.area, wd: g6 && g6.set1 && g6.set1.wd }));
-  ok('G6.7 圆角半径超限被夹到 min(w,d)/2−10 = 290',
-    gOk(g6) && g6.clamp.r === g6.clamp.max && g6.clamp.r === 290,
-    gErr(g6) || show({ r: g6 && g6.clamp && g6.clamp.r, max: g6 && g6.clamp && g6.clamp.max }));
-  ok('G6.8 setCabinetCornerRadius({noCommit:true}) 不进撤销栈',
+  ok('G6.5 贴墙侧 tl/tr 圆角必须被拒绝（返回 null、cornerR 保持 0、outline 不变）',
+    gOk(g6) && g6.tlRejected === true && g6.trRejected === true
+      && g6.cornerR2 && g6.cornerR2.tl === 0 && g6.cornerR2.tr === 0 && g6.outlineUnchanged === true,
+    gErr(g6) || show({ tl: g6 && g6.tlRejected, tr: g6 && g6.trRejected, cornerR: g6 && g6.cornerR2 }));
+  ok('G6.6 平面图 DOM 恰好 2 个 [data-cab-corner]（br/bl），tl/tr 手柄为 0',
+    gOk(g6dom) && g6dom.mode === 'floorplan' && g6dom.corners.length === 2
+      && g6dom.corners.indexOf('br') >= 0 && g6dom.corners.indexOf('bl') >= 0
+      && g6dom.tl === 0 && g6dom.tr === 0,
+    gErr(g6dom) || show(g6dom));
+  ok('G6.7 setCabinetCornerRadius({noCommit:true}) 不进撤销栈',
     gOk(g6) && g6.undo1 === g6.undo2, gErr(g6) || show({ undo1: g6 && g6.undo1, undo2: g6 && g6.undo2 }));
-  ok('G6.9 柜体越界（x=-300）时顶视图 viewBox 仍覆盖越界部分',
-    gOk(g6) && Array.isArray(g6.vbOob) && g6.vbOob.length === 4 && g6.vbOob[0] <= -300,
-    gErr(g6) || show({ vbOob: g6 && g6.vbOob }));
-  ok('G6.10 topViewViewport 返回合法取景（vbW/vbH > 0）',
-    gOk(g6) && g6.vpOk === true, gErr(g6) || 'topViewViewport 不可用或取景非法');
-  ok('G6.11 Canvas2D 顶视图 DOM 出现 4 个 [data-cab-corner] 角手柄',
-    gOk(g6dom) && g6dom.mode === 'top' && g6dom.cornerEls === 4,
-    gErr(g6dom) || show({ mode: g6dom && g6dom.mode, corners: g6dom && g6dom.cornerEls }));
-  ok('G6.12 Canvas2D 顶视图 DOM 含墙带 [data-wall] 与柜体 [data-cab]',
-    gOk(g6dom) && g6dom.wallEls >= 1 && g6dom.cabEls >= 1,
-    gErr(g6dom) || show({ walls: g6dom && g6dom.wallEls, cabs: g6dom && g6dom.cabEls }));
 
   /* ================= #7 G7 顶封板三面围合 ================= */
   const g7 = await run(async () => {
