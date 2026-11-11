@@ -15,8 +15,8 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.0（R1 图纸交付闭环 + R1+ 四点优化已完成，**多墙体/异形柜尚未实施**） |
-| 验证水位 | 在线 **187 PASS / 0 FAIL**（9 套固定清单，见 §6）、单测 **54 PASS / 0 FAIL**、离线 **23 PASS / 0 FAIL**；`dist` 6,889,665 B、构建自检 14 项 |
+| 当前版本 | v3.0 + **M1 多墙数据地基**（多墙体 P0 第一步已完成；M2 平面图 / M3 3D / M4 交付待做） |
+| 验证水位 | 在线 **307 PASS / 0 FAIL** = 187（9 套固定清单）+ 54（3 套单测）+ 66（`regression20-m1`）；离线 **23 PASS / 0 FAIL**；`dist` 6,896,347 B、构建自检 14 项 |
 | 接手状态 | 2026-11-11 已完成「环境恢复 + 基线复验 + M1 改动点审计」，详见 `docs/迭代准备-多墙体P0开工.md` |
 
 ---
@@ -102,18 +102,23 @@ index.html             启动 Loading（#glf-boot 遮罩）
 
 3D 世界 Z 正方向 = 从墙面指向观众，z=0 是墙面。
 
-### 4.2 数据模型（简）
+### 4.2 数据模型（简，SCHEMA 3 / M1 后）
 
 ```js
-canvases[]          // 一面墙 = 一个画布（当前架构；多墙体方案见 §8）
- └─ { id, name, w, h, blocks[], cabinets[] }
-cabinet = { id, name, x, y, w, h, d, cells[], specs{}, decos[], panels[] }
+canvases[]          // 一个画布 = 一个「空间 room」（M1 起；单墙即退化情形）
+ └─ { id, name, w, h, walls[], activeWallIdx, blocks[], cabinets[] }
+wall    = { id, name, length, height, angle, x, y, curve, thickness }  // thickness 默认 120
+cabinet = { id, name, x, y, w, h, d, wallId, outline, rotation, cells[], specs{}, decos[], panels[] }
+block   = { id, name, x, y, w, h, d, wallId, hidden }
 cell    = { type: 'open'|'door'|'drawer', mat, x, y, w, h, leaves, hinge, handle }
 decor   = { did, kind, x, y, w, h, d, dz, rotY }   // 坐标相对柜身左上
 ```
 
-- `wall` getter = `canvases[currentCanvas]`；`commit()` 存 `JSON.stringify(this.wall)`（单墙快照）。
+- **真相源**：`walls[activeWallIdx].length/height`；`room.w/h` 只是活动墙尺寸的**兼容镜像**（`commit()` 会把裸写的 `room.w/h` 反推回墙段）。
+- `wall` getter：**单墙 room 直接返回 room 本体**（身份稳定，187 项回归与 QA ~50 处直写依赖它）；多墙返回按 `wallId` 过滤的只读合成视图 → **多墙下所有写操作必须走 `room`/actions**。
+- `commit()/undo/redo` 存的是 `JSON.stringify(this.room)`（空间快照，含 walls/activeWallIdx/全部墙柜体）。
 - 柜体 `specs` 字段极多（板厚/背板/封边/脚线/顶板工艺/拉条等），统一由 `ensureSpecs(cb)` 补默认值。
+- 新增 action：`addWall/switchActiveWall/setWallProp/setCabinetOutline/setCabinetRotation`（M2/M3 的平面图与异形柜会用）。
 
 ### 4.3 陈设挂载（v2.3+）
 
@@ -162,7 +167,8 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **统一入口 `qa/_runner.mjs`**（替代本机不存在的 `playwright-cli`）：直接驱动 Playwright，兼容既有脚本形态（裸箭头 `async (page) => string[]`、`qa/unit-*.mjs` Node 单测），输出逐行 `PASS |/FAIL |` 与 `### TALLY PASS=n FAIL=m`。
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
-- **附加门禁**：`unit-dim`(28) + `unit-geom`(13) + `unit-handle`(13) = 54；离线 `verify-offline` = 23。三项都得 0 FAIL。
+- **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
+- **门禁合计 307** = 187 + 单测 54（`unit-dim`28 + `unit-geom`13 + `unit-handle`13）+ r20 66；离线 `verify-offline` 23 另算。**任何一项红都不合并。**
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
@@ -191,25 +197,26 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 
 ## 8. 当前进度与待办
 
-### 已完成（v3.0 R1 + R1+）
+### 已完成（v3.0 R1 + R1+ + **M1 多墙数据地基**）
 
 - **图纸交付闭环**：`buildDesignSheetSVG`（标注立面图）+ `designerPack.js`（设计师方案包，自包含可打印 HTML）。
 - **三视图双版本**（含柜门/无柜门 + 每格净宽×高）、**投影面积修正**（并集）、**板材类型计价**。
 - **61 件模型 100% 覆盖** + 陈设 Y 轴旋转（rotY）。
 - **启动 Loading** + 惰性内联 + 离线单文件（唯一交付）。
+- **M1 多墙数据地基（2026-11-11，commit 见 git log）**：`canvases[]` 语义升级为「空间 room」+ `walls[]/activeWallIdx`；柜/块带 `wallId`，柜体带 `outline/rotation`；`wall` getter 单墙返回本体（零破坏）、多墙返回 `wallId` 过滤视图；`commit/undo/redo` 改存 room 快照；`persist SCHEMA 3` 幂等迁移（判据=walls 是否缺失）+ 导出侧 schema 单一真相源；新增 `qa/regression20-m1.mjs`（66 条）。**界面仍是单墙，属预期**（M2 才接平面图）。
 
-### 待实施（方案已定，未编码）
+### 待实施（M2–M4，方案已定）
 
 **多墙体（L/U 型）+ 异形柜（转角柜/圆弧/多边形）** —— 见两份方案文档。核心结论：
 
-1. 多墙体 = 引入「空间 → 墙段（`{id,name,length,height,angle,x,y,curve}`）→ 共享角点」，墙段带朝向。
+1. 多墙体 = 「空间 → 墙段 → 共享角点」，墙段带朝向（M1 已落地数据模型，M2 做平面图交互）。
 2. 异形柜 = 柜体「`outline`（多边形+圆弧）」与「`cells` 矩形分格」**解耦**；转角柜用「直柜+转角柜」组合 + 吸附，不做任意多边形编辑器。
-3. 兼容策略：`wall` getter 单墙 room 直接返回原对象（零破坏），多墙 room 返回合成视图（**已审计：单墙必须返回本体，QA 有 ~50 处直写 `wall.cabinets/blocks/w/h`**）。
+3. 兼容策略：单墙返回 room 本体、多墙合成视图（已实现并有 r20 身份断言保护）。
 4. 3D 用「墙段变换矩阵」（绕 Y 旋转 -angle + 平移），单墙退化为单位变换。
-5. 迁移：persist SCHEMA 2→3，旧 canvas 补 `walls` + `wallId`。
-6. P0 拆 **12 个任务** / 4 里程碑，**M1（数据地基）硬门槛 = 187 + 单测 54 全绿 + 新增 `qa/regression20-m1.mjs` 全绿**。
+5. 迁移：SCHEMA 3 已完成（幂等，旧 canvas 补 `walls` + `wallId`）。
+6. P0 剩 **9 个任务（T1.1–T4.3）/ M2–M4**；**M1 硬门槛已通过：307 全绿（187+54+66）+ 离线构建自检**。
 
-> 开工前必读：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告）。已核实：写操作实际 **store 20 处 + 组件 11 处 + QA ~50 处**（不是「约 15 处」）；导出侧还有第二个 schema 常量 `exporters.js:38`；迁移必须幂等，否则导入会丢 `walls`。M1 前须同批完成 C1/C2/C3 三项前置修正。
+> 交接资料：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告 + M1 完成记录）。C1（尺寸双写）/C2（迁移幂等+双 schema 常量）/C3（三个创建点 wallId）**已在 M1 同批完成**；M2 开工前先看该文档 §7 的剩余口径决策（D2/D4/D6）。
 
 ---
 
@@ -227,10 +234,11 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 2. src/core/parts.js（开料/报价/投影面积）
 3. src/core/render2d.js（2D 渲染与拾取）
 4. src/components/Canvas3D.vue（3D 场景，v-if 按需挂载）
-5. src/core/persist.js（持久化，SCHEMA=2）
+5. src/core/persist.js（持久化，SCHEMA=3）
 
 【核心约定】
 - 三套坐标系勿混：store 墙/柜体（mm，Y 向下）、柜身（mm，Y 向下）、3D 世界（SCALE=0.01，Y 向上）
+- 数据模型是「空间 room（canvases[i]）→ 墙段 walls[]」；`wall` getter 单墙返回 room 本体、多墙返回 wallId 过滤视图；写操作一律走 room/actions
 - 报价：投影面积=柜体对墙面矩形并集（parts.cabinetFootprintArea）；板件净面积≠投影面积
 - 板材按类型计价（prices.BOARD_TYPES），面板贴皮不计价差
 - 3D 模型懒加载，验证用 window.__decorModelState()（别数网格）
@@ -238,8 +246,8 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 【改代码后的验证（必做）】
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
-   node qa/_runner.mjs qa/regression4.js … qa/unit-handle.mjs --channel chromium
-   （187 口径 9 套 + 单测 3 套 = 241 PASS 才算过；本机没有 playwright-cli）
+   node qa/_runner.mjs qa/regression4.js … qa/regression20-m1.mjs qa/unit-handle.mjs --channel chromium
+   （307 PASS = 187 主口径 + 54 单测 + 66 r20；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

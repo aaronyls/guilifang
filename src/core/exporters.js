@@ -7,6 +7,9 @@ import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf } from '
 import { backThickness } from './parts.js';
 import { S, PAD } from './constants.js';
 import { drawCabinetPlain } from './render2d.js';
+/* 工程文件的 schema 版本只有 persist.js 一个真相源：
+ * 导出侧硬编码会导致「导出 schema:2 → 再导入被旧迁移逻辑重建 walls」的数据丢失。 */
+import { SCHEMA } from './persist.js';
 
 /* ---------- 下载 ---------- */
 export function downloadDataUrl(dataUrl, filename) {
@@ -35,11 +38,17 @@ export function stamp() {
 export function buildProjectJSON(store) {
   return JSON.stringify({
     app: 'guilifang',
-    schema: 2,
-    savedAt: new Date().toISOString(),
+    /* schema 引用持久化侧常量（SCHEMA 3 = 多墙体 / 异形柜） */
+    schema: SCHEMA,
+    /* savedAt 与 persist 的 num() 归一化口径一致（毫秒时间戳；ISO 字符串会被归零） */
+    savedAt: Date.now(),
     theme: store.theme,
     styleIdx: store.styleIdx,
     currentCanvas: store.currentCanvas,
+    /* 以下三项之前没导出 → 工程文件往返会丢「留空默认值 / 柜体、柜门板材类型」 */
+    defaults: store.defaults,
+    boardBody: store.boardBody,
+    boardDoor: store.boardDoor,
     canvases: store.canvases,
   }, null, 2);
 }

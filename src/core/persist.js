@@ -8,12 +8,51 @@
 import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT } from '../data/prices.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 
 const num = (v, d) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : d;
 };
+
+/* 角度归一化到 0..359（负角 / 超过一圈的值都折回） */
+const normAngle = (v, d = 0) => {
+  const n = Math.round(num(v, d));
+  return ((n % 360) + 360) % 360;
+};
+
+/* 取整 + 夹取到 [lo, hi] */
+const clampInt = (v, lo, hi, d) => Math.min(hi, Math.max(lo, Math.round(num(v, d))));
+
+/* ---------------- 墙段规范化（SCHEMA 3 新增） ----------------
+ * 墙段是「沿墙长 × 净高」的立面单元：room.w/h 只是活动墙的镜像缓存，
+ * walls[activeWallIdx].length/height 才是唯一真相（加载时由这里写回）。
+ * 白名单：id/name/length/height/angle/x/y/curve/thickness —— 其它字段一律丢弃。 */
+function normalizeCurve(c) {
+  /* 圆弧墙（P2）：只认 { radius, sweep } 两个有限数值，其它一律当直墙（null） */
+  if (!c || typeof c !== 'object') return null;
+  if (typeof c.radius !== 'number' || !Number.isFinite(c.radius)) return null;
+  if (typeof c.sweep !== 'number' || !Number.isFinite(c.sweep)) return null;
+  return { radius: c.radius, sweep: c.sweep };
+}
+
+/* 导出给 store 复用：undo/redo 恢复旧快照、新建墙段时都走同一套墙段白名单 */
+export function normalizeWall(w, i, fallback = {}) {
+  const o = w && typeof w === 'object' ? w : {};
+  const fb = fallback && typeof fallback === 'object' ? fallback : {};
+  const fbName = typeof fb.name === 'string' && fb.name ? fb.name : '';
+  return {
+    id: typeof o.id === 'string' && o.id ? o.id : 'w' + (i + 1),
+    name: typeof o.name === 'string' && o.name ? o.name : (fbName || (i === 0 ? '墙面' : '墙 ' + (i + 1))),
+    length: clampInt(o.length, 300, 20000, num(fb.length, 4200)),
+    height: clampInt(o.height, 1000, 5000, num(fb.height, 2800)),
+    angle: normAngle(o.angle, 0),
+    x: Math.round(num(o.x, 0)),
+    y: Math.round(num(o.y, 0)),
+    curve: normalizeCurve(o.curve),
+    thickness: clampInt(o.thickness, 60, 400, 120),
+  };
+}
 
 /* ---------------- 基础对象规范化 ---------------- */
 function normalizeRect(o, fallback = {}) {
@@ -43,12 +82,16 @@ function normalizeCell(c, wallW, wallH) {
   };
 }
 
-function normalizeBlock(b, i, wallW, wallH) {
+function normalizeBlock(b, i, wallW, wallH, wallId = '') {
   return {
     id: typeof b.id === 'string' && b.id ? b.id : 'b' + (i + 1),
     /* v1.9 起图层可改名，预留块的名字也要往返 */
     name: typeof b.name === 'string' ? b.name : '',
     ...normalizeRect(b, { w: 600, h: 700, limitW: wallW, limitH: wallH }),
+    /* 块进深（generateCabinet 用它回落柜体深度；旧白名单漏了会刷新即丢） */
+    d: Math.max(100, Math.round(num(b.d, 600))),
+    /* SCHEMA 3：块属于哪面墙（多墙时缺了它，块会被过滤掉） */
+    wallId: typeof b.wallId === 'string' && b.wallId ? b.wallId : wallId,
     hidden: !!b.hidden,
   };
 }
@@ -93,7 +136,27 @@ function normalizePanel(p) {
   };
 }
 
-function normalizeCabinet(cb, i, wallW, wallH) {
+/* 柜体轮廓（异形柜，SCHEMA 3 新增）：null = 矩形（现状）；
+ * 否则是有序点列 [{x,y}, {x,y,r}, ...]，顶点可选 r（进入该顶点的圆角半径）。
+ * 数据不合法一律回 null —— 宁可退回矩形，也不能让坏轮廓把 2D/3D 渲染带崩。 */
+function normalizeOutline(outline) {
+  if (!Array.isArray(outline) || outline.length < 3 || outline.length > 64) return null;
+  const pts = [];
+  for (const p of outline) {
+    if (!p || typeof p !== 'object') return null;
+    if (typeof p.x !== 'number' || !Number.isFinite(p.x)) return null;
+    if (typeof p.y !== 'number' || !Number.isFinite(p.y)) return null;
+    const q = { x: p.x, y: p.y };
+    if (p.r != null) {
+      if (typeof p.r !== 'number' || !Number.isFinite(p.r) || p.r < 0) return null;
+      q.r = p.r;
+    }
+    pts.push(q);
+  }
+  return pts;
+}
+
+function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {
   const specs = cb.specs && typeof cb.specs === 'object' ? { ...cb.specs } : {};
   const out = {
     id: typeof cb.id === 'string' && cb.id ? cb.id : 'cb' + (i + 1),
@@ -101,6 +164,10 @@ function normalizeCabinet(cb, i, wallW, wallH) {
     ...normalizeRect(cb, { w: 1200, h: 2400, limitW: wallW, limitH: wallH }),
     d: Math.max(200, Math.round(num(cb.d, num(specs.depth, 600)))),
     hidden: !!cb.hidden,
+    /* SCHEMA 3：所属墙段 / 相对墙局部坐标的旋转 / 异形轮廓 */
+    wallId: typeof cb.wallId === 'string' && cb.wallId ? cb.wallId : wallId,
+    rotation: normAngle(cb.rotation, 0),
+    outline: normalizeOutline(cb.outline),
     specs,
     cells: [],
   };
@@ -119,15 +186,49 @@ export function normalizeProject(raw) {
 
   const canvases = list.map((w, i) => {
     if (!w || typeof w !== 'object') return null;
-    const wallW = Math.max(600, Math.round(num(w.w, 4200)));
-    const wallH = Math.max(600, Math.round(num(w.h, 2800)));
+    /* 旧工程只有画布尺寸 w/h；新工程里它只是活动墙的镜像缓存 */
+    const legacyW = Math.max(600, Math.round(num(w.w, 4200)));
+    const legacyH = Math.max(600, Math.round(num(w.h, 2800)));
+
+    /* 迁移判据 = 「walls 是否缺失」，不是 raw.schema：
+     * 已有 walls 的工程只补缺失字段，绝不重建 / 覆盖用户改过的墙段（幂等）。
+     * 旧工程（无 walls）用 w/h 生成 1 面墙，等价于单墙退化情形。 */
+    const hasWalls = Array.isArray(w.walls) && w.walls.length > 0;
+    const walls = hasWalls
+      ? w.walls.map((seg, k) => normalizeWall(seg, k, { length: legacyW, height: legacyH }))
+      : [normalizeWall({
+        id: 'w' + (i + 1),
+        name: typeof w.name === 'string' && w.name ? w.name : '墙',
+        length: legacyW,
+        height: legacyH,
+      }, 0, { length: legacyW, height: legacyH })];
+
+    let activeWallIdx = Number(w.activeWallIdx);
+    if (!Number.isInteger(activeWallIdx) || activeWallIdx < 0 || activeWallIdx >= walls.length) activeWallIdx = 0;
+    const activeId = walls[activeWallIdx].id;
+    const wallIds = new Set(walls.map((x) => x.id));
+
+    /* 柜体 / 块的矩形夹取范围按「其所属墙段」的 length/height，
+     * 而不是统一 room.w/h —— 否则多墙时会把别的墙的柜体夹回活动墙内。 */
+    const normOnWall = (arr, fn) => (Array.isArray(arr) ? arr : []).map((o, k) => {
+      const src = o && typeof o === 'object' ? o : {};
+      /* 缺失或指向不存在的墙段 → 归活动墙（多墙过滤时才不会凭空消失） */
+      const wid = typeof src.wallId === 'string' && wallIds.has(src.wallId) ? src.wallId : activeId;
+      const seg = walls.find((x) => x.id === wid);
+      /* 显式回写解析后的 wallId：悬空引用也在这里被修正 */
+      return { ...fn(src, k, seg, wid), wallId: wid };
+    });
+
     return {
       id: typeof w.id === 'string' && w.id ? w.id : 'c' + (i + 1),
       name: typeof w.name === 'string' && w.name ? w.name : '画布 ' + (i + 1),
-      w: wallW,
-      h: wallH,
-      blocks: (Array.isArray(w.blocks) ? w.blocks : []).map((b, k) => normalizeBlock(b, k, wallW, wallH)),
-      cabinets: (Array.isArray(w.cabinets) ? w.cabinets : []).map((cb, k) => normalizeCabinet(cb, k, wallW, wallH)),
+      /* w/h 是活动墙 length/height 的镜像缓存，真相源是 walls[activeWallIdx] */
+      w: walls[activeWallIdx].length,
+      h: walls[activeWallIdx].height,
+      walls,
+      activeWallIdx,
+      blocks: normOnWall(w.blocks, (b, k, seg, wid) => normalizeBlock(b, k, seg.length, seg.height, wid)),
+      cabinets: normOnWall(w.cabinets, (cb, k, seg, wid) => normalizeCabinet(cb, k, seg.length, seg.height, wid)),
     };
   }).filter(Boolean);
 
