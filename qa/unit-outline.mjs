@@ -1,20 +1,25 @@
 /* =============================================================
- * 异形轮廓（outline）几何单测：node qa/unit-outline.mjs
+ * 轮廓几何单测（M2.1 口径）：node qa/unit-outline.mjs
  *
- * M2 第一阶段：geometry.js 的 7 个 outline 纯函数 + cabinet.js 的 4 个轮廓生成器
- * + presets.js 的「圆弧转角柜」预置。口径钉死：
- *   - 轮廓 = 柜身局部 mm、y 向下、首尾自动闭合，顶点可选 r（圆角半径）
- *   - 圆角 = 沿边退 d + 二次贝塞尔采样（近似，报价粗估精度）
- *   - 面积走鞋带公式；并集面积走 5mm 扫描线 + 区间合并
+ * M2.1 变更（用户口径）：
+ *   - 异形柜 outline 语义 = **平面 footprint**（x=沿墙、y=深度，mm），不再用立面轮廓；
+ *   - 撤销「圆弧转角柜」预置；改为任意柜体在顶视图拖角 → cornerR + makePlanOutline；
+ *   - 新增 cabinet.js：makePlanOutline(w,d,radii) / cabinetPlanOutline(cb)。
+ *
+ * 本文件覆盖：
+ *   1) geometry.js 的 7 个 outline 纯函数（展开点列 / SVG path / 射线命中 / 包围盒 /
+ *      鞋带面积 / 5mm 扫描线并集 / 缩放）+ M2.1 的 projectOnSegment；
+ *   2) cabinet.js 平面轮廓生成器 makePlanOutline / cabinetPlanOutline（默认矩形、单角、
+ *      四角、radii 超限夹取、点序、面积、命中、与 outlineArea 一致性）；
+ *   3) presets.js 预置收敛（corner-arc 已移除、其余预置未被动）。
+ *
  * 判定用相对误差 1%；非法输入必须安全降级（[] / 0 / false / ''）。
  * ============================================================= */
 import {
   outlinePoints, outlineToSvgPath, pointInOutline, outlineBounds,
-  outlineArea, outlineUnionArea, scaleOutline,
+  outlineArea, outlineUnionArea, scaleOutline, projectOnSegment,
 } from '../src/core/geometry.js';
-import {
-  makeRectOutline, makeRoundCornerOutline, makeCornerOutline, makeDiagonalOutline,
-} from '../src/core/cabinet.js';
+import { makePlanOutline, cabinetPlanOutline } from '../src/core/cabinet.js';
 import { PRESETS, PRESET_SVGS } from '../src/data/presets.js';
 
 const log = [];
@@ -22,22 +27,27 @@ const ok = (name, cond, extra = '') => log.push(`${cond ? 'PASS' : 'FAIL'} | ${n
 const eqJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const near = (a, b, rel = 1e-9) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * rel);
 
-/* ================= 1. 矩形轮廓基础 ================= */
-const rect = makeRectOutline(900, 2400);
-ok('矩形轮廓 4 个顶点', rect.length === 4, `len=${rect.length}`);
-ok('矩形顶点顺序：左上→右上→右下→左下（y 向下顺时针）',
-  eqJson(rect, [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 2400 }, { x: 0, y: 2400 }]),
+/* ================= 1. 平面轮廓基础（makePlanOutline 矩形） ================= */
+const rect = makePlanOutline(900, 600);                 // 900 沿墙 × 600 进深
+ok('makePlanOutline(900,600) 返回 4 个顶点', rect.length === 4, `len=${rect.length}`);
+ok('顶点顺序：tl→tr→br→bl（x 沿墙、y 深度，顺时针）',
+  eqJson(rect, [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 600 }, { x: 0, y: 600 }]),
   JSON.stringify(rect));
-ok('矩形面积 = 900×2400 = 2,160,000', near(outlineArea(rect), 2160000), `${outlineArea(rect)}`);
-ok('矩形包围盒 = {0,0,900,2400}', eqJson(outlineBounds(rect), { x: 0, y: 0, w: 900, h: 2400 }),
+ok('默认 radii 不带 r（纯矩形）', rect.every((p) => p.r === undefined), JSON.stringify(rect));
+ok('radii=undefined 与默认一致', eqJson(makePlanOutline(900, 600, undefined), rect));
+ok('矩形面积 = 900×600 = 540,000', near(outlineArea(rect), 540000), `${outlineArea(rect)}`);
+ok('矩形包围盒 = {0,0,900,600}', eqJson(outlineBounds(rect), { x: 0, y: 0, w: 900, h: 600 }),
   JSON.stringify(outlineBounds(rect)));
 ok('矩形展开折线仍 4 点（无圆角不采样）', outlinePoints(rect).length === 4, `len=${outlinePoints(rect).length}`);
+ok('非法尺寸兜底：makePlanOutline(0,0) 至少 1×1、仍是 4 点',
+  makePlanOutline(0, 0).length === 4 && makePlanOutline(0, 0)[2].x === 1 && makePlanOutline(0, 0)[2].y === 1,
+  JSON.stringify(makePlanOutline(0, 0)));
 
 /* ================= 2. 点命中（射线法 + 边界） ================= */
-ok('矩形内部点 (450,1200) → true', pointInOutline(rect, 450, 1200) === true);
-ok('矩形外部点 (-1,1200) → false', pointInOutline(rect, -1, 1200) === false);
-ok('边界点外 1mm (901,1200) → false', pointInOutline(rect, 901, 1200) === false);
-ok('边界上的点 (900,1200) → true（边界算命中）', pointInOutline(rect, 900, 1200) === true);
+ok('矩形内部点 (450,300) → true', pointInOutline(rect, 450, 300) === true);
+ok('矩形外部点 (-1,300) → false', pointInOutline(rect, -1, 300) === false);
+ok('边界外 1mm (901,300) → false', pointInOutline(rect, 901, 300) === false);
+ok('边界上的点 (900,300) → true（边界算命中）', pointInOutline(rect, 900, 300) === true);
 
 /* ================= 3. SVG path ================= */
 const path = outlineToSvgPath(rect);
@@ -47,100 +57,120 @@ ok('SVG 矩形含 3 个 L 段', path.split('L ').length - 1 === 3, `count=${path
 const tPath = outlineToSvgPath(rect, 100, 50, 0.5);
 ok('SVG 带变换 (ox=100,oy=50,k=0.5) 首点 = 100,50', tPath.startsWith('M 100 50'), tPath.slice(0, 16));
 
-/* ================= 4. 圆角轮廓：采样 / 面积 / 包围盒 ================= */
-const round = makeRoundCornerOutline(1000, 2400, 300); // 右上角圆角
+/* ================= 4. 单角圆角平面轮廓：采样 / 面积 / 命中 ================= */
+const round = makePlanOutline(1000, 600, { tr: 200 });   // 只圆右上（贴墙右）角
+ok('单角圆角：原始点列仍 4 点，仅 tr 带 r=200', round.length === 4 && round[1].r === 200, JSON.stringify(round));
 const rPts = outlinePoints(round);
 ok('圆角轮廓展开点数 > 4（有弧段采样）', rPts.length > 4, `len=${rPts.length}`);
-ok('圆角轮廓默认 16 段采样：3 直角 + 17 弧点 = 20 点', rPts.length === 20, `len=${rPts.length}`);
+ok('单角圆角默认 16 段采样：3 直角 + 17 弧点 = 20 点', rPts.length === 20, `len=${rPts.length}`);
 ok('samples=4 时弧段采样数下降（20 → 8 点）', outlinePoints(round, 4).length === 8,
   `len=${outlinePoints(round, 4).length}`);
-
 const rArea = outlineArea(round);
-ok('圆角柜面积 < 矩形 2,400,000（切掉角）', rArea < 2400000, `${rArea}`);
-ok('圆角柜面积 > 2,300,000（近似误差不大）', rArea > 2300000, `${rArea}`);
-ok('圆角面积 < 同尺寸矩形面积', rArea < outlineArea(makeRectOutline(1000, 2400)), `${rArea}`);
-const r400 = outlineArea(makeRoundCornerOutline(1000, 2400, 400));
-ok('圆角越大面积越小（r=400 < r=300）', r400 < rArea, `r400=${r400} r300=${rArea}`);
+ok('圆角轮廓面积 < 同尺寸矩形 600,000（切掉角）', rArea < 600000, `${rArea}`);
+ok('圆角轮廓面积 > 0.9×矩形（切割量合理，不穿）', rArea > 600000 * 0.9, `${rArea}`);
+ok('圆角面积 < 同尺寸矩形面积', rArea < outlineArea(makePlanOutline(1000, 600)), `${rArea}`);
 ok('圆角轮廓包围盒仍是整矩形（圆角不越界）',
-  eqJson(outlineBounds(round), { x: 0, y: 0, w: 1000, h: 2400 }), JSON.stringify(outlineBounds(round)));
+  eqJson(outlineBounds(round), { x: 0, y: 0, w: 1000, h: 600 }), JSON.stringify(outlineBounds(round)));
+const rBig = makePlanOutline(1000, 600, { tr: 290 });
+ok('圆角越大面积越小（r=290 < r=200）', outlineArea(rBig) < rArea, `r290=${outlineArea(rBig)} r200=${rArea}`);
+ok('圆角 SVG 含 Q 命令且闭合',
+  outlineToSvgPath(round).split('Q ').length - 1 === 1 && outlineToSvgPath(round).endsWith(' Z'),
+  outlineToSvgPath(round).slice(0, 48));
 
-/* 被切掉的直角角落：矩形为 true，圆角柜为 false（轮廓更严） */
-ok('圆角柜「被切掉的右上角」(995,5) → false', pointInOutline(round, 995, 5) === false);
-ok('同一点在纯矩形内 → true（证明圆角更严）', pointInOutline(makeRectOutline(1000, 2400), 995, 5) === true);
+/* 被切掉的直角角落：矩形 true、圆角 false（平面命中按 footprint 更严） */
+ok('被切掉的右上角 (995,5) 在圆角轮廓外 → false', pointInOutline(round, 995, 5) === false);
+ok('同一点在纯矩形内 → true（证明圆角更严）', pointInOutline(makePlanOutline(1000, 600), 995, 5) === true);
 ok('圆角弧外侧 (960,40) → false', pointInOutline(round, 960, 40) === false);
 ok('圆角弧内侧 (960,200) → true', pointInOutline(round, 960, 200) === true);
-ok('圆角柜内部 (500,1200) → true', pointInOutline(round, 500, 1200) === true);
+ok('圆角柜内部 (500,300) → true', pointInOutline(round, 500, 300) === true);
 
-/* 极端半径：d 被 0.45×短边夹住（400×400，r=1000 → d=180），不能把轮廓吃穿 */
-const clamped = outlineArea(makeRoundCornerOutline(400, 400, 1000));
-ok('极端 r 被 0.45×边长夹住，面积仍合理（约 160,000−5,400）',
-  clamped > 153000 && clamped < 157000, `${clamped}`);
+/* ================= 5. radii 夹取 / 四角圆角 ================= */
+const clampR = makePlanOutline(400, 400, { tl: 1000 });
+ok('radii 超限被夹到 min(w,d)/2−10 = 190', clampR[0].r === 190, `r=${clampR[0].r}`);
+ok('超限夹取等价于显式 190', eqJson(clampR, makePlanOutline(400, 400, { tl: 190 })));
+ok('负半径 → 0（等同直角）', eqJson(makePlanOutline(900, 600, { bl: -50 }), rect));
+ok('非数字半径 → 0（等同直角）', eqJson(makePlanOutline(900, 600, { br: 'abc' }), rect));
+const round4 = makePlanOutline(1000, 600, { tl: 150, tr: 150, br: 150, bl: 150 });
+ok('四角圆角：4 个顶点都带 r', [0, 1, 2, 3].every((i) => round4[i].r === 150), JSON.stringify(round4));
+ok('四角圆角面积 < 单角圆角面积', outlineArea(round4) < rArea,
+  `4角=${outlineArea(round4)} 单角=${rArea}`);
+ok('四角圆角展开点数 = 4×17 = 68（四段弧采样）', outlinePoints(round4).length === 68,
+  `len=${outlinePoints(round4).length}`);
+ok('四角圆角与 outlineArea 一致（鞋带公式）',
+  near(outlineArea(round4), outlineArea(makePlanOutline(1000, 600, { tl: 150, tr: 150, br: 150, bl: 150 }))));
 
-/* 圆角 SVG：Q 命令 */
-const rPath = outlineToSvgPath(round);
-ok('圆角 SVG 含 1 个 Q 命令且闭合', rPath.split('Q ').length - 1 === 1 && rPath.endsWith(' Z'),
-  rPath.slice(0, 40));
+/* ================= 6. cabinetPlanOutline：outline 优先 / cornerR 派生 ================= */
+const cbPlain = { id: 'cbA', w: 900, d: 600, cells: [] };
+ok('cabinetPlanOutline(普通柜) = 矩形 w×d 4 点', eqJson(cabinetPlanOutline(cbPlain), makePlanOutline(900, 600)),
+  JSON.stringify(cabinetPlanOutline(cbPlain)));
+ok('cabinetPlanOutline(普通柜) 面积 = w×d', near(outlineArea(cabinetPlanOutline(cbPlain)), 540000));
+const cbRound = { id: 'cbB', w: 900, d: 600, cornerR: { tl: 0, tr: 150, br: 0, bl: 0 }, cells: [] };
+const planRound = cabinetPlanOutline(cbRound);
+ok('cabinetPlanOutline(cornerR.tr=150) 派生 tr 圆角', planRound.length === 4 && planRound[1].r === 150,
+  JSON.stringify(planRound));
+ok('cabinetPlanOutline(cornerR) 面积 < w×d', outlineArea(planRound) < 540000, `${outlineArea(planRound)}`);
+ok('cabinetPlanOutline(cornerR) 与 makePlanOutline 完全一致（单一来源）',
+  eqJson(planRound, makePlanOutline(900, 600, { tl: 0, tr: 150, br: 0, bl: 0 })));
+ok('cabinetPlanOutline 优先用持久化 outline（原样返回）',
+  eqJson(cabinetPlanOutline({ w: 900, d: 600, outline: [{ x: 0, y: 0 }, { x: 500, y: 0 }, { x: 0, y: 300 }] }),
+    [{ x: 0, y: 0 }, { x: 500, y: 0 }, { x: 0, y: 300 }]));
+ok('cabinetPlanOutline(outline=[]) 非法 → 回退 cornerR/矩形',
+  eqJson(cabinetPlanOutline({ w: 900, d: 600, outline: [] }), makePlanOutline(900, 600)));
+ok('cabinetPlanOutline(cornerR 全 0) = 矩形', eqJson(
+  cabinetPlanOutline({ w: 900, d: 600, cornerR: { tl: 0, tr: 0, br: 0, bl: 0 } }), makePlanOutline(900, 600)));
+ok('cabinetPlanOutline(cornerR 超限) 被夹到 290', cabinetPlanOutline({ w: 900, d: 600, cornerR: { br: 9999 } })[2].r === 290,
+  JSON.stringify(cabinetPlanOutline({ w: 900, d: 600, cornerR: { br: 9999 } })));
+ok('cabinetPlanOutline(null) → []', eqJson(cabinetPlanOutline(null), []));
 
-/* ================= 5. 并集面积（扫线法） ================= */
+/* ================= 7. 并集面积（扫线法） ================= */
 const unionSame = outlineUnionArea([rect, rect]);
-ok('两个完全相同矩形：并集 = 单个面积', near(unionSame, 2160000), `${unionSame}`);
-const overlapB = scaleOutline(rect, 450, 0, 1); // 与 rect 重叠一半
+ok('两个完全相同矩形：并集 = 单个面积', near(unionSame, 540000), `${unionSame}`);
+const overlapB = scaleOutline(rect, 300, 0, 1);          // 与 rect 沿墙重叠 600
 const unionOverlap = outlineUnionArea([rect, overlapB]);
 const sumArea = outlineArea(rect) + outlineArea(overlapB);
 ok('两个重叠矩形：并集 < 面积和', unionOverlap < sumArea, `union=${unionOverlap} sum=${sumArea}`);
 ok('两个重叠矩形：并集 > 单个矩形', unionOverlap > outlineArea(rect), `union=${unionOverlap}`);
-ok('两个重叠矩形：并集 = 1350×2400（5mm 扫线精确命中）', near(unionOverlap, 3240000), `${unionOverlap}`);
-
-const apartB = scaleOutline(rect, 1000, 0, 1); // 右侧 1000 起，不相交
+ok('两个重叠矩形：并集 = 1200×600（5mm 扫线精确命中）', near(unionOverlap, 720000), `${unionOverlap}`);
+const apartB = scaleOutline(rect, 1000, 0, 1);           // 沿墙错开，不相交
 const unionApart = outlineUnionArea([rect, apartB]);
 ok('两个不相交矩形：并集 = 面积和（误差 <1%）',
   Math.abs(unionApart - sumArea) / sumArea < 0.01, `union=${unionApart} sum=${sumArea}`);
-
-/* 上下错开：部分重叠（扫描线跨边界的配对/合并） */
-const stackedOverlap = scaleOutline(rect, 0, 1300, 1); // y 1300..3700 → 与 rect 重叠 1100
-const unionStackedOverlap = outlineUnionArea([rect, stackedOverlap]);
-ok('上下错开且重叠：并集 = 2×900×2400 − 900×1100（误差 <1%）',
-  near(unionStackedOverlap, 3330000, 0.01), `${unionStackedOverlap}`);
-
-/* 上下错开且不相交（扫描线在空隙处归零） */
-const stackedApart = scaleOutline(rect, 0, 2500, 1); // y 2500..4900
-const unionStackedApart = outlineUnionArea([rect, stackedApart]);
-ok('上下错开且不相交：并集 = 面积和（误差 <1%）',
-  Math.abs(unionStackedApart - sumArea) / sumArea < 0.01, `union=${unionStackedApart} sum=${sumArea}`);
-
-/* 圆角轮廓单独求并集 ≈ 自身面积（扫线 vs 鞋带一致性） */
+const stackedOverlap = scaleOutline(rect, 0, 400, 1);    // 深度方向错开、部分重叠（600 里重叠 200）
+const unionStacked = outlineUnionArea([rect, stackedOverlap]);
+ok('深度方向错开且重叠：并集 = 2×540,000 − 900×200（误差 <1%）',
+  near(unionStacked, 900000, 0.01), `${unionStacked}`);
 const unionRound = outlineUnionArea([round]);
-ok('单个圆角轮廓：扫线并集 ≈ 鞋带面积（误差 <1%）',
+ok('单个圆角平面轮廓：扫线并集 ≈ 鞋带面积（误差 <1%）',
   Math.abs(unionRound - rArea) / rArea < 0.01, `union=${unionRound} area=${rArea}`);
-
+ok('两个相同圆角轮廓并集 = 自身面积（误差 <1%）',
+  Math.abs(outlineUnionArea([round, round]) - rArea) / rArea < 0.01);
 ok('并集面积：[] → 0', outlineUnionArea([]) === 0);
 ok('并集面积：null → 0', outlineUnionArea(null) === 0);
 ok('并集面积：[null, []] → 0', outlineUnionArea([null, []]) === 0);
 
-/* ================= 6. scaleOutline（不改原数组） ================= */
+/* ================= 8. scaleOutline（不改原数组） ================= */
 const roundSnap = JSON.stringify(round);
 const scaled = scaleOutline(round, 100, 50, 0.5);
 ok('scaleOutline 首点 = (100,50)', eqJson(scaled[0], { x: 100, y: 50 }), JSON.stringify(scaled[0]));
-ok('scaleOutline 圆角半径同比缩放（300 → 150）', scaled[1].r === 150, `r=${scaled[1].r}`);
+ok('scaleOutline 圆角半径同比缩放（200 → 100）', scaled[1].r === 100, `r=${scaled[1].r}`);
 ok('scaleOutline 面积按 k² 缩放（0.25×）', near(outlineArea(scaled), rArea * 0.25, 1e-9),
   `scaled=${outlineArea(scaled)} expect=${rArea * 0.25}`);
-ok('scaleOutline 包围盒按 k 缩放', eqJson(outlineBounds(scaled), { x: 100, y: 50, w: 500, h: 1200 }),
+ok('scaleOutline 包围盒按 k 缩放', eqJson(outlineBounds(scaled), { x: 100, y: 50, w: 500, h: 300 }),
   JSON.stringify(outlineBounds(scaled)));
 ok('scaleOutline 不改原数组（深比较原值）', JSON.stringify(round) === roundSnap);
 ok('scaleOutline 非法入参 → []', eqJson(scaleOutline(null), []));
 
-/* ================= 7. cabinet.js 生成器 ================= */
-ok('makeDiagonalOutline = 矩形', eqJson(makeDiagonalOutline(900, 2400), rect));
-ok('makeCornerOutline(r=0) = 矩形', eqJson(makeCornerOutline(1000, 2400, 0), makeRectOutline(1000, 2400)));
-ok('makeCornerOutline(1000,2400,300) = makeRoundCornerOutline(...,\'tr\')',
-  eqJson(makeCornerOutline(1000, 2400, 300), makeRoundCornerOutline(1000, 2400, 300, 'tr')));
-ok('makeRoundCornerOutline(corner=\'bl\') 给第 4 个顶点赋 r',
-  makeRoundCornerOutline(1000, 2400, 200, 'bl')[3].r === 200
-  && !makeRoundCornerOutline(1000, 2400, 200, 'bl')[1].r);
-ok('makeRoundCornerOutline 非法 corner 名 → 纯矩形',
-  eqJson(makeRoundCornerOutline(1000, 2400, 200, 'xx'), makeRectOutline(1000, 2400)));
+/* ================= 9. 点到线段投影（M2.1 平面拖柜体辅助） ================= */
+const pj = projectOnSegment(50, 100, 0, 0, 100, 0);
+ok('projectOnSegment 投影点 = (50,0)、dist=100', near(pj.x, 50) && near(pj.y, 0) && near(pj.dist, 100),
+  JSON.stringify(pj));
+const pj2 = projectOnSegment(200, 0, 0, 0, 100, 0);
+ok('projectOnSegment 端点夹取：t=1、x=100', near(pj2.t, 1) && near(pj2.x, 100), JSON.stringify(pj2));
+const pj3 = projectOnSegment(30, 50, 0, 0, 0, 100);
+ok('projectOnSegment 竖直线段：投影 (0,50)、dist=30', near(pj3.x, 0) && near(pj3.y, 50) && near(pj3.dist, 30),
+  JSON.stringify(pj3));
 
-/* ================= 8. 非法输入健壮性 ================= */
+/* ================= 10. 非法输入健壮性 ================= */
 const two = [{ x: 0, y: 0 }, { x: 100, y: 0 }];
 ok('outlinePoints(null) → []', eqJson(outlinePoints(null), []));
 ok('outlinePoints([]) → []', eqJson(outlinePoints([]), []));
@@ -156,37 +186,25 @@ ok('outlineBounds(null) → 零矩形', eqJson(outlineBounds(null), { x: 0, y: 0
 ok('闭合重复首点被容忍（4 点含重复首点 → 3 点、面积 5,000）',
   outlineArea([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }, { x: 0, y: 0 }]) === 5000);
 
-/* ================= 9. presets.js「圆弧转角柜」预置 ================= */
-const arc = PRESETS.find((p) => p.id === 'corner-arc');
-ok('预置「圆弧转角柜」存在', !!arc && arc.name === '圆弧转角柜', arc ? arc.name : 'MISSING');
-ok('预置尺寸 w=1000 / h=2400 / d=600', !!arc && arc.w === 1000 && arc.h === 2400 && arc.d === 600,
-  arc ? `${arc.w}/${arc.h}/${arc.d}` : 'MISSING');
-ok('预置 top/bottom 留空为 0（柜身 = 总高，outline 口径自洽）',
-  !!arc && arc.top === 0 && arc.bottom === 0, arc ? `top=${arc.top} bottom=${arc.bottom}` : 'MISSING');
-ok('预置 outline 为 4 顶点、右上角 r=300',
-  !!arc && Array.isArray(arc.outline) && arc.outline.length === 4 && arc.outline[1].r === 300,
-  arc ? JSON.stringify(arc.outline) : 'MISSING');
-ok('预置 outline 来自 makeRoundCornerOutline(1000,2400,300)',
-  !!arc && eqJson(arc.outline, makeRoundCornerOutline(1000, 2400, 300)));
-ok('预置 cells 为 2~4 个矩形分格', !!arc && arc.cells.length >= 2 && arc.cells.length <= 4,
-  arc ? `len=${arc.cells.length}` : 'MISSING');
-const cellArea = arc ? arc.cells.reduce((s, c) => s + c.w * c.h, 0) : 0;
-ok('预置 cells 铺满柜身（面积和 = 1000×2400）', near(cellArea, 2400000), `${cellArea}`);
-ok('预置 cells 含门板与开放格',
-  !!arc && arc.cells.some((c) => c.type === 'door') && arc.cells.some((c) => c.type === 'open'));
-const maxBottom = arc ? Math.max(...arc.cells.map((c) => c.y + c.h)) : Infinity;
-ok('预置 cells 竖向合计 ≤ 柜身高（2400）', maxBottom <= (arc ? arc.h : 0) + 1e-9, `max=${maxBottom}`);
-ok('预置缩略图 PRESET_SVGS 已补（避免卡片空白）', typeof PRESET_SVGS['corner-arc'] === 'string');
-
-/* 现有 corner 预置不许被动（既有回归依赖） */
+/* ================= 11. presets.js：corner-arc 已移除、其余未被动 ================= */
+ok('PRESETS 不再含「圆弧转角柜」corner-arc',
+  !PRESETS.some((p) => p.id === 'corner-arc' || p.name === '圆弧转角柜'),
+  PRESETS.map((p) => p.id).join(','));
+ok('PRESET_SVGS 不再含 corner-arc 缩略图', !Object.prototype.hasOwnProperty.call(PRESET_SVGS, 'corner-arc'));
+ok('PRESETS 里没有任何预置自带 outline（异形改由顶视图拖角生成）',
+  PRESETS.every((p) => p.outline === undefined), JSON.stringify(PRESETS.filter((p) => p.outline !== undefined).map((p) => p.id)));
 const oldCorner = PRESETS.find((p) => p.id === 'corner');
-ok('现有「转角柜」预置仍在、未被改（无 outline 字段）',
-  !!oldCorner && oldCorner.name === '转角柜' && oldCorner.outline === undefined,
-  oldCorner ? `name=${oldCorner.name} outline=${String(oldCorner.outline)}` : 'MISSING');
+ok('现有「转角柜」预置仍在且未被改（w=2400 / d=600 / 无 outline）',
+  !!oldCorner && oldCorner.name === '转角柜' && oldCorner.w === 2400 && oldCorner.d === 600
+  && oldCorner.outline === undefined,
+  oldCorner ? `w=${oldCorner.w} d=${oldCorner.d} outline=${String(oldCorner.outline)}` : 'MISSING');
+ok('原有 6 个预置 id 顺序不变（wardrobe/kitchen/tvwall/corner/screen/shoe）',
+  eqJson(PRESETS.map((p) => p.id), ['wardrobe', 'kitchen', 'tvwall', 'corner', 'screen', 'shoe']),
+  PRESETS.map((p) => p.id).join(','));
 
 console.log(log.join('\n'));
 const pass = log.filter((x) => x.startsWith('PASS')).length;
 const fail = log.filter((x) => x.startsWith('FAIL')).length;
-console.log(`\noutline => ${pass} PASS / ${fail} FAIL`);
+console.log(`\noutline-plan => ${pass} PASS / ${fail} FAIL`);
 console.log(`### TALLY PASS=${pass} FAIL=${fail} SCRIPT=qa/unit-outline.mjs`);
 process.exit(fail ? 1 : 0);

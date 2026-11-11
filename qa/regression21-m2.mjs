@@ -1,30 +1,30 @@
 /* =============================================================
- * R21 · 柜立方 M2 专项回归（几何轮廓 / 平面图 / 多墙交互）
+ * R21 · 柜立方 M2/M2.1 专项回归（几何轮廓 / 平面图 / 多墙交互）
  *
- * 覆盖 10 组契约（M2 改完后必须全绿；旧代码上大量红属预期）：
+ * 覆盖 10 组契约（M2.1 改完后必须全绿）：
  *  G1  几何库（/src/core/geometry.js 动态 import 后纯计算）
  *      outlinePoints / outlineToSvgPath / pointInOutline / outlineBounds
  *      / outlineArea / outlineUnionArea / scaleOutline
- *  G2  柜体轮廓生成器（/src/core/cabinet.js）
- *      makeRectOutline / makeDiagonalOutline / makeCornerOutline / makeRoundCornerOutline
- *  G3  预置「圆弧转角柜」：PRESETS + createCabinetFromPreset 后 outline/分格
+ *  G2  平面轮廓生成器（M2.1 口径：outline = 平面 footprint，x 沿墙、y 深度）
+ *      makePlanOutline(w,d,radii) / cabinetPlanOutline(cb)
+ *  G3  预置收敛（corner-arc 已移除）+ 顶视图拖角生成 cornerR/outline + 分格不受影响
  *  G4  平面图渲染：renderFloorplanSVG 的 <svg>/viewBox(mm)/data-wall/data-cab/选中色
  *  G5  store 多墙链式：addWall（末端接续 +90°）/ activeWallIdx / canvasMode / getter
  *  G6  平面图拖端点：moveWallEndpoint('end' 取整保向 / 'start' 前墙联动 / noCommit 不进 undo)
  *  G7  视图切换：setCanvasMode floorplan ↔ elevation 时 Canvas2D DOM 的 data-wall
  *  G8  UI 交互：TopBar 加墙 + 视图按钮、点墙选中、双击回立面、LeftPanel 墙列表
- *  G9  轮廓柜渲染/拾取：setCabinetOutline 后 <path>+clip-path，切角区域不再命中
+ *  G9  异形语义=平面 footprint：立面不再 clip-path/轮廓命中 → 平面图多边形 + 顶视图角手柄
  *  G10 兼容：单墙 wall===room、模式切换不破坏立面状态、全程零 pageerror
  *
- * 运行（脚本内默认端口 5186，可用 QA_BASE 覆盖）：
- *   node node_modules/vite/bin/vite.js --port 5186 --host 127.0.0.1
+ * 运行（脚本内默认端口 5190，可用 QA_BASE 覆盖）：
+ *   node node_modules/vite/bin/vite.js --port 5190 --host 127.0.0.1
  *   node qa/_runner.mjs qa/regression21-m2.mjs --channel chromium
  *
  * 说明：每个 page.evaluate 独立 try/catch（run() 把异常折成 {ok:false,err}），
  *       单项未实现/未落地只让对应断言变红，不会中断整套脚本。
  * ============================================================= */
 async (page) => {
-  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5186';
+  const BASE = process.env.QA_BASE || 'http://127.0.0.1:5190';
   const log = [];
   const ok = (n, c, e) => log.push((c ? 'PASS' : 'FAIL') + ' | ' + n + (e ? ' | ' + e : ''));
   const errs = [];
@@ -170,96 +170,111 @@ async (page) => {
     gOk(g1) && g1.rectStr === JSON.stringify([{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 2400 }, { x: 0, y: 2400 }]),
     gErr(g1) || show({ rectStr: g1 && String(g1.rectStr).slice(0, 120) }));
 
-  /* ================= G2 轮廓生成器 ================= */
+  /* ================= G2 平面轮廓生成器（makePlanOutline / cabinetPlanOutline） =================
+   * M2.1 口径变更：异形柜 outline = **平面 footprint**（x 沿墙、y 深度），
+   * 原立面轮廓生成器（makeRectOutline/makeRoundCornerOutline/...）不再是产品口径，改测平面轮廓。 */
   const g2 = await run(async () => {
     const cab = await import('/src/core/cabinet.js');
     const geo = await import('/src/core/geometry.js');
-    const rect = cab.makeRectOutline(900, 2400);
-    const diag = cab.makeDiagonalOutline(900, 2400);
-    const c0 = cab.makeCornerOutline(900, 2400, 0);
-    const c300 = cab.makeCornerOutline(900, 2400, 300);
-    const tl = cab.makeRoundCornerOutline(900, 2400, 300, 'tl');
-    const tr = cab.makeRoundCornerOutline(900, 2400, 300, 'tr');
-    const expect = [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 2400 }, { x: 0, y: 2400 }];
-    const areaRect = geo.outlineArea(rect);
+    const rect = cab.makePlanOutline(900, 600);
+    const expect = [{ x: 0, y: 0 }, { x: 900, y: 0 }, { x: 900, y: 600 }, { x: 0, y: 600 }];
+    const round = cab.makePlanOutline(900, 600, { tr: 200 });
+    const clampR = cab.makePlanOutline(400, 400, { tl: 1000 });
+    const plainCb = { id: 'cbPlanA', w: 900, d: 600, cells: [] };
+    const roundedCb = { id: 'cbPlanB', w: 900, d: 600, cornerR: { tl: 0, tr: 150, br: 0, bl: 0 }, cells: [] };
     return {
       ok: true,
       rectLen: rect.length,
       rectEqOrder: JSON.stringify(rect) === JSON.stringify(expect),
-      diagEq: JSON.stringify(diag) === JSON.stringify(rect),
-      c0Eq: JSON.stringify(c0) === JSON.stringify(rect),
-      areaRect,
-      areaC300: geo.outlineArea(c300),
-      ptsC300: geo.outlinePoints(c300).length,
-      tlDiff: JSON.stringify(tl) !== JSON.stringify(tr),
-      areaTl: geo.outlineArea(tl),
-      hasR: Array.isArray(c300) && c300.some((p) => Number.isFinite(p && p.r) && p.r > 0),
+      rectNoR: rect.every((p) => p.r === undefined),
+      areaRect: geo.outlineArea(rect),
+      roundHasR: round.length === 4 && round[1].r === 200,
+      roundPts: geo.outlinePoints(round).length,
+      roundArea: geo.outlineArea(round),
+      clampR: clampR[0].r,
+      plainEq: JSON.stringify(cab.cabinetPlanOutline(plainCb)) === JSON.stringify(expect),
+      plainArea: geo.outlineArea(cab.cabinetPlanOutline(plainCb)),
+      roundedHasR: (cab.cabinetPlanOutline(roundedCb)[1] || {}).r,
+      roundedArea: geo.outlineArea(cab.cabinetPlanOutline(roundedCb)),
+      wd: 900 * 600,
     };
   });
-  ok('G2.1 makeRectOutline(900,2400) 返回 4 个点',
+  ok('G2.1 makePlanOutline(900,600) 返回 4 个点',
     gOk(g2) && g2.rectLen === 4, gErr(g2) || show({ len: g2 && g2.rectLen }));
-  ok('G2.2 矩形顶点顺序：左上→右上→右下→左下',
-    gOk(g2) && g2.rectEqOrder, gErr(g2) || (gOk(g2) ? '' : '顶点顺序或坐标不符'));
-  ok('G2.3 makeDiagonalOutline 与矩形轮廓一致（斜接靠 rotation）',
-    gOk(g2) && g2.diagEq, gErr(g2) || (gOk(g2) ? '' : '与 makeRectOutline 不一致'));
-  ok('G2.4 makeCornerOutline(r=0) 与矩形轮廓一致',
-    gOk(g2) && g2.c0Eq, gErr(g2) || (gOk(g2) ? '' : '与 makeRectOutline 不一致'));
-  ok('G2.5 makeCornerOutline(r=300) 面积小于矩形（圆角吃角）',
-    gOk(g2) && g2.areaC300 > 0 && g2.areaC300 < g2.areaRect,
-    gErr(g2) || show({ area: g2 && g2.areaC300, rect: g2 && g2.areaRect }));
-  ok('G2.6 makeCornerOutline(r>0) 带圆角顶点且展开点数 > 4',
-    gOk(g2) && g2.hasR === true && g2.ptsC300 > 4,
-    gErr(g2) || show({ hasR: g2 && g2.hasR, pts: g2 && g2.ptsC300 }));
-  ok('G2.7 makeRoundCornerOutline corner=tl 与 tr 不同，且 tl 也少面积',
-    gOk(g2) && g2.tlDiff === true && g2.areaTl > 0 && g2.areaTl < g2.areaRect,
-    gErr(g2) || show({ diff: g2 && g2.tlDiff, areaTl: g2 && g2.areaTl }));
+  ok('G2.2 平面轮廓顶点顺序：tl→tr→br→bl（x 沿墙、y 深度）',
+    gOk(g2) && g2.rectEqOrder, gErr(g2) || (gOk(g2) ? '顶点顺序或坐标不符' : ''));
+  ok('G2.3 矩形平面轮廓默认不带 r（纯矩形 footprint）',
+    gOk(g2) && g2.rectNoR === true, gErr(g2) || show({ rectNoR: g2 && g2.rectNoR }));
+  ok('G2.4 矩形平面轮廓面积 = 900×600 = 540,000',
+    gOk(g2) && g2.areaRect === 540000, gErr(g2) || show({ area: g2 && g2.areaRect }));
+  ok('G2.5 makePlanOutline(tr=200) 顶点带 r 且展开点数 > 4',
+    gOk(g2) && g2.roundHasR === true && g2.roundPts > 4,
+    gErr(g2) || show({ hasR: g2 && g2.roundHasR, pts: g2 && g2.roundPts }));
+  ok('G2.6 radii 超限被夹到 min(w,d)/2−10 = 190',
+    gOk(g2) && g2.clampR === 190, gErr(g2) || show({ clampR: g2 && g2.clampR }));
+  ok('G2.7 cabinetPlanOutline(普通柜) = w×d 矩形（面积 540,000）',
+    gOk(g2) && g2.plainEq === true && g2.plainArea === 540000,
+    gErr(g2) || show({ eq: g2 && g2.plainEq, area: g2 && g2.plainArea }));
+  ok('G2.8 cabinetPlanOutline(cornerR.tr=150) 派生圆角且面积 < w×d',
+    gOk(g2) && g2.roundedHasR === 150 && g2.roundedArea > 0 && g2.roundedArea < g2.wd,
+    gErr(g2) || show({ r: g2 && g2.roundedHasR, area: g2 && g2.roundedArea, wd: g2 && g2.wd }));
 
-  /* ================= G3 预置「圆弧转角柜」 ================= */
+  /* ================= G3 预置收敛 + 顶视图拖角生成平面轮廓 =================
+   * M2.1 口径：撤销「圆弧转角柜」预置；任意柜体通过 setCabinetCornerRadius 生成
+   * cornerR + 平面 outline（x=沿墙、y=深度），内部矩形分格完全不受影响。 */
   const g3 = await run(async () => {
-    const { PRESETS } = await import('/src/data/presets.js');
+    const { PRESETS, PRESET_SVGS } = await import('/src/data/presets.js');
     const geo = await import('/src/core/geometry.js');
     const s = window.__design;
     s.addCanvas();                                   // 干净单墙空间（4200×2800）
-    const idx = PRESETS.findIndex((p) => p && p.name === '圆弧转角柜');
-    const cb = idx >= 0 ? s.createCabinetFromPreset(idx) : null;
-    const outline = cb && Array.isArray(cb.outline) ? cb.outline : null;
-    const cells = cb && Array.isArray(cb.cells) ? cb.cells : [];
-    const cellsFinite = cells.length > 0 && cells.every((c) => ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(Number(c[k]))));
+    const cb = s.createCabinetFromPreset(0);         // 衣柜 1800×2400×600
+    const made = cb && typeof s.setCabinetCornerRadius === 'function'
+      ? s.setCabinetCornerRadius(cb.id, 'tr', 160) : null;
+    const outline = made && Array.isArray(made.outline) ? made.outline : null;
+    const cells = made && Array.isArray(made.cells) ? made.cells : [];
+    const oldCorner = PRESETS.find((p) => p.id === 'corner') || null;
     return {
       ok: true,
-      found: idx >= 0,
-      idx,
-      presetName: idx >= 0 ? PRESETS[idx].name : null,
+      hasArc: PRESETS.some((p) => p.id === 'corner-arc' || p.name === '圆弧转角柜'),
+      hasArcSvg: Object.prototype.hasOwnProperty.call(PRESET_SVGS, 'corner-arc'),
+      cornerPreset: oldCorner
+        ? { name: oldCorner.name, w: oldCorner.w, d: oldCorner.d, hasOutline: oldCorner.outline !== undefined }
+        : null,
+      presetId: PRESETS[0] ? PRESETS[0].id : null,
       cbMade: !!cb,
+      cornerR: made && made.cornerR ? { tl: made.cornerR.tl, tr: made.cornerR.tr, br: made.cornerR.br, bl: made.cornerR.bl } : null,
       outlineIsArray: !!outline,
       outlineLen: outline ? outline.length : -1,
+      outlineRawR: outline && outline[1] ? outline[1].r : null,
       ptsLen: outline ? geo.outlinePoints(outline).length : -1,
-      hasR: !!outline && outline.some((p) => Number.isFinite(p && p.r) && p.r > 0),
       area: outline ? geo.outlineArea(outline) : -1,
-      w: cb ? cb.w : -1,
-      h: cb ? cb.h : -1,
+      wd: made ? made.w * made.d : -1,
       cellsLen: cells.length,
-      cellsFinite,
+      cellsFinite: cells.length > 0 && cells.every((c) => ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(Number(c[k])))),
       cellsBottom: cells.length ? Math.max(...cells.map((c) => Number(c.y) + Number(c.h))) : -1,
+      cbH: made ? made.h : -1,
     };
   });
-  ok('G3.1 PRESETS 含「圆弧转角柜」预置',
-    gOk(g3) && g3.found === true, gErr(g3) || show({ idx: g3 && g3.idx }));
-  ok('G3.2 createCabinetFromPreset(圆弧转角柜) 成功且 cb.outline 为合法点列（≥3 点）',
-    gOk(g3) && g3.cbMade === true && g3.outlineIsArray === true && g3.outlineLen >= 3,
-    gErr(g3) || show({ made: g3 && g3.cbMade, len: g3 && g3.outlineLen }));
-  // 注：契约原文「cb.outline 长度>4」与 M2 设计（圆角=顶点上的 r 属性，原始 4 点）
-  //     冲突；这里按「展开后折线点数 > 4（确有弧段采样）」判定。
-  ok('G3.3 轮廓展开折线点数 > 4（圆角以顶点 r 表达并经采样展开）',
-    gOk(g3) && g3.ptsLen > 4, gErr(g3) || show({ pts: g3 && g3.ptsLen, raw: g3 && g3.outlineLen, hasR: g3 && g3.hasR }));
-  ok('G3.4 轮廓确含圆角（r>0）且 outlineArea < cb.w×cb.h',
-    gOk(g3) && g3.hasR === true && g3.area > 0 && g3.w > 0 && g3.area < g3.w * g3.h,
-    gErr(g3) || show({ hasR: g3 && g3.hasR, area: g3 && g3.area, wh: g3 && g3.w * g3.h }));
-  ok('G3.5 分格 cells 仍为矩形（每格 x/y/w/h 均为有限数）',
-    gOk(g3) && g3.cellsFinite === true, gErr(g3) || show({ cells: g3 && g3.cellsLen, finite: g3 && g3.cellsFinite }));
-  ok('G3.6 分格纵向合计 ≤ 柜高（cells 不被 outline 撑破）',
-    gOk(g3) && g3.cellsBottom > 0 && g3.cellsBottom <= g3.h + 0.5,
-    gErr(g3) || show({ bottom: g3 && g3.cellsBottom, h: g3 && g3.h }));
+  ok('G3.1 PRESETS 不再含「圆弧转角柜」corner-arc（预置方案已撤）',
+    gOk(g3) && g3.hasArc === false, gErr(g3) || show({ hasArc: g3 && g3.hasArc }));
+  ok('G3.2 PRESET_SVGS 不再含 corner-arc 缩略图',
+    gOk(g3) && g3.hasArcSvg === false, gErr(g3) || show({ hasArcSvg: g3 && g3.hasArcSvg }));
+  ok('G3.3 现有「转角柜」预置仍在、未被改（w=2400/d=600/无 outline）',
+    gOk(g3) && !!g3.cornerPreset && g3.cornerPreset.name === '转角柜'
+      && g3.cornerPreset.w === 2400 && g3.cornerPreset.d === 600 && g3.cornerPreset.hasOutline === false,
+    gErr(g3) || show({ corner: g3 && g3.cornerPreset }));
+  ok('G3.4 setCabinetCornerRadius(cb,"tr",160) 写回 cornerR.tr=160',
+    gOk(g3) && g3.cbMade === true && !!g3.cornerR && g3.cornerR.tr === 160,
+    gErr(g3) || show({ cornerR: g3 && g3.cornerR }));
+  ok('G3.5 生成平面 outline 合法（tr 带 r=160，展开折线 > 4 点）',
+    gOk(g3) && g3.outlineIsArray === true && g3.outlineRawR === 160 && g3.ptsLen > 4,
+    gErr(g3) || show({ rawR: g3 && g3.outlineRawR, pts: g3 && g3.ptsLen }));
+  ok('G3.6 平面轮廓面积 < 柜体 w×d（圆角吃掉角部 footprint）',
+    gOk(g3) && g3.area > 0 && g3.wd > 0 && g3.area < g3.wd,
+    gErr(g3) || show({ area: g3 && g3.area, wd: g3 && g3.wd }));
+  ok('G3.7 分格 cells 仍为矩形且纵向合计 ≤ 柜高（异形只改 footprint）',
+    gOk(g3) && g3.cellsFinite === true && g3.cellsBottom > 0 && g3.cellsBottom <= g3.cbH + 0.5,
+    gErr(g3) || show({ cells: g3 && g3.cellsLen, bottom: g3 && g3.cellsBottom, h: g3 && g3.cbH }));
 
   /* ================= G4 平面图渲染（renderFloorplanSVG） ================= */
   const g4 = await run(async () => {
@@ -610,60 +625,81 @@ async (page) => {
       && g8e.activeWallId === (g8d.wallIds[0]),
     (rowClick.ok ? '' : rowClick.err) || show({ before: g8d && g8d.activeIdx, after: g8e && g8e.activeIdx }));
 
-  /* ================= G9 轮廓柜渲染 / 拾取 ================= */
+  /* ================= G9 异形语义 = 平面 footprint（渲染 / 命中 / 顶视图） =================
+   * M2.1 口径变更：outline 不再裁切立面（renderWallSVG 无 clip-path），
+   * 立面 pickAt2D 也不再按 outline 判定；平面图按平面轮廓出多边形；
+   * 顶视图在选中柜体时给出 4 个可拖拽的角手柄。 */
   const g9 = await run(async () => {
     const s = window.__design;
     const geo = await import('/src/core/geometry.js');
-    const cab = await import('/src/core/cabinet.js');
     const { S } = await import('/src/core/constants.js');
     const rnd = await import('/src/core/render2d.js');
     s.addCanvas();                                   // 干净单墙空间
-    const cb = s.createCabinetFromPreset(0);         // 衣柜 1800×2400（body 2300）
+    const cb = s.createCabinetFromPreset(0);         // 衣柜 1800×2400×600
     if (!cb) return { ok: false, err: 'createCabinetFromPreset(0) 返回 null' };
-    const boBefore = rnd.bodyOrigin(cb);
-    const corner = { mx: boBefore.x + (cb.w - 5) * S, my: boBefore.y + 5 * S };   // 右上被切角处
-    const center = { mx: boBefore.x + (cb.w / 2) * S, my: boBefore.y + (boBefore.oh / 2) * S };
-    const hitCornerBefore = rnd.pickAt2D(s.wall, corner.mx, corner.my);
-    const svgBefore = rnd.renderWallSVG(s.wall, s.theme, null, s.styleIdx);
-    const pathsBefore = (String(svgBefore).match(/<path/g) || []).length;
-    const outline = cab.makeRoundCornerOutline(cb.w, boBefore.oh, 300);
-    s.setCabinetOutline(cb.id, outline);
+    /* 平面圆角（不是立面轮廓） */
+    s.setCabinetCornerRadius(cb.id, 'tr', 200);
     const cbNow = s.cabinetById(cb.id);
-    const boAfter = rnd.bodyOrigin(cbNow);
-    const svgAfter = rnd.renderWallSVG(s.wall, s.theme, null, s.styleIdx);
-    const pathsAfter = (String(svgAfter).match(/<path/g) || []).length;
-    const hitCornerAfter = rnd.pickAt2D(s.wall, boAfter.x + (cbNow.w - 5) * S, boAfter.y + 5 * S);
-    const hitCenter = rnd.pickAt2D(s.wall, boAfter.x + (cbNow.w / 2) * S, boAfter.y + (boAfter.oh / 2) * S);
+    const bo = rnd.bodyOrigin(cbNow);
+    /* 立面：不再裁切 → 无 clip-path；右上角点在立面仍命中 */
+    const wallSvg = String(rnd.renderWallSVG(s.wall, s.theme, null, s.styleIdx));
+    const hitFaceCorner = rnd.pickAt2D(s.wall, bo.x + (cbNow.w - 5) * S, bo.y + 5 * S);
+    /* 平面图：柜体多边形 = 平面轮廓（圆角采样 → >4 顶点） */
+    const planSvg = String(rnd.renderFloorplanSVG(s.room, s.theme, null, s.styleIdx, {}));
+    const gi = planSvg.indexOf('<g data-cab="' + cb.id + '"');
+    const cabGroup = gi < 0 ? '' : planSvg.slice(gi, planSvg.indexOf('</g>', gi));
+    const polyM = /<polygon points="([^"]+)"/.exec(cabGroup);
+    const polyPts = polyM
+      ? polyM[1].trim().split(/\s+/).map((p) => { const [x, y] = p.split(',').map(Number); return { x, y }; })
+      : [];
+    const polyArea = polyPts.length >= 3 ? Math.abs(polyPts.reduce((acc, p, i) => {
+      const q = polyPts[(i + 1) % polyPts.length];
+      return acc + p.x * q.y - q.x * p.y;
+    }, 0)) / 2 : -1;
+    /* 顶视图：选中柜体才有 4 个角手柄 */
+    const topSel = String(rnd.renderTopViewSVG(s.room, s.theme, { type: 'cabinet', id: cb.id }, s.styleIdx, {}));
+    const topPlain = String(rnd.renderTopViewSVG(s.room, s.theme, null, s.styleIdx, {}));
+    const corners = [...topSel.matchAll(/data-cab-corner="([^"]+)"/g)].map((m) => m[1]);
     return {
       ok: true,
       cbId: cb.id,
-      outlineLen: Array.isArray(cbNow.outline) ? cbNow.outline.length : -1,
-      area: geo.outlineArea(cbNow.outline),
-      areaWH: cbNow.w * boBefore.oh,
-      hitCornerBeforeId: hitCornerBefore ? hitCornerBefore.id : null,
-      hitCornerAfterId: hitCornerAfter ? hitCornerAfter.id : null,
-      hitCenterId: hitCenter ? hitCenter.id : null,
-      hitCenterType: hitCenter ? hitCenter.type : null,
-      hasPath: String(svgAfter).indexOf('<path') >= 0,
-      hasClip: String(svgAfter).indexOf('clip-path') >= 0,
-      pathsBefore,
-      pathsAfter,
+      cornerR: cbNow.cornerR ? { ...cbNow.cornerR } : null,
+      outlineRawLen: Array.isArray(cbNow.outline) ? cbNow.outline.length : -1,
+      outlinePts: Array.isArray(cbNow.outline) ? geo.outlinePoints(cbNow.outline).length : -1,
+      hasClip: wallSvg.indexOf('clip-path') >= 0,
+      faceHitId: hitFaceCorner ? hitFaceCorner.id : null,
+      planPolyLen: polyPts.length,
+      planPolyArea: polyArea,
+      wd: cbNow.w * cbNow.d,
+      topHasSvg: /^<svg/.test(topSel),
+      topHasWall: topSel.indexOf('data-wall="' + s.activeWallId + '"') >= 0,
+      topHasCab: topSel.indexOf('data-cab="' + cb.id + '"') >= 0,
+      corners,
+      plainCorners: (topPlain.match(/data-cab-corner=/g) || []).length,
     };
   });
-  ok('G9.1 设置 outline 前，切角区域可命中该柜（对照）',
-    gOk(g9) && g9.hitCornerBeforeId === g9.cbId,
-    gErr(g9) || show({ id: g9 && g9.hitCornerBeforeId }));
-  ok('G9.2 设置 outline 后 renderWallSVG 含 <path>',
-    gOk(g9) && g9.hasPath === true && g9.pathsAfter > g9.pathsBefore,
-    gErr(g9) || show({ hasPath: g9 && g9.hasPath, before: g9 && g9.pathsBefore, after: g9 && g9.pathsAfter }));
-  ok('G9.3 设置 outline 后 renderWallSVG 含 clip-path（内容裁到轮廓内）',
-    gOk(g9) && g9.hasClip === true, gErr(g9) || (gOk(g9) ? '' : 'SVG 中未出现 clip-path'));
-  ok('G9.4 被切掉的圆角区域 pickAt2D 不再命中该柜',
-    gOk(g9) && (g9.hitCornerAfterId === null || g9.hitCornerAfterId !== g9.cbId),
-    gErr(g9) || show({ hit: g9 && g9.hitCornerAfterId, cb: g9 && g9.cbId }));
-  ok('G9.5 柜内中心点 pickAt2D 仍命中该柜',
-    gOk(g9) && g9.hitCenterId === g9.cbId,
-    gErr(g9) || show({ hit: g9 && g9.hitCenterId, cb: g9 && g9.cbId, type: g9 && g9.hitCenterType }));
+  ok('G9.1 设置平面圆角后 cornerR.tr=200 且平面 outline 展开 > 4 点',
+    gOk(g9) && !!g9.cornerR && g9.cornerR.tr === 200 && g9.outlineRawLen === 4 && g9.outlinePts > 4,
+    gErr(g9) || show({ cornerR: g9 && g9.cornerR, raw: g9 && g9.outlineRawLen, pts: g9 && g9.outlinePts }));
+  ok('G9.2 renderWallSVG 不含 clip-path（立面裁切语义已撤）',
+    gOk(g9) && g9.hasClip === false, gErr(g9) || show({ hasClip: g9 && g9.hasClip }));
+  ok('G9.3 立面 pickAt2D 在右上角点仍命中该柜（不再按平面 outline 裁切）',
+    gOk(g9) && g9.faceHitId === g9.cbId,
+    gErr(g9) || show({ hit: g9 && g9.faceHitId, cb: g9 && g9.cbId }));
+  ok('G9.4 renderFloorplanSVG 该柜多边形顶点 > 4（圆角采样的平面轮廓）',
+    gOk(g9) && g9.planPolyLen > 4, gErr(g9) || show({ pts: g9 && g9.planPolyLen }));
+  ok('G9.5 平面多边形面积 < 柜体 w×d（圆角吃掉角部 footprint）',
+    gOk(g9) && g9.planPolyArea > 0 && g9.wd > 0 && g9.planPolyArea < g9.wd,
+    gErr(g9) || show({ area: g9 && g9.planPolyArea, wd: g9 && g9.wd }));
+  ok('G9.6 renderTopViewSVG 含当前墙 data-wall 与柜体 data-cab',
+    gOk(g9) && g9.topHasSvg === true && g9.topHasWall === true && g9.topHasCab === true,
+    gErr(g9) || show({ svg: g9 && g9.topHasSvg, wall: g9 && g9.topHasWall, cab: g9 && g9.topHasCab }));
+  ok('G9.7 选中柜体时顶视图含 4 个角手柄（tl/tr/br/bl）',
+    gOk(g9) && g9.corners.length === 4
+      && ['tl', 'tr', 'br', 'bl'].every((c) => g9.corners.indexOf(c) >= 0),
+    gErr(g9) || show({ corners: g9 && g9.corners }));
+  ok('G9.8 未选中时顶视图不含角手柄（对照）',
+    gOk(g9) && g9.plainCorners === 0, gErr(g9) || show({ corners: g9 && g9.plainCorners }));
 
   /* ================= G10 兼容 / 零 pageerror ================= */
   const g10 = await run(async () => {

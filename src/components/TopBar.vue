@@ -110,13 +110,17 @@ async function onRename() {
 
     <button class="btn wall-add" data-role="add-wall" title="在当前墙末端按 90° 接续新增一面墙，并切到平面图"
       @click="onAddWall">＋ 墙面</button>
-    <div v-if="store.wallCount > 1" class="mode-group" role="group" aria-label="2D 视图切换">
+    <!-- M2.1：2D 三视图切换。顶视图单墙也可用（异形柜圆角编辑）；平面图需 ≥2 面墙 -->
+    <div class="mode-group" role="group" aria-label="2D 视图切换">
       <button class="mbtn" :class="{ active: store.canvasMode === 'elevation' }"
         :data-active="store.canvasMode === 'elevation' ? 'true' : null"
         data-role="mode-elevation" title="立面视图" @click="onSetMode('elevation')">立面</button>
-      <button class="mbtn" :class="{ active: store.canvasMode === 'floorplan' }"
+      <button v-if="store.wallCount > 1" class="mbtn" :class="{ active: store.canvasMode === 'floorplan' }"
         :data-active="store.canvasMode === 'floorplan' ? 'true' : null"
         data-role="mode-floorplan" title="平面图视图" @click="onSetMode('floorplan')">平面图</button>
+      <button class="mbtn" :class="{ active: store.canvasMode === 'top' }"
+        :data-active="store.canvasMode === 'top' ? 'true' : null"
+        data-role="mode-top" title="顶视图：拖柜体四角调圆角（异形柜）" @click="onSetMode('top')">顶视</button>
     </div>
 
     <div class="vdiv"></div>

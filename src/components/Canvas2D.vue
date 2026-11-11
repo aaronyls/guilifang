@@ -2,9 +2,12 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import {
-  renderWallSVG, renderFloorplanSVG, blockHandles, genBtnRect, cabMoveHandle,
+  renderWallSVG, renderFloorplanSVG, floorplanSegments, blockHandles, genBtnRect, cabMoveHandle,
   hitDivider, hitCellHandle, cabOrigin, bodyOrigin, hitDecor, hitDecorAnywhere, pickAt2D,
 } from '../core/render2d.js';
+/* M2.1 新渲染器（Lead 并行落地）：用命名空间导入，接口还没落盘时页面不崩，
+ * 落地后自动生效（top 视图 / 只在平面图增强里用到）。 */
+import * as render2dNS from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
 import { overlaps, resolvePosition, snapMove } from '../core/geometry.js';
 import { cellIndexAt, panelAt } from '../core/cabinet.js';
@@ -16,18 +19,31 @@ const store = useDesignStore();
 const stageEl = ref(null);
 const cursor = ref('default');
 
-/* 2D 画布两种视图（M2）：
+/* 2D 画布三种视图（M2/M2.1）：
  *   elevation = 单墙立面（原逻辑，一字不动）
  *   floorplan = 多墙平面图（俯视，viewBox 单位 = mm）
- * 组件层只做「按模式取渲染结果 + 指针换算」，平面图的绘制细节全在 render2d。 */
-const svgString = computed(() => (
-  store.canvasMode === 'floorplan'
-    ? renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, { grid: store.showGrid })
-    : renderWallSVG(
-      store.wall, store.theme, store.selection, store.styleIdx,
-      { grid: store.showGrid, snapLines: store.snapLines, doors: store.showDoors, hover: store.hover },
-    )
-));
+ *   top       = 顶视图（当前墙横向带 + 柜体按深度，调异形圆角用）
+ * 组件层只做「按模式取渲染结果 + 指针换算」，绘制细节全在 render2d。 */
+const svgString = computed(() => {
+  const mode = store.canvasMode;
+  if (mode === 'floorplan') {
+    return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, { grid: store.showGrid });
+  }
+  if (mode === 'top') {
+    if (typeof render2dNS.renderTopViewSVG === 'function') {
+      return render2dNS.renderTopViewSVG(store.room, store.theme, store.selection, store.styleIdx, {
+        grid: store.showGrid, wallId: store.activeWallId,
+      });
+    }
+    /* 顶视图渲染器尚未就绪时，临时用平面图兜底（避免白屏） */
+    return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, { grid: store.showGrid });
+  }
+  return renderWallSVG(
+    store.wall, store.theme, store.selection, store.styleIdx,
+    { grid: store.showGrid, snapLines: store.snapLines, doors: store.showDoors, hover: store.hover },
+  );
+});
+
 
 /* 统一的选中入口：Shift 点击 = 加入/移出多选 */
 function select(sel, ev) {
@@ -114,43 +130,98 @@ function selectWall(wallId) {
   store.setSelection({ type: 'wall', wallId });
 }
 
+/* 单击/拖拽判定阈值（px）：端点按下后位移 ≤4px 视为单击 = 从端点续接新墙 */
+const CLICK_SLOP = 4;
+const beyondSlop = (drag, ev) => Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) > CLICK_SLOP;
+
 /* 平面图 pointerdown：
- *  端点手柄 → 拖拽改墙长/朝向（按下时提交一次快照，热路径 noCommit）
- *  墙体/标注 → 选中该墙；柜体/预留块 → 选中对应对象；空白 → 清回墙面选择 */
+ *  端点手柄 → 记录起点：位移 ≤4px 松手 = 从该端点 +90° 续接新墙；>4px = 拖拽改墙长
+ *  柜体     → 选中并准备「跨墙拖拽」（改归属墙 + 沿墙偏移）
+ *  墙体/标注 → 选中该墙；预留块 → 只选中；空白 → 清回墙面选择 */
 function onFloorplanDown(ev) {
   const { wallEl, endEl, cabEl } = floorplanTarget(ev);
   const end = endEl && endEl.getAttribute('data-wall-end');
   if (end && wallEl) {
     const wallId = wallEl.getAttribute('data-wall');
     if (!wallId) return;
-    store.commit();
     /* 拖拽期间冻结「屏幕 → mm」变换：平面图 viewBox 会随墙长变化重新取景
-     * （SVG 宽度=mm 值，flex 居中会平移画布），用实时的 CTM 逐帧换算会形成
-     * 坐标反馈、墙长被放大数倍。冻结后指针位移与 mm 位移 1:1 对应。
-     * 直接写 drag 而不走 setDrag()：setDrag 在「无拖拽→有拖拽」时也会自动 commit，
-     * 会让一次端点拖拽压进两条重复撤销记录。整段拖拽只应进一条。 */
-    store.drag = { type: 'wallEnd', wallId, end, ctm: captureCTM(svgEl()) };
+     * （SVG 宽度=mm 值，flex 居中会平移画布），用实时 CTM 逐帧换算会形成坐标反馈。
+     * 快照在首次越过 4px 阈值时才提交 —— 单击建墙由 addWallFromPoint 自己 commit，
+     * 这样一次交互只产生一条撤销记录，不会出现「按一次 Ctrl+Z 没反应」。 */
+    store.drag = {
+      type: 'wallEnd', wallId, end, ctm: captureCTM(svgEl()),
+      startX: ev.clientX, startY: ev.clientY, moved: false,
+    };
     cursor.value = 'grabbing';
     return;
+  }
+  if (cabEl) {
+    const id = cabEl.getAttribute('data-cab');
+    const room = store.room || {};
+    const cb = id ? (room.cabinets || []).find((c) => c.id === id) : null;
+    if (cb) {
+      store.setSelection({ type: 'cabinet', id });
+      store.drag = {
+        type: 'cabDrag', id, ctm: captureCTM(svgEl()),
+        startX: ev.clientX, startY: ev.clientY, moved: false,
+      };
+      cursor.value = 'grabbing';
+      return;
+    }
+    /* 预留块不参与拖拽，只选中 */
+    if (id) { store.setSelection({ type: 'block', id }); return; }
   }
   if (wallEl) {
     selectWall(wallEl.getAttribute('data-wall'));
     return;
   }
-  if (cabEl) {
-    const id = cabEl.getAttribute('data-cab');
-    const isCabinet = !!(id && (store.room.cabinets || []).some((c) => c.id === id));
-    if (id) { store.setSelection({ type: isCabinet ? 'cabinet' : 'block', id }); return; }
-  }
   store.setSelection({ type: 'wall' });
+}
+
+/* 平面图上距离指针最近的墙（点到线段距离；t 不夹取，允许柜体拖出墙端） */
+function nearestPlanWall(pt) {
+  if (typeof floorplanSegments !== 'function') return null;
+  const segs = floorplanSegments(store.room) || [];
+  let best = null;
+  for (let i = 0; i < segs.length; i++) {
+    const sg = segs[i];
+    const vx = pt.x - sg.x, vy = pt.y - sg.y;
+    const t = vx * sg.dx + vy * sg.dy;
+    const tc = Math.max(0, Math.min(sg.len, t));
+    const px = sg.x + sg.dx * tc, py = sg.y + sg.dy * tc;
+    const d = Math.hypot(pt.x - px, pt.y - py);
+    if (!best || d < best.d) best = { wallId: sg.id, t, d };
+  }
+  return best;
 }
 
 function onFloorplanMove(ev, svg) {
   const drag = store.drag;
   if (drag && drag.type === 'wallEnd') {
+    if (!drag.moved) {
+      if (!beyondSlop(drag, ev)) return;   // 还没到拖拽阈值：保持单击语义
+      drag.moved = true;
+      store.commit();                                            // 拖动开始：唯一一条撤销快照
+    }
     const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
     if (!pt) return;
     store.moveWallEndpoint(drag.wallId, drag.end, pt, { noCommit: true });
+    cursor.value = 'grabbing';
+    return;
+  }
+  if (drag && drag.type === 'cabDrag') {
+    if (!drag.moved) {
+      if (!beyondSlop(drag, ev)) return;
+      drag.moved = true;
+      store.commit();
+    }
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    const hit = nearestPlanWall(pt);
+    if (!hit) return;
+    if (typeof store.moveCabinetInPlan !== 'function') return;
+    const x = Math.round(hit.t / 10) * 10;
+    store.moveCabinetInPlan(drag.id, { wallId: hit.wallId, x }, { noCommit: true });
     cursor.value = 'grabbing';
     return;
   }
@@ -158,6 +229,78 @@ function onFloorplanMove(ev, svg) {
   const { wallEl, endEl, cabEl } = floorplanTarget(ev);
   cursor.value = endEl ? 'grab' : ((wallEl || cabEl) ? 'pointer' : 'default');
 }
+
+/* ================= M2.1 顶视图交互 =================
+ * 点柜体/墙带选中；拖选中柜体的 4 个角手柄调异形圆角（写 outline + cornerR）。
+ * 角点是柜体局部坐标：tl=(x,0) tr=(x+w,0) br=(x+w,d) bl=(x,d)（x 沿墙，y 深度向下）。 */
+const CORNER_DIRS = {
+  tl: { sx: 1, sy: 1 },
+  tr: { sx: -1, sy: 1 },
+  br: { sx: -1, sy: -1 },
+  bl: { sx: 1, sy: -1 },
+};
+
+function onTopDown(ev) {
+  const t = ev && ev.target;
+  if (!t || typeof t.closest !== 'function') return;
+  const cornerEl = t.closest('[data-cab-corner]');
+  const cabEl = t.closest('[data-cab]');
+  const wallEl = t.closest('[data-wall]');
+  if (cornerEl) {
+    const id = cornerEl.getAttribute('data-cab');
+    const corner = cornerEl.getAttribute('data-cab-corner');
+    const cb = id ? (store.room.cabinets || []).find((c) => c.id === id) : null;
+    if (!cb || !CORNER_DIRS[corner]) return;
+    store.setSelection({ type: 'cabinet', id });
+    store.commit();                                   // 一次拖角只进一条撤销记录
+    store.drag = {
+      type: 'cornerR', id, corner, ctm: captureCTM(svgEl()),
+      cbx: Number(cb.x) || 0, cbw: Math.max(1, Number(cb.w) || 0), cbd: Math.max(1, Number(cb.d) || 600),
+    };
+    cursor.value = 'grabbing';
+    return;
+  }
+  if (cabEl) {
+    const id = cabEl.getAttribute('data-cab');
+    if (id) store.setSelection({ type: 'cabinet', id });
+    return;
+  }
+  if (wallEl) { selectWall(wallEl.getAttribute('data-wall')); return; }
+  store.setSelection({ type: 'wall' });
+}
+
+/* 从指针位置算圆角半径：沿「角点 → 柜内对角」方向投影，10mm 取整、夹到 [0, min(w,d)/2−10] */
+function cornerRadiusAt(drag, pt) {
+  const dir = CORNER_DIRS[drag.corner];
+  if (!dir) return 0;
+  const cornerPos = {
+    tl: { x: drag.cbx, y: 0 },
+    tr: { x: drag.cbx + drag.cbw, y: 0 },
+    br: { x: drag.cbx + drag.cbw, y: drag.cbd },
+    bl: { x: drag.cbx, y: drag.cbd },
+  }[drag.corner];
+  const proj = ((pt.x - cornerPos.x) * dir.sx + (pt.y - cornerPos.y) * dir.sy) / Math.SQRT2;
+  const maxR = Math.max(0, Math.min(drag.cbw, drag.cbd) / 2 - 10);
+  return Math.max(0, Math.min(maxR, Math.round(proj / 10) * 10));
+}
+
+function onTopMove(ev, svg) {
+  const drag = store.drag;
+  if (drag && drag.type === 'cornerR') {
+    if (typeof store.setCabinetCornerRadius !== 'function') return;
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    store.setCabinetCornerRadius(drag.id, drag.corner, cornerRadiusAt(drag, pt), { noCommit: true });
+    cursor.value = 'grabbing';
+    return;
+  }
+  const t = ev && ev.target;
+  if (!t || typeof t.closest !== 'function') { cursor.value = 'default'; return; }
+  if (t.closest('[data-cab-corner]')) cursor.value = 'grab';
+  else if (t.closest('[data-cab]') || t.closest('[data-wall]')) cursor.value = 'pointer';
+  else cursor.value = 'default';
+}
+
 
 /* 双击墙体 → 选中并回到该墙立面（平板现场快切视图） */
 function onDblClick(ev) {
@@ -192,8 +335,9 @@ function resizeBlock(b, drag, dx, dy, wall) {
 function onMouseDown(ev) {
   if (ev.button !== 0) return;
   ev.preventDefault();
-  /* 平面图分支早退：不进入立面的任何命中/拖拽逻辑 */
+  /* 平面图/顶视图分支早退：不进入立面的任何命中/拖拽逻辑 */
   if (store.canvasMode === 'floorplan') { onFloorplanDown(ev); return; }
+  if (store.canvasMode === 'top') { onTopDown(ev); return; }
   const svg = svgEl();
   if (!svg) return;
   const { mx, my } = toCanvas(ev, svg);
@@ -302,8 +446,9 @@ function onMouseDown(ev) {
 function onMouseMove(ev) {
   const svg = svgEl();
   if (!svg) return;
-  /* 平面图分支早退：立面的悬停轮廓/吸附/拖拽一律不参与 */
+  /* 平面图/顶视图分支早退：立面的悬停轮廓/吸附/拖拽一律不参与 */
   if (store.canvasMode === 'floorplan') { onFloorplanMove(ev, svg); return; }
+  if (store.canvasMode === 'top') { onTopMove(ev, svg); return; }
   const { mx, my } = toCanvas(ev, svg);
   const drag = store.drag;
 
@@ -402,8 +547,8 @@ function onMouseMove(ev) {
 /* ---------- 从预置面板拖入装饰品 ---------- */
 function onDragOver(ev) {
   ev.preventDefault();
-  /* 平面图没有「落进柜内陈设」的语义：不接收拖放，避免按立面坐标算错位置 */
-  if (store.canvasMode === 'floorplan') { ev.dataTransfer.dropEffect = 'none'; return; }
+  /* 平面图/顶视图没有「落进柜内陈设」的语义：不接收拖放，避免按立面坐标算错位置 */
+  if (store.canvasMode !== 'elevation') { ev.dataTransfer.dropEffect = 'none'; return; }
   ev.dataTransfer.dropEffect = 'copy';
   cursor.value = 'copy';
 }
@@ -415,7 +560,7 @@ function onDragLeave() {
 function onDrop(ev) {
   ev.preventDefault();
   cursor.value = 'default';
-  if (store.canvasMode === 'floorplan') return;
+  if (store.canvasMode !== 'elevation') return;
   const raw = ev.dataTransfer.getData('application/x-decor') || ev.dataTransfer.getData('text/plain');
   const item = DECOR_BY_ID[raw];
   if (!item) return;
@@ -446,9 +591,30 @@ function onDrop(ev) {
   store.addDecor(host, item, { x: bx, y: by });
 }
 
+/* 平面图端点「单击」（位移 ≤4px）→ 从该端点 +90° 续接一面新墙并切到平面图 */
+function addWallFromEnd(drag) {
+  if (typeof store.addWallFromPoint !== 'function') return;
+  const seg = store.addWallFromPoint(drag.wallId, drag.end);
+  if (seg) ElMessage.success(`已从端点续接「${seg.name || '新墙'}」`);
+}
+
 function onMouseUp() {
-  if (store.drag) store.clearDrag();
+  const drag = store.drag;
+  /* 端点单击 → 建墙（拖拽路径在 pointermove 里已经处理过长度，不会走到这里） */
+  if (drag && drag.type === 'wallEnd' && !drag.moved) {
+    store.clearDrag();
+    cursor.value = 'default';
+    addWallFromEnd(drag);
+    return;
+  }
+  if (drag) store.clearDrag();
   if (store.snapLines.length) store.setSnapLines([]);
+  cursor.value = 'default';
+}
+
+/* pointercancel（系统手势/触屏被中断）：只清拖拽，不触发「单击建墙」 */
+function onPointerCancel() {
+  if (store.drag) store.clearDrag();
   cursor.value = 'default';
 }
 
@@ -456,12 +622,12 @@ onMounted(() => {
   /* PointerEvent 同时覆盖鼠标与触屏（iPad 现场量房可直接拖） */
   window.addEventListener('pointermove', onMouseMove, { passive: true });
   window.addEventListener('pointerup', onMouseUp);
-  window.addEventListener('pointercancel', onMouseUp);
+  window.addEventListener('pointercancel', onPointerCancel);
 });
 onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onMouseMove);
   window.removeEventListener('pointerup', onMouseUp);
-  window.removeEventListener('pointercancel', onMouseUp);
+  window.removeEventListener('pointercancel', onPointerCancel);
 });
 </script>
 

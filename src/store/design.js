@@ -7,7 +7,7 @@ import { findFreePosFor, computeFreeRect, resolvePosition, overlaps } from '../c
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
   cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
-  ensurePanels, mergeRectOf,
+  ensurePanels, mergeRectOf, makePlanOutline,
 } from '../core/cabinet.js';
 import { buildBOM, buildParts, summarizeParts, cabinetHardware } from '../core/parts.js';
 import {
@@ -81,6 +81,11 @@ function ensureRoom(room) {
     if (!cb.wallId) cb.wallId = activeId;
     if (cb.outline === undefined) cb.outline = null;
     if (cb.rotation == null) cb.rotation = 0;
+    /* M2.1：plan footprint 圆角（顶视图拖角产生）；有非零半径时 outline 由它派生 */
+    if (!cb.cornerR || typeof cb.cornerR !== 'object') cb.cornerR = { tl: 0, tr: 0, br: 0, bl: 0 };
+    if (cb.cornerR && Object.values(cb.cornerR).some((v) => Number(v) > 0)) {
+      cb.outline = makePlanOutline(cb.w, cb.d, cb.cornerR);
+    }
   });
   (room.blocks || []).forEach((b) => { if (!b.wallId) b.wallId = activeId; });
   /* 镜像同步：room.w/h 跟随活动墙段（墙段为真相源） */
@@ -422,6 +427,19 @@ export const useDesignStore = defineStore('design', {
       const seg = r && Array.isArray(r.walls) ? r.walls[r.activeWallIdx || 0] : null;
       return seg ? seg.id : null;
     },
+    /* M2.1 图层树三级：空间 → 墙体 → 该墙下的柜体/预留块 */
+    wallsWithObjects: (state) => {
+      const r = state.canvases[state.currentCanvas];
+      if (!r || !Array.isArray(r.walls)) return [];
+      const cabs = r.cabinets || [];
+      const blocks = r.blocks || [];
+      return r.walls.map((w) => ({
+        wallId: w.id,
+        wall: w,
+        cabinets: cabs.filter((c) => !c.wallId || c.wallId === w.id),
+        blocks: blocks.filter((b) => !b.wallId || b.wallId === w.id),
+      }));
+    },
     /* 兼容 getter（M1 核心决策）：
      * - 单墙 room → 直接返回 room 本体（身份稳定，187 项回归 + QA ~50 处直写零破坏）
      * - 多墙 room → 返回「活动墙」的只读合成视图（过滤副本；所有写操作必须走 actions/room） */
@@ -516,6 +534,13 @@ export const useDesignStore = defineStore('design', {
     commit() {
       /* 兼容兜底：QA/组件可能直接写 room.w/h（镜像），commit 时反推回活动墙段，避免两处漂移 */
       this._syncActiveWallFromMirror();
+      /* M2.1：柜体宽/深被改过后，圆角 outline 必须重新派生，否则平面图/3D 形状与世界尺寸不一致 */
+      (this.room.cabinets || []).forEach((cb) => {
+        const cr = cb.cornerR;
+        if (cr && Object.values(cr).some((v) => Number(v) > 0)) {
+          cb.outline = makePlanOutline(cb.w, cb.d, cr);
+        }
+      });
       this._undo.push(JSON.stringify(this.room));
       if (this._undo.length > 60) this._undo.shift();
       this._redo = [];
@@ -591,19 +616,58 @@ export const useDesignStore = defineStore('design', {
       /* 单墙空间：画布名即墙名，两处保持一致（多墙时墙段有自己的名字） */
       if (Array.isArray(room.walls) && room.walls.length === 1) room.walls[0].name = room.name;
     },
+    /* M2.1：删除画布（空间）。至少保留一个；currentCanvas 自动修正 */
+    deleteCanvas(i) {
+      if (this.canvases.length <= 1) {
+        ElMessage.warning('至少保留一个画布');
+        return false;
+      }
+      const idx = Number.isInteger(i) ? i : this.currentCanvas;
+      if (!this.canvases[idx]) return false;
+      this.commit();
+      this.canvases.splice(idx, 1);
+      let cur = this.currentCanvas;
+      if (cur >= this.canvases.length) cur = this.canvases.length - 1;
+      if (idx < cur) cur -= 1;
+      this.currentCanvas = cur;
+      if (this.wallCount <= 1) this.canvasMode = 'elevation';
+      this.selection = { type: 'wall' };
+      this.drag = null;
+      return true;
+    },
 
     /* ---------- 多墙体（M1 数据地基；M2 接入平面图） ---------- */
     _activeWallId() {
       return this.activeWallId;
     },
-    /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面 */
+    /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面；顶视图任意墙数可用 */
     setCanvasMode(m) {
-      const next = m === 'floorplan' ? 'floorplan' : 'elevation';
+      const next = (m === 'floorplan' || m === 'top') ? m : 'elevation';
       if (next === this.canvasMode) return next;
       if (next === 'floorplan' && this.wallCount <= 1) return this.canvasMode;
       this.canvasMode = next;
       this.drag = null;
       this.hover = null;
+      /* 顶视图是「编辑选中柜体形状」的入口：
+       * - 有选中的柜体 → 把活动墙切到该柜所属墙（否则顶视图过滤不到它，看着像丢了）
+       * - 没选中柜体 → 回落到墙选中 */
+      if (next === 'top') {
+        const sel = this.selection;
+        if (sel && sel.type === 'cabinet') {
+          const cb = (this.room.cabinets || []).find((c) => c.id === sel.id);
+          const room = this.room;
+          if (cb && Array.isArray(room.walls)) {
+            const wi = room.walls.findIndex((w) => w.id === cb.wallId);
+            if (wi >= 0 && wi !== (room.activeWallIdx || 0)) {
+              this._syncActiveWallFromMirror();
+              room.activeWallIdx = wi;
+              this._applyActiveWall(room.walls[wi]);
+            }
+          }
+        } else {
+          this.selection = { type: 'wall', wallId: this.activeWallId };
+        }
+      }
       return next;
     },
     /* 选中某面墙（平面图 / 左侧栏点选）：切活动墙 + 选中态 */
@@ -617,6 +681,32 @@ export const useDesignStore = defineStore('design', {
       this.switchActiveWall(idx);
       this.selection = { type: 'wall', wallId: room.walls[idx].id };
       return room.walls[idx];
+    },
+    /* M2.1：删除墙体 + 级联删除该墙下所有柜体/预留块。至少保留一面墙 */
+    deleteWall(wallId) {
+      const room = this.room;
+      const walls = room.walls || [];
+      if (walls.length <= 1) {
+        ElMessage.warning('至少保留一面墙');
+        return false;
+      }
+      const idx = walls.findIndex((s) => s.id === wallId);
+      if (idx < 0) return false;
+      this.commit();
+      const wid = walls[idx].id;
+      walls.splice(idx, 1);
+      room.cabinets = room.cabinets.filter((c) => c.wallId !== wid);
+      room.blocks = room.blocks.filter((b) => b.wallId !== wid);
+      let ai = room.activeWallIdx || 0;
+      if (idx < ai) ai -= 1;
+      if (ai >= walls.length) ai = walls.length - 1;
+      if (ai < 0) ai = 0;
+      room.activeWallIdx = ai;
+      this._applyActiveWall(walls[ai]);
+      if (walls.length <= 1) this.canvasMode = 'elevation';
+      this.selection = { type: 'wall', wallId: walls[ai].id };
+      this.drag = null;
+      return true;
     },
     /* 新增墙段并切为活动墙：默认接在最后一面墙末端、转 90°（形成 L/U 型） */
     addWall(opts = {}) {
@@ -648,6 +738,50 @@ export const useDesignStore = defineStore('design', {
       };
       room.walls.push(seg);
       room.activeWallIdx = room.walls.length - 1;
+      this._applyActiveWall(seg);
+      this.canvasMode = 'floorplan';
+      this.selection = { type: 'wall', wallId: seg.id };
+      this.drag = null;
+      return seg;
+    },
+    /* M2.1：从某面墙的端点续接一面新墙（平面图「单击端点建墙」）。
+     * 新墙起点 = 被点端点，角度 = 原墙 ±90°（点终点 +90° / 点起点 -90°），
+     * 插入到原墙之后，保持 walls 数组的链式邻接关系（共享角点联动依赖它）。 */
+    addWallFromPoint(wallId, end = 'end') {
+      const room = this.room;
+      const walls = room.walls || [];
+      const idx = walls.findIndex((s) => s.id === wallId);
+      if (idx < 0) return null;
+      this.commit();
+      const seg0 = walls[idx];
+      const a = ((Number(seg0.angle) || 0) * Math.PI) / 180;
+      const sign = end === 'start' ? -1 : 1;
+      const px = Number(seg0.x) || 0;
+      const py = Number(seg0.y) || 0;
+      const len0 = Number(seg0.length) || 0;
+      const start = end === 'start'
+        ? { x: px, y: py }
+        : { x: px + len0 * Math.cos(a), y: py + len0 * Math.sin(a) };
+      let maxN = 0;
+      walls.forEach((s) => {
+        const m = /^w(\d+)$/.exec(s.id || '');
+        if (m) maxN = Math.max(maxN, Number(m[1]));
+      });
+      const angle = (((Number(seg0.angle) || 0) + sign * 90) % 360 + 360) % 360;
+      const seg = {
+        ...makeWall(
+          'w' + (maxN + 1),
+          Math.max(300, Math.min(20000, Math.round(len0) || 3000)),
+          Number(seg0.height) || ROOM_H,
+          `墙 ${walls.length + 1}`,
+        ),
+        angle,
+        x: Math.round(start.x),
+        y: Math.round(start.y),
+        thickness: Number(seg0.thickness) || WALL_THICKNESS,
+      };
+      walls.splice(idx + 1, 0, seg);
+      room.activeWallIdx = idx + 1;
       this._applyActiveWall(seg);
       this.canvasMode = 'floorplan';
       this.selection = { type: 'wall', wallId: seg.id };
@@ -778,6 +912,38 @@ export const useDesignStore = defineStore('design', {
       cb.rotation = ((Math.round(Number(deg) || 0) % 360) + 360) % 360;
       return cb;
     },
+    /* M2.1：平面图里拖柜体——可跨墙改归属、沿墙改 x；允许越出墙面（阳角转角柜） */
+    moveCabinetInPlan(cbId, target, opts = {}) {
+      const room = this.room;
+      const cb = (room.cabinets || []).find((c) => c.id === cbId);
+      if (!cb || !target) return null;
+      if (!opts.noCommit) this.commit();
+      const wallIds = (room.walls || []).map((w) => w.id);
+      if (target.wallId && target.wallId !== cb.wallId && wallIds.includes(target.wallId)) {
+        cb.wallId = target.wallId;
+      }
+      if (Number.isFinite(Number(target.x))) {
+        /* x 允许负值与超墙宽（阳角柜跨出墙端）；只做极端范围保护 */
+        cb.x = Math.round(Math.max(-20000, Math.min(40000, Number(target.x))));
+      }
+      this.selection = { type: 'cabinet', id: cb.id };
+      return cb;
+    },
+    /* M2.1：顶视图拖柜体四角 → 该角圆角半径；outline 由 makePlanOutline 派生。
+     * corner ∈ tl/tr/br/bl；radius 夹到 (min(w,d)/2 - 10)；opts.noCommit 供拖拽热路径 */
+    setCabinetCornerRadius(cbId, corner, radius, opts = {}) {
+      const cb = this.cabinetById(cbId);
+      if (!cb) return null;
+      const CORNERS = ['tl', 'tr', 'br', 'bl'];
+      if (!CORNERS.includes(corner)) return null;
+      if (!opts.noCommit) this.commit();
+      const cur = { tl: 0, tr: 0, br: 0, bl: 0, ...(cb.cornerR || {}) };
+      const maxR = Math.max(0, Math.min(Number(cb.w) || 0, Number(cb.d) || 0) / 2 - 10);
+      cur[corner] = Math.max(0, Math.min(maxR, Math.round(Number(radius) || 0)));
+      cb.cornerR = cur;
+      cb.outline = makePlanOutline(cb.w, cb.d, cur);
+      return cb;
+    },
 
     /* ---------- 图层：更名 / 删除 ----------
      * 统一入口：图层树不需要知道每种对象的字段差异。
@@ -788,6 +954,8 @@ export const useDesignStore = defineStore('design', {
       const nm = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
       if (!nm) return;
       if (target.kind === 'canvas') { this.renameCanvas(target.index, nm); return; }
+      /* M2.1：墙体重命名（墙段名独立于画布名） */
+      if (target.kind === 'wall') { this.setWallProp(target.id, 'name', nm); return; }
       if (target.kind === 'block') {
         const b = this.blockById(target.id);
         if (!b) return;
@@ -1419,7 +1587,12 @@ export const useDesignStore = defineStore('design', {
     deleteSelection() {
       const room = this.room;
       const sel = this.selection;
-      if (!sel || sel.type === 'wall') return;
+      if (!sel) return;
+      /* M2.1：选中墙体 → 级联删除该墙及其下所有柜体/预留块 */
+      if (sel.type === 'wall') {
+        if (sel.wallId) this.deleteWall(sel.wallId);
+        return;
+      }
       if (sel.type === 'multi') {
         const ids = this.multiIds;
         if (!ids.length) return;

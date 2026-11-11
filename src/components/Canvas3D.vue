@@ -400,8 +400,22 @@ function buildCabinet(cb) {
   const topFill = spec.topFill || 'none';
   if (topGap > 0.02 && topFill !== 'none') {
     if (topFill === 'board') {
-      addBox(g, W, topGap - 0.002, bodyD, W / 2, bTop + topGap / 2, bodyZc,
+      /* M2.1（用户确认 A 方案）：顶封板 = 前 + 左 + 右三面竖板围合、内部中空，靠墙一面不封。
+       * 坐标口径与柜体一致：y 从柜身顶 bTop 到柜顶 H；z 从背板前 surface（bodyZ0）到前立面 D。
+       *   前板：满柜宽 W，贴柜体前立面（与门板同一前平面，占 [D−t, D]）
+       *   左右侧板：柜身深 bodyD，贴左右外沿（x = t/2 / W − t/2）
+       * 三块板在柜角有 t×t 的搭接；统一内缩 EPS3（2mm 级）防止共面闪烁，不影响开料尺寸。 */
+      const EPS3 = 0.002;
+      const panelH = Math.max(0.001, topGap - EPS3);
+      const panelY = bTop + topGap / 2;
+      const sideD = Math.max(0.02, bodyD - EPS3);
+      addBox(g, Math.max(0.01, W - EPS3), panelH, t, W / 2, panelY, D - t / 2,
         getMatSized(THREE, bodyKey, W, topGap), ud);
+      addBox(g, t, panelH, sideD, t / 2, panelY, bodyZc - EPS3 / 2,
+        getMatSized(THREE, bodyKey, bodyD, topGap), ud);
+      addBox(g, t, panelH, sideD, W - t / 2, panelY, bodyZc - EPS3 / 2,
+        getMatSized(THREE, bodyKey, bodyD, topGap), ud);
+      /* 中间区域不放任何实体 —— 保持中空 */
     } else {
       const hh = Math.min(18, body.top) * SCALE;
       addBox(g, W - 0.06, hh, bodyD * 0.82, W / 2, bTop + hh / 2 + 0.004, bodyZ0 + bodyD * 0.46, MAT.shadow, ud);

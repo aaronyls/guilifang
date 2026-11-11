@@ -6,6 +6,8 @@
  * ============================================================= */
 
 import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT } from '../data/prices.js';
+/* M2.1：平面轮廓派生（cornerR → outline），持久化时保持一致 */
+import { makePlanOutline } from './cabinet.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
 export const SCHEMA = 3;
@@ -156,6 +158,14 @@ function normalizeOutline(outline) {
   return pts;
 }
 
+/* M2.1：柜体平面四角圆角（顶视图拖角产生）。缺省全 0 = 矩形 footprint */
+function normalizeCornerR(cr, w, d) {
+  const src = cr && typeof cr === 'object' ? cr : {};
+  const maxR = Math.max(0, Math.min(num(w, 0), num(d, 0)) / 2 - 10);
+  const one = (v) => Math.max(0, Math.min(maxR, Math.round(num(v, 0))));
+  return { tl: one(src.tl), tr: one(src.tr), br: one(src.br), bl: one(src.bl) };
+}
+
 function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {
   const specs = cb.specs && typeof cb.specs === 'object' ? { ...cb.specs } : {};
   const out = {
@@ -168,9 +178,19 @@ function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {
     wallId: typeof cb.wallId === 'string' && cb.wallId ? cb.wallId : wallId,
     rotation: normAngle(cb.rotation, 0),
     outline: normalizeOutline(cb.outline),
+    cornerR: null,
     specs,
     cells: [],
   };
+  /* M2.1：允许柜体越出墙面（阳角转角柜等）——x 不再夹回墙内，只做极端范围保护；
+   * y 仍受墙高约束（立面里柜子离地/落顶仍要合法）。 */
+  out.x = Math.max(-20000, Math.min(40000, Math.round(num(cb.x, out.x))));
+  out.cornerR = normalizeCornerR(cb.cornerR, out.w, out.d);
+  if (Object.values(out.cornerR).some((v) => v > 0)) {
+    out.outline = makePlanOutline(out.w, out.d, out.cornerR);
+  } else if (!out.outline) {
+    out.outline = null;
+  }
   const rawCells = Array.isArray(cb.cells) && cb.cells.length ? cb.cells : [{ x: 0, y: 0, w: out.w, h: out.h, type: 'open' }];
   out.cells = rawCells.map((c) => normalizeCell(c, out.w, out.h));
   out.decos = (Array.isArray(cb.decos) ? cb.decos : []).map(normalizeDecor).filter(Boolean);

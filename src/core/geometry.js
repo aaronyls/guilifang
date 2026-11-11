@@ -409,3 +409,15 @@ export function scaleOutline(outline, ox = 0, oy = 0, k = 1) {
   }
   return out;
 }
+
+/* ---------- M2.1：点到线段投影（平面图拖柜体找最近墙 / 沿墙定位） ---------- */
+export function projectOnSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 > 1e-9 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const x = ax + dx * t;
+  const y = ay + dy * t;
+  return { t, x, y, dist: Math.hypot(px - x, py - y) };
+}

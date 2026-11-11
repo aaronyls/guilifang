@@ -43,6 +43,8 @@ export const PART_ROLE_NAMES = {
   railH: '横拉条',
   railV: '竖拉条',
   topFill: '顶封板',
+  topFillL: '顶封板左侧板',
+  topFillR: '顶封板右侧板',
   fillL: '左侧收口板',
   fillR: '右侧收口板',
 };
@@ -54,7 +56,7 @@ export const PART_GROUPS = {
   内部分隔: ['shelf', 'divider'],
   结构加强: ['railH', 'railV'],
   门板: ['door', 'drawer', 'flip'],
-  收口封板: ['kick', 'topFill', 'fillL', 'fillR'],
+  收口封板: ['kick', 'topFill', 'topFillL', 'topFillR', 'fillL', 'fillR'],
 };
 
 /* 背板安装方式（影响开料尺寸与装配） */
@@ -262,8 +264,25 @@ export function buildParts(cb, opts = {}) {
   const topFill = sp.topFill || 'none';
   if (body.top > 0 && topFill !== 'none') {
     const h = topFill === 'shadow' ? Math.min(18, body.top) : body.top;
+    /* 顶封板工艺（M2.1，用户确认 A 方案）：前 + 左 + 右三面竖板围合、内部中空，
+     * 靠墙一面不封 —— 开料单从「一块整板」拆成「前板 + 左右侧板」三块：
+     *   前板   role 仍是 topFill（r4 / 2D 立面 / 三视图按它断言满柜宽 × 留空高）
+     *          成品 = 柜身宽 ow × 顶留空高 body.top × 板厚 t
+     *   左右侧板 role topFillL / topFillR
+     *          成品 = 柜身深 partDepth（= 柜深 D − 背板厚 bt，与柜身侧板同深）
+     *                 × 顶留空高 body.top × 板厚 t
+     * 前板与侧板在柜角有 t×t 的工艺搭接（正常碰角做法），不另扣面积。
+     * 暗影线（shadow）只是前脸一条暗缝，不产生三块板。 */
     add('topFill', ow, h, t, { l1: band, l2: band, w1: 0, w2: band },
-      { note: topFill === 'shadow' ? '暗影线（内缩 20mm）' : '封住顶部留空，吸收天花误差' });
+      { note: topFill === 'shadow'
+        ? '暗影线（内缩 20mm）'
+        : '顶封板前板：满柜宽 × 顶留空高；三面围合（前 + 左 + 右），靠墙一侧不封' });
+    if (topFill === 'board') {
+      const sideNote = `顶封板侧板（三面围合，靠墙一侧不封），深 = 柜身深 ${partDepth}`
+        + `（柜深 ${D} − 背板厚 ${bt}），前沿竖边 + 底边封边`;
+      add('topFillL', partDepth, h, t, { l1: 0, l2: band, w1: 0, w2: band }, { note: sideNote });
+      add('topFillR', partDepth, h, t, { l1: 0, l2: band, w1: 0, w2: band }, { note: sideNote });
+    }
   }
 
   const fillL = Math.max(0, Math.round(Number(sp.fillL) || 0));

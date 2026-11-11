@@ -611,3 +611,39 @@ export function makeCornerOutline(w, h, r) {
 export function makeDiagonalOutline(w, h) {
   return makeRectOutline(w, h);
 }
+
+/* ---------- 平面 footprint（M2.1，用户口径变更后） ----------
+ * 异形柜的「形状」表达在**平面**上：x = 沿墙方向（柜体起点 0），y = 深度（0=贴墙，向下为正）。
+ * 顶视图拖四角产生角半径 → makePlanOutline 生成平面轮廓（多边形 + 顶点圆角 r），
+ * 平面图渲染 / 3D 挤出（M3）/ 投影面积（M4）共用同一点列；与内部矩形分格 cells 完全解耦。
+ */
+const PLAN_CORNERS = ['tl', 'tr', 'br', 'bl'];
+
+/**
+ * 平面轮廓：矩形 + 四角可选圆角
+ * @param {number} w 沿墙宽度（mm）
+ * @param {number} d 进深（mm）
+ * @param {{tl?:number,tr?:number,br?:number,bl?:number}} radii 各角半径（mm）
+ * @returns {Array<{x:number,y:number,r?:number}>} tl → tr → br → bl（顺时针，y 向下）
+ */
+export function makePlanOutline(w, d, radii = {}) {
+  const W = Math.max(1, Math.round(Number(w) || 0));
+  const D = Math.max(1, Math.round(Number(d) || 0));
+  const maxR = Math.max(0, Math.min(W, D) / 2 - 10);
+  const clampR = (v) => Math.max(0, Math.min(maxR, Math.round(Number(v) || 0)));
+  const pts = [
+    { x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: D }, { x: 0, y: D },
+  ];
+  PLAN_CORNERS.forEach((k, i) => {
+    const r = clampR(radii && radii[k]);
+    if (r > 0) pts[i].r = r;
+  });
+  return pts;
+}
+
+/** 取柜体的平面轮廓：优先用持久化的 outline，否则按 cornerR + 宽深现算（矩形柜即 4 点矩形） */
+export function cabinetPlanOutline(cb) {
+  if (!cb) return [];
+  if (Array.isArray(cb.outline) && cb.outline.length >= 3) return cb.outline;
+  return makePlanOutline(cb.w, cb.d, cb.cornerR || {});
+}

@@ -288,7 +288,7 @@ export function buildThreeViewSVG(wall, styleIdx = 0, opts = {}) {
     const tf = (cb.specs && cb.specs.topFill) || 'none';
     const pl = plinthOf(cb, body.bottom);
     const th = (Number(cb.specs && cb.specs.thick) || 18) * k;
-    if (body.top > 0) s += gapOrSeal(x, y, w, body.top * k, `顶封板 ${body.top}`, tf === 'board' ? 'board' : tf);
+    if (body.top > 0) s += gapOrSeal(x, y, w, body.top * k, `顶封板 ${body.top}（三面）`, tf === 'board' ? 'board' : tf);
     if (body.bottom > 0) {
       if (pl.hasPlinth) {
         const gapH = body.bottom * k;
@@ -471,7 +471,18 @@ export function buildThreeViewSVG(wall, styleIdx = 0, opts = {}) {
     const tf2 = csp.topFill || 'none';
     const pl2 = plinthOf(cb, body.bottom);
     const th2 = (Number(csp.thick) || 18) * k;
-    if (body.top > 0) s += gapOrSeal(sx, y, d, body.top * k, '顶封', tf2 === 'board' ? 'board' : tf2);
+    if (body.top > 0) {
+      /* 顶封板三面围合（M2.1）：正视图画「前板整条」，侧视图则同时体现
+       * 侧板（柜深方向通长一条）与前板端头（靠前立面一条窄条）。 */
+      const gapH = body.top * k;
+      if (tf2 === 'board') {
+        s += sealRect(sx, y, d, gapH, `顶封侧板 ${body.top}`, '#dfe3e8');
+        const fw = Math.max(1.2, th2);
+        s += `<rect x="${(sx + d - fw).toFixed(1)}" y="${y.toFixed(1)}" width="${fw.toFixed(1)}" height="${gapH.toFixed(1)}" fill="#c8d2de" stroke="${INK2}" stroke-width="0.5"/>`;
+      } else {
+        s += gapOrSeal(sx, y, d, gapH, '顶封', tf2);
+      }
+    }
     if (body.bottom > 0) {
       if (pl2.hasPlinth) {
         const gapH = body.bottom * k;

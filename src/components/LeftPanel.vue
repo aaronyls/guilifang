@@ -97,7 +97,76 @@ function partHidden(cb, p) {
   return !!(cb.specs && cb.specs.hideParts && cb.specs.hideParts[p]);
 }
 
-const empty = computed(() => store.wall.blocks.length === 0 && store.wall.cabinets.length === 0);
+const empty = computed(() => {
+  const r = store.room;
+  return !r || ((r.blocks || []).length === 0 && (r.cabinets || []).length === 0);
+});
+
+/* ---------- M2.1：三级图层树（空间 → 墙体 → 该墙下的柜体/块） ----------
+ * 空间行 = 顶部「画布列表」；这里负责「当前空间全部墙体 + 每面墙自己的对象」。
+ * 墙体行不能用 .row、删除按钮不能用 .del：qa/regression10.js 按
+ * 「.layer-tree .row 数 - 1」校验每行都有删除按钮，语义不同的行要独立类名。 */
+const rootName = computed(() => {
+  const r = store.room;
+  return (r && r.name) || (store.wall && store.wall.name) || '画布';
+});
+function isActiveWall(wallId) {
+  return store.activeWallId === wallId;
+}
+/* 非活动墙上的对象：先切到它所属的墙，再复用原有（依赖活动墙视图的）逻辑 */
+function ensureActiveWall(wallId) {
+  if (wallId && store.activeWallId !== wallId) store.selectWall(wallId);
+}
+function selectOnWall(wallId, sel) {
+  ensureActiveWall(wallId);
+  store.setSelection(sel);
+}
+function beginRenameOn(ev, wallId, key, target, fallback) {
+  ensureActiveWall(wallId);
+  beginRename(ev, key, target, fallback);
+}
+function delLayerOn(wallId, target, cb, cell) {
+  ensureActiveWall(wallId);
+  delLayer(target, cb, cell);
+}
+function toggleOn(wallId, kind, id, extra) {
+  ensureActiveWall(wallId);
+  store.toggleHidden(kind, id, extra);
+}
+
+/* ---------- M2.1：删除墙体（级联）/ 删除画布（空间） ---------- */
+async function confirmDeleteWall(wallId) {
+  if (store.wallCount <= 1) { ElMessage.info('至少保留一面墙'); return; }
+  const grp = (store.wallsWithObjects || []).find((g) => g.wallId === wallId);
+  const n = grp ? grp.cabinets.length + grp.blocks.length : 0;
+  const nm = (grp && grp.wall && grp.wall.name) || '这面墙';
+  try {
+    await ElMessageBox.confirm(
+      `「${nm}」下的 ${n} 个柜体 / 预留块会一起删除，可用 Ctrl+Z 撤销。`,
+      '删除墙体',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch (e) { return; }
+  if (typeof store.deleteWall === 'function' && store.deleteWall(wallId)) {
+    ElMessage.success(`已删除「${nm}」`);
+  }
+}
+async function confirmDeleteCanvas(i) {
+  if (store.canvases.length <= 1) { ElMessage.info('至少保留一个画布'); return; }
+  const c = store.canvases[i];
+  if (!c) return;
+  const n = (c.cabinets || []).length + (c.blocks || []).length;
+  try {
+    await ElMessageBox.confirm(
+      `删除「${c.name}」后其中 ${n} 个柜体 / 预留块会一起删除，可用 Ctrl+Z 撤销。`,
+      '删除画布',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch (e) { return; }
+  if (typeof store.deleteCanvas === 'function' && store.deleteCanvas(i)) {
+    ElMessage.success('画布已删除');
+  }
+}
 
 /* ---------- 图层：更名 / 删除 ----------
  * 双击名称进入编辑（contenteditable），点击任意位置失焦即提交；
@@ -146,7 +215,11 @@ function commitLayerRename() {
   editing.value = null;
   editingKey.value = '';
   detachDocPointer();
-  if (v) store.renameLayer(cur.target, v);
+  if (v) {
+    /* 墙体名走 setWallProp（墙段名独立于画布名，不写 specs.labels） */
+    if (cur.target && cur.target.kind === 'wall') store.setWallProp(cur.target.id, 'name', v);
+    else store.renameLayer(cur.target, v);
+  }
 }
 function cancelLayerRename() {
   editing.value = null;
@@ -205,6 +278,13 @@ function delLayer(target, cb, cell) {
             <b v-else :title="'双击重命名'">{{ c.name }}</b>
             <span>{{ c.w }}×{{ c.h }} mm · {{ c.cabinets.length }} 柜</span>
           </div>
+          <button
+            class="del2"
+            :disabled="store.canvases.length <= 1"
+            :title="store.canvases.length <= 1 ? '至少保留一个画布' : '删除该画布（空间）'"
+            aria-label="删除画布"
+            @click.stop="confirmDeleteCanvas(i)"
+          >✕</button>
           <el-dropdown trigger="click" @command="(cmd) => onCanvasCmd(cmd, i)" @click.stop>
             <span class="more" @click.stop>⋯</span>
             <template #dropdown>
@@ -243,11 +323,11 @@ function delLayer(target, cb, cell) {
         <div class="row lvl1">
           <span class="arrow" @click="allCollapsed = !allCollapsed">{{ allCollapsed ? '▸' : '▾' }}</span>
           <span class="ic wall"></span>
-          <span class="nm" :title="store.wall.name" :class="{ editing: editingKey === 'canvas:' + store.currentCanvas }" @dblclick.stop="beginRename($event, 'canvas:' + store.currentCanvas, { kind: 'canvas', index: store.currentCanvas }, store.wall.name)" @click="store.setSelection({ type: 'wall' })">{{ store.wall.name }}</span>
+          <span class="nm" :title="rootName + ' · 双击重命名画布'" :class="{ editing: editingKey === 'canvas:' + store.currentCanvas }" @dblclick.stop="beginRename($event, 'canvas:' + store.currentCanvas, { kind: 'canvas', index: store.currentCanvas }, rootName)" @click="store.setSelection({ type: 'wall' })">{{ rootName }}</span>
           <span
             class="ey"
             :class="{ off: store.hiddenAll }"
-            title="显示 / 隐藏全部对象"
+            title="显示 / 隐藏当前墙全部对象"
             @click.stop="store.toggleHidden('all')"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -261,199 +341,217 @@ function delLayer(target, cb, cell) {
         </div>
 
         <template v-if="isOpen('root')">
-          <!-- 墙面列表（M2）：当前空间的全部墙段；点行切换活动墙 / 选中墙。
-               注意不要加 .row 类：旧回归按「.layer-tree .row 数 - 1」校验每行都有删除按钮，
-               墙面行按设计没有删除按钮，加了会破坏既有断言。视觉样式见下方 .wall-row。 -->
-          <div
-            v-for="(w, wi) in store.room.walls"
-            :key="'wall:' + w.id"
-            class="wall-row"
-            :data-wall-row="w.id"
-            :class="{ active: store.activeWallId === w.id }"
-            :title="`${w.name} · ${Math.round(w.length)} mm（点击切换这面墙）`"
-            @click="store.selectWall(w.id)"
-          >
-            <span class="ic wall"></span>
-            <span class="nm">{{ w.name }}<i v-if="wi === 0 && store.wallCount > 1" class="first-tag">首墙</i></span>
-            <span class="len">{{ Math.round(w.length) }} mm</span>
-          </div>
-
-          <!-- 预留块 -->
-          <div
-            v-for="b in store.wall.blocks"
-            :key="b.id"
-            class="row lvl2"
-            :class="{ active: isBlockActive(b), dim: b.hidden }"
-            @click="store.setSelection({ type: 'block', id: b.id })"
-          >
-            <span class="ic" style="background: rgba(64,158,255,0.25)"></span>
-            <span class="nm" :title="b.name || ('预留块 ' + b.id)" :class="{ editing: editingKey === 'b:' + b.id }" @dblclick.stop="beginRename($event, 'b:' + b.id, { kind: 'block', id: b.id }, b.name || ('预留块 ' + b.id))">{{ b.name || ('预留块 ' + b.id) }}</span>
-            <button class="del" :title="delTitle({ kind: 'block', id: b.id }, null)" :disabled="!canDelLayer({ kind: 'block', id: b.id }, cb, null)" @click.stop="delLayer({ kind: 'block', id: b.id }, cb, null)" aria-label="删除图层">✕</button>
-            <span class="ey" :class="{ off: b.hidden }" title="显示 / 隐藏" @click.stop="store.toggleHidden('block', b.id)">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path v-if="!b.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                <circle v-if="!b.hidden" cx="12" cy="12" r="2.6" />
-                <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-              </svg>
-            </span>
-          </div>
-
-          <!-- 柜体 -->
-          <template v-for="cb in store.wall.cabinets" :key="cb.id">
+          <!-- M2.1 三级图层树：空间（顶部画布列表） → 墙体 → 该墙下的柜体/预留块。
+               墙体行用 .wall-row、删除按钮用 .wdel —— 旧回归 qa/regression10.js 按
+               「.layer-tree .row 数 - 1」校验每行都有 .del，墙体行加 .row 会破坏断言。 -->
+          <template v-for="grp in store.wallsWithObjects" :key="'wall:' + grp.wallId">
             <div
-              class="row lvl2"
-              :class="{ active: isCabinetActive(cb), dim: cb.hidden }"
-              @click="store.setSelection({ type: 'cabinet', id: cb.id })"
+              class="wall-row"
+              :data-wall-row="grp.wallId"
+              :class="{ active: store.activeWallId === grp.wallId }"
+              :title="grp.wall.name + ' · ' + Math.round(grp.wall.length) + ' mm（点击切换这面墙）'"
+              @click="store.selectWall(grp.wallId)"
             >
-              <span class="arrow" @click.stop="toggle('cb' + cb.id)">{{ isOpen('cb' + cb.id) ? '▾' : '▸' }}</span>
-              <span class="ic" style="background: #d9b98a"></span>
-              <span class="nm" :title="cb.name" :class="{ editing: editingKey === 'cb:' + cb.id }" @dblclick.stop="beginRename($event, 'cb:' + cb.id, { kind: 'cabinet', id: cb.id }, cb.name)">{{ cb.name }}</span>
-              <button class="del" :title="delTitle({ kind: 'cabinet', id: cb.id }, null)" :disabled="!canDelLayer({ kind: 'cabinet', id: cb.id }, cb, null)" @click.stop="delLayer({ kind: 'cabinet', id: cb.id }, cb, null)" aria-label="删除图层">✕</button>
-              <span class="ey" :class="{ off: cb.hidden }" title="显示 / 隐藏柜体" @click.stop="store.toggleHidden('cabinet', cb.id)">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                  <path v-if="!cb.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                  <circle v-if="!cb.hidden" cx="12" cy="12" r="2.6" />
-                  <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                </svg>
-              </span>
+              <span class="arrow" @click.stop="toggle('wall:' + grp.wallId)">{{ isOpen('wall:' + grp.wallId) ? '▾' : '▸' }}</span>
+              <span class="ic wall"></span>
+              <span
+                class="nm"
+                :title="(grp.wall.name || '墙面') + ' · 双击重命名'"
+                :class="{ editing: editingKey === 'wall:' + grp.wallId }"
+                @dblclick.stop="beginRename($event, 'wall:' + grp.wallId, { kind: 'wall', id: grp.wallId }, grp.wall.name)"
+              >{{ grp.wall.name }}<i v-if="grp.wallId === store.activeWallId && store.wallCount > 1" class="first-tag">当前</i></span>
+              <span class="len">{{ Math.round(grp.wall.length) }} mm</span>
+              <button
+                class="wdel"
+                :disabled="store.wallCount <= 1"
+                :title="store.wallCount <= 1 ? '至少保留一面墙' : '删除墙体（连同其下柜体 / 预留块）'"
+                aria-label="删除墙体"
+                @click.stop="confirmDeleteWall(grp.wallId)"
+              >✕</button>
             </div>
 
-            <template v-if="isOpen('cb' + cb.id)">
-              <!-- 固定板件 -->
+            <!-- 该墙下的柜体 / 预留块（第 3 级）：非活动墙对象置灰，点击先切墙再选中 -->
+            <template v-if="isOpen('wall:' + grp.wallId)">
+              <!-- 预留块 -->
               <div
-                v-for="[p, name] in FIXED_PARTS"
-                :key="p"
-                class="row lvl3"
-                :class="{ dim: partHidden(cb, p) }"
+                v-for="b in grp.blocks"
+                :key="'b:' + grp.wallId + ':' + b.id"
+                class="row obj-row"
+                :class="{ active: isBlockActive(b), dim: b.hidden, offwall: !isActiveWall(grp.wallId) }"
+                @click="selectOnWall(grp.wallId, { type: 'block', id: b.id })"
               >
-                <span class="ic" style="background: #e3e6ea"></span>
-                <span class="nm" :title="labelOf(cb, 'part:' + p, name)" :class="{ editing: editingKey === 'part:' + cb.id + ':' + p }" @dblclick.stop="beginRename($event, 'part:' + cb.id + ':' + p, { kind: 'part', cbId: cb.id, part: p }, name)">{{ labelOf(cb, 'part:' + p, name) }}</span>
-                <button class="del" :title="delTitle({ kind: 'part', cbId: cb.id, part: p }, null)" :disabled="!canDelLayer({ kind: 'part', cbId: cb.id, part: p }, cb, null)" @click.stop="delLayer({ kind: 'part', cbId: cb.id, part: p }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: partHidden(cb, p) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('part', cb.id, { part: p })">
+                <span class="ic" style="background: rgba(64,158,255,0.25)"></span>
+                <span class="nm" :title="b.name || ('预留块 ' + b.id)" :class="{ editing: editingKey === 'b:' + b.id }" @dblclick.stop="beginRenameOn($event, grp.wallId, 'b:' + b.id, { kind: 'block', id: b.id }, b.name || ('预留块 ' + b.id))">{{ b.name || ('预留块 ' + b.id) }}</span>
+                <button class="del" :title="delTitle({ kind: 'block', id: b.id }, null)" :disabled="!canDelLayer({ kind: 'block', id: b.id }, null, null)" @click.stop="delLayerOn(grp.wallId, { kind: 'block', id: b.id }, null, null)" aria-label="删除图层">✕</button>
+                <span class="ey" :class="{ off: b.hidden }" title="显示 / 隐藏" @click.stop="toggleOn(grp.wallId, 'block', b.id)">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!partHidden(cb, p)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!partHidden(cb, p)" cx="12" cy="12" r="2.6" />
+                    <path v-if="!b.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                    <circle v-if="!b.hidden" cx="12" cy="12" r="2.6" />
                     <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
                   </svg>
                 </span>
               </div>
 
-              <!-- 层板 / 中竖板 -->
-              <div
-                v-for="y in dividersOf(cb).hLines"
-                :key="'h' + y"
-                class="row lvl3"
-                :class="{ active: isDividerActive(cb, 'h', y), dim: divHidden(cb, 'h', y) }"
-                @click="store.setSelection({ type: 'divider', id: cb.id, dir: 'h', pos: y })"
-              >
-                <span class="ic" style="background: #f0d9b0"></span>
-                <span class="nm" :title="labelOf(cb, 'div:h:' + y, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm')" :class="{ editing: editingKey === 'div:h:' + cb.id + ':' + y }" @dblclick.stop="beginRename($event, 'div:h:' + cb.id + ':' + y, { kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm')">{{ labelOf(cb, 'div:h:' + y, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm') }}</span>
-                <button class="del" :title="delTitle({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, null)" :disabled="!canDelLayer({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, cb, null)" @click.stop="delLayer({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: divHidden(cb, 'h', y) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('divider', cb.id, { dir: 'h', pos: y })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!divHidden(cb, 'h', y)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!divHidden(cb, 'h', y)" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
-              <div
-                v-for="x in dividersOf(cb).vLines"
-                :key="'v' + x"
-                class="row lvl3"
-                :class="{ active: isDividerActive(cb, 'v', x), dim: divHidden(cb, 'v', x) }"
-                @click="store.setSelection({ type: 'divider', id: cb.id, dir: 'v', pos: x })"
-              >
-                <span class="ic" style="background: #f0d9b0"></span>
-                <span class="nm" :title="labelOf(cb, 'div:v:' + x, '中竖板 · ' + x + 'mm')" :class="{ editing: editingKey === 'div:v:' + cb.id + ':' + x }" @dblclick.stop="beginRename($event, 'div:v:' + cb.id + ':' + x, { kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, '中竖板 · ' + x + 'mm')">{{ labelOf(cb, 'div:v:' + x, '中竖板 · ' + x + 'mm') }}</span>
-                <button class="del" :title="delTitle({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, null)" :disabled="!canDelLayer({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, cb, null)" @click.stop="delLayer({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: divHidden(cb, 'v', x) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('divider', cb.id, { dir: 'v', pos: x })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!divHidden(cb, 'v', x)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!divHidden(cb, 'v', x)" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
+              <!-- 柜体 -->
+              <template v-for="cb in grp.cabinets" :key="'cb:' + cb.id">
+                <div
+                  class="row obj-row"
+                  :class="{ active: isCabinetActive(cb), dim: cb.hidden, offwall: !isActiveWall(grp.wallId) }"
+                  @click="selectOnWall(grp.wallId, { type: 'cabinet', id: cb.id })"
+                >
+                  <span v-if="isActiveWall(grp.wallId)" class="arrow" @click.stop="toggle('cb' + cb.id)">{{ isOpen('cb' + cb.id) ? '▾' : '▸' }}</span>
+                  <span v-else class="arrow"></span>
+                  <span class="ic" style="background: #d9b98a"></span>
+                  <span class="nm" :title="cb.name" :class="{ editing: editingKey === 'cb:' + cb.id }" @dblclick.stop="beginRenameOn($event, grp.wallId, 'cb:' + cb.id, { kind: 'cabinet', id: cb.id }, cb.name)">{{ cb.name }}</span>
+                  <button class="del" :title="delTitle({ kind: 'cabinet', id: cb.id }, null)" :disabled="!canDelLayer({ kind: 'cabinet', id: cb.id }, cb, null)" @click.stop="delLayerOn(grp.wallId, { kind: 'cabinet', id: cb.id }, cb, null)" aria-label="删除图层">✕</button>
+                  <span class="ey" :class="{ off: cb.hidden }" title="显示 / 隐藏柜体" @click.stop="toggleOn(grp.wallId, 'cabinet', cb.id)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                      <path v-if="!cb.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                      <circle v-if="!cb.hidden" cx="12" cy="12" r="2.6" />
+                      <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                    </svg>
+                  </span>
+                </div>
 
-              <!-- 拉条（结构加强件） -->
-              <div
-                v-for="r in railsOf(cb)"
-                :key="r.id"
-                class="row lvl3"
-                :class="{ dim: partHidden(cb, 'rails') }"
-              >
-                <span class="ic" style="background: #c3cedd"></span>
-                <span class="nm" :title="labelOf(cb, 'rail:' + r.id, r.name + ' · ' + r.pos + 'mm')" :class="{ editing: editingKey === 'rail:' + cb.id + ':' + r.id }" @dblclick.stop="beginRename($event, 'rail:' + cb.id + ':' + r.id, { kind: 'rail', cbId: cb.id, id: r.id }, r.name + ' · ' + r.pos + 'mm')">{{ labelOf(cb, 'rail:' + r.id, r.name + ' · ' + r.pos + 'mm') }}</span>
-                <button class="del" :title="delTitle({ kind: 'rail', cbId: cb.id, id: r.id }, null)" :disabled="!canDelLayer({ kind: 'rail', cbId: cb.id, id: r.id }, cb, null)" @click.stop="delLayer({ kind: 'rail', cbId: cb.id, id: r.id }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: partHidden(cb, 'rails') }" title="显示 / 隐藏全部拉条" @click.stop="store.toggleHidden('part', cb.id, { part: 'rails' })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!partHidden(cb, 'rails')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!partHidden(cb, 'rails')" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
+                <template v-if="isActiveWall(grp.wallId) && isOpen('cb' + cb.id)">
+                  <!-- 固定板件 -->
+                  <div
+                    v-for="[p, name] in FIXED_PARTS"
+                    :key="p"
+                    class="row lvl3"
+                    :class="{ dim: partHidden(cb, p) }"
+                  >
+                    <span class="ic" style="background: #e3e6ea"></span>
+                    <span class="nm" :title="labelOf(cb, 'part:' + p, name)" :class="{ editing: editingKey === 'part:' + cb.id + ':' + p }" @dblclick.stop="beginRename($event, 'part:' + cb.id + ':' + p, { kind: 'part', cbId: cb.id, part: p }, name)">{{ labelOf(cb, 'part:' + p, name) }}</span>
+                    <button class="del" :title="delTitle({ kind: 'part', cbId: cb.id, part: p }, null)" :disabled="!canDelLayer({ kind: 'part', cbId: cb.id, part: p }, cb, null)" @click.stop="delLayer({ kind: 'part', cbId: cb.id, part: p }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: partHidden(cb, p) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('part', cb.id, { part: p })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!partHidden(cb, p)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!partHidden(cb, p)" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
 
-              <!-- 柜内陈设 -->
-              <div
-                v-for="d in (cb.decos || [])"
-                :key="d.did"
-                class="row lvl3"
-                :class="{ active: isDecorActive(cb, d), dim: partHidden(cb, 'decor') }"
-                @click="store.setSelection({ type: 'decor', id: cb.id, decorId: d.did })"
-              >
-                <span class="ic" style="background: #9db8a0"></span>
-                <span class="nm" :title="d.name + ' · ' + d.w + '×' + d.h" :class="{ editing: editingKey === 'decor:' + cb.id + ':' + d.did }" @dblclick.stop="beginRename($event, 'decor:' + cb.id + ':' + d.did, { kind: 'decor', cbId: cb.id, did: d.did }, d.name + ' · ' + d.w + '×' + d.h)">{{ d.name + ' · ' + d.w + '×' + d.h }}</span>
-                <button class="del" :title="delTitle({ kind: 'decor', cbId: cb.id, did: d.did }, null)" :disabled="!canDelLayer({ kind: 'decor', cbId: cb.id, did: d.did }, cb, null)" @click.stop="delLayer({ kind: 'decor', cbId: cb.id, did: d.did }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: partHidden(cb, 'decor') }" title="显示 / 隐藏全部陈设" @click.stop="store.toggleHidden('part', cb.id, { part: 'decor' })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!partHidden(cb, 'decor')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!partHidden(cb, 'decor')" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
+                  <!-- 层板 / 中竖板 -->
+                  <div
+                    v-for="y in dividersOf(cb).hLines"
+                    :key="'h' + y"
+                    class="row lvl3"
+                    :class="{ active: isDividerActive(cb, 'h', y), dim: divHidden(cb, 'h', y) }"
+                    @click="store.setSelection({ type: 'divider', id: cb.id, dir: 'h', pos: y })"
+                  >
+                    <span class="ic" style="background: #f0d9b0"></span>
+                    <span class="nm" :title="labelOf(cb, 'div:h:' + y, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm')" :class="{ editing: editingKey === 'div:h:' + cb.id + ':' + y }" @dblclick.stop="beginRename($event, 'div:h:' + cb.id + ':' + y, { kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm')">{{ labelOf(cb, 'div:h:' + y, shelfTypeOf(cb, y) === 'fixed' ? '固定层板 · ' + y + 'mm' : '活动层板 · ' + y + 'mm') }}</span>
+                    <button class="del" :title="delTitle({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, null)" :disabled="!canDelLayer({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, cb, null)" @click.stop="delLayer({ kind: 'divider', cbId: cb.id, dir: 'h', pos: y }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: divHidden(cb, 'h', y) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('divider', cb.id, { dir: 'h', pos: y })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!divHidden(cb, 'h', y)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!divHidden(cb, 'h', y)" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
+                  <div
+                    v-for="x in dividersOf(cb).vLines"
+                    :key="'v' + x"
+                    class="row lvl3"
+                    :class="{ active: isDividerActive(cb, 'v', x), dim: divHidden(cb, 'v', x) }"
+                    @click="store.setSelection({ type: 'divider', id: cb.id, dir: 'v', pos: x })"
+                  >
+                    <span class="ic" style="background: #f0d9b0"></span>
+                    <span class="nm" :title="labelOf(cb, 'div:v:' + x, '中竖板 · ' + x + 'mm')" :class="{ editing: editingKey === 'div:v:' + cb.id + ':' + x }" @dblclick.stop="beginRename($event, 'div:v:' + cb.id + ':' + x, { kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, '中竖板 · ' + x + 'mm')">{{ labelOf(cb, 'div:v:' + x, '中竖板 · ' + x + 'mm') }}</span>
+                    <button class="del" :title="delTitle({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, null)" :disabled="!canDelLayer({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, cb, null)" @click.stop="delLayer({ kind: 'divider', cbId: cb.id, dir: 'v', pos: x }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: divHidden(cb, 'v', x) }" title="显示 / 隐藏" @click.stop="store.toggleHidden('divider', cb.id, { dir: 'v', pos: x })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!divHidden(cb, 'v', x)" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!divHidden(cb, 'v', x)" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
 
-              <!-- 跨格门板（两个开放格共用一块门板） -->
-              <div
-                v-for="p in (cb.panels || [])"
-                :key="p.pid"
-                class="row lvl3"
-                :class="{ active: isPanelActive(cb, p), dim: partHidden(cb, 'spanPanels') }"
-                @click="store.setSelection({ type: 'panel', id: cb.id, pid: p.pid })"
-              >
-                <span class="ic" :style="{ background: matFill(p.mat) }"></span>
-                <span class="nm" :title="labelOf(cb, 'panel:' + p.pid, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h))" :class="{ editing: editingKey === 'panel:' + cb.id + ':' + p.pid }" @dblclick.stop="beginRename($event, 'panel:' + cb.id + ':' + p.pid, { kind: 'panel', cbId: cb.id, pid: p.pid }, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h))">{{ labelOf(cb, 'panel:' + p.pid, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h)) }}</span>
-                <button class="del" :title="delTitle({ kind: 'panel', cbId: cb.id, pid: p.pid }, null)" :disabled="!canDelLayer({ kind: 'panel', cbId: cb.id, pid: p.pid }, cb, null)" @click.stop="delLayer({ kind: 'panel', cbId: cb.id, pid: p.pid }, cb, null)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: partHidden(cb, 'spanPanels') }" title="显示 / 隐藏合并门板" @click.stop="store.toggleHidden('part', cb.id, { part: 'spanPanels' })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!partHidden(cb, 'spanPanels')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!partHidden(cb, 'spanPanels')" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
+                  <!-- 拉条（结构加强件） -->
+                  <div
+                    v-for="r in railsOf(cb)"
+                    :key="r.id"
+                    class="row lvl3"
+                    :class="{ dim: partHidden(cb, 'rails') }"
+                  >
+                    <span class="ic" style="background: #c3cedd"></span>
+                    <span class="nm" :title="labelOf(cb, 'rail:' + r.id, r.name + ' · ' + r.pos + 'mm')" :class="{ editing: editingKey === 'rail:' + cb.id + ':' + r.id }" @dblclick.stop="beginRename($event, 'rail:' + cb.id + ':' + r.id, { kind: 'rail', cbId: cb.id, id: r.id }, r.name + ' · ' + r.pos + 'mm')">{{ labelOf(cb, 'rail:' + r.id, r.name + ' · ' + r.pos + 'mm') }}</span>
+                    <button class="del" :title="delTitle({ kind: 'rail', cbId: cb.id, id: r.id }, null)" :disabled="!canDelLayer({ kind: 'rail', cbId: cb.id, id: r.id }, cb, null)" @click.stop="delLayer({ kind: 'rail', cbId: cb.id, id: r.id }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: partHidden(cb, 'rails') }" title="显示 / 隐藏全部拉条" @click.stop="store.toggleHidden('part', cb.id, { part: 'rails' })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!partHidden(cb, 'rails')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!partHidden(cb, 'rails')" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
 
-              <!-- 面板 / 开放格 -->
-              <div
-                v-for="(c, i) in cb.cells"
-                :key="'cell' + i"
-                class="row lvl3"
-                :class="{ active: isBoardActive(cb, i), dim: c.hidden }"
-                @click="store.setSelection({ type: 'board', id: cb.id, boardIndex: i })"
-              >
-                <span class="ic" :style="{ background: matFill(c.mat) }"></span>
-                <span class="nm" :title="labelOf(cb, 'cell:' + i, TYPE_NAMES[c.type] + ' ' + (i + 1))" :class="{ editing: editingKey === 'cell:' + cb.id + ':' + i }" @dblclick.stop="beginRename($event, 'cell:' + cb.id + ':' + i, { kind: 'cell', cbId: cb.id, index: i }, TYPE_NAMES[c.type] + ' ' + (i + 1))">{{ labelOf(cb, 'cell:' + i, TYPE_NAMES[c.type] + ' ' + (i + 1)) }}</span>
-                <button class="del" :title="delTitle({ kind: 'cell', cbId: cb.id, index: i }, c)" :disabled="!canDelLayer({ kind: 'cell', cbId: cb.id, index: i }, cb, c)" @click.stop="delLayer({ kind: 'cell', cbId: cb.id, index: i }, cb, c)" aria-label="删除图层">✕</button>
-                <span class="ey" :class="{ off: c.hidden }" title="显示 / 隐藏" @click.stop="store.toggleHidden('cell', cb.id, { index: i })">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <path v-if="!c.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
-                    <circle v-if="!c.hidden" cx="12" cy="12" r="2.6" />
-                    <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
-                  </svg>
-                </span>
-              </div>
+                  <!-- 柜内陈设 -->
+                  <div
+                    v-for="d in (cb.decos || [])"
+                    :key="d.did"
+                    class="row lvl3"
+                    :class="{ active: isDecorActive(cb, d), dim: partHidden(cb, 'decor') }"
+                    @click="store.setSelection({ type: 'decor', id: cb.id, decorId: d.did })"
+                  >
+                    <span class="ic" style="background: #9db8a0"></span>
+                    <span class="nm" :title="d.name + ' · ' + d.w + '×' + d.h" :class="{ editing: editingKey === 'decor:' + cb.id + ':' + d.did }" @dblclick.stop="beginRename($event, 'decor:' + cb.id + ':' + d.did, { kind: 'decor', cbId: cb.id, did: d.did }, d.name + ' · ' + d.w + '×' + d.h)">{{ d.name + ' · ' + d.w + '×' + d.h }}</span>
+                    <button class="del" :title="delTitle({ kind: 'decor', cbId: cb.id, did: d.did }, null)" :disabled="!canDelLayer({ kind: 'decor', cbId: cb.id, did: d.did }, cb, null)" @click.stop="delLayer({ kind: 'decor', cbId: cb.id, did: d.did }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: partHidden(cb, 'decor') }" title="显示 / 隐藏全部陈设" @click.stop="store.toggleHidden('part', cb.id, { part: 'decor' })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!partHidden(cb, 'decor')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!partHidden(cb, 'decor')" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
+
+                  <!-- 跨格门板（两个开放格共用一块门板） -->
+                  <div
+                    v-for="p in (cb.panels || [])"
+                    :key="p.pid"
+                    class="row lvl3"
+                    :class="{ active: isPanelActive(cb, p), dim: partHidden(cb, 'spanPanels') }"
+                    @click="store.setSelection({ type: 'panel', id: cb.id, pid: p.pid })"
+                  >
+                    <span class="ic" :style="{ background: matFill(p.mat) }"></span>
+                    <span class="nm" :title="labelOf(cb, 'panel:' + p.pid, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h))" :class="{ editing: editingKey === 'panel:' + cb.id + ':' + p.pid }" @dblclick.stop="beginRename($event, 'panel:' + cb.id + ':' + p.pid, { kind: 'panel', cbId: cb.id, pid: p.pid }, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h))">{{ labelOf(cb, 'panel:' + p.pid, '合并门板 · ' + Math.round(p.w) + '×' + Math.round(p.h)) }}</span>
+                    <button class="del" :title="delTitle({ kind: 'panel', cbId: cb.id, pid: p.pid }, null)" :disabled="!canDelLayer({ kind: 'panel', cbId: cb.id, pid: p.pid }, cb, null)" @click.stop="delLayer({ kind: 'panel', cbId: cb.id, pid: p.pid }, cb, null)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: partHidden(cb, 'spanPanels') }" title="显示 / 隐藏合并门板" @click.stop="store.toggleHidden('part', cb.id, { part: 'spanPanels' })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!partHidden(cb, 'spanPanels')" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!partHidden(cb, 'spanPanels')" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
+
+                  <!-- 面板 / 开放格 -->
+                  <div
+                    v-for="(c, i) in cb.cells"
+                    :key="'cell' + i"
+                    class="row lvl3"
+                    :class="{ active: isBoardActive(cb, i), dim: c.hidden }"
+                    @click="store.setSelection({ type: 'board', id: cb.id, boardIndex: i })"
+                  >
+                    <span class="ic" :style="{ background: matFill(c.mat) }"></span>
+                    <span class="nm" :title="labelOf(cb, 'cell:' + i, TYPE_NAMES[c.type] + ' ' + (i + 1))" :class="{ editing: editingKey === 'cell:' + cb.id + ':' + i }" @dblclick.stop="beginRename($event, 'cell:' + cb.id + ':' + i, { kind: 'cell', cbId: cb.id, index: i }, TYPE_NAMES[c.type] + ' ' + (i + 1))">{{ labelOf(cb, 'cell:' + i, TYPE_NAMES[c.type] + ' ' + (i + 1)) }}</span>
+                    <button class="del" :title="delTitle({ kind: 'cell', cbId: cb.id, index: i }, c)" :disabled="!canDelLayer({ kind: 'cell', cbId: cb.id, index: i }, cb, c)" @click.stop="delLayer({ kind: 'cell', cbId: cb.id, index: i }, cb, c)" aria-label="删除图层">✕</button>
+                    <span class="ey" :class="{ off: c.hidden }" title="显示 / 隐藏" @click.stop="store.toggleHidden('cell', cb.id, { index: i })">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <path v-if="!c.hidden" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" />
+                        <circle v-if="!c.hidden" cx="12" cy="12" r="2.6" />
+                        <path v-else d="M3 3l18 18M10.6 6.2A9.9 9.9 0 0112 6c6.4 0 10 6 10 6a17 17 0 01-3.2 3.8M6.3 7.9A16.8 16.8 0 002 12s3.6 6 10 6a9.6 9.6 0 003.4-.6" />
+                      </svg>
+                    </span>
+                  </div>
+                </template>
+              </template>
+
             </template>
           </template>
 
@@ -539,6 +637,31 @@ function delLayer(target, cb, cell) {
   cursor: pointer;
 }
 .canvas-item .more:hover { color: var(--primary); background: var(--hover-bg); }
+/* 画布（空间）删除按钮：独立 .del2 —— 不能复用 .del（旧回归按 .layer-tree .row .del 计数） */
+.canvas-item .del2 {
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  flex-shrink: 0;
+}
+.canvas-item:hover .del2 { opacity: 1; }
+.canvas-item .del2:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.canvas-item .del2:disabled { cursor: not-allowed; opacity: 0; }
+.canvas-item:hover .del2:disabled { opacity: 0.35; }
+@media (pointer: coarse) {
+  .canvas-item .del2 { opacity: 0.55; }
+}
 .canvas-item .rename { margin-bottom: 2px; }
 .canvas-item .rename input {
   width: 100%;
@@ -669,7 +792,43 @@ function delLayer(target, cb, cell) {
 @media (pointer: coarse) {
   .layer-tree .row .del { opacity: 0.55; }
 }
+/* M2.1 三级缩进：空间根(0) → 墙体(18px) → 对象(34px) → 柜体子项(50px) */
 .layer-tree .lvl2 { padding-left: 18px; }
-.layer-tree .lvl3 { padding-left: 34px; }
+.layer-tree .row.obj-row { padding-left: 34px; }
+.layer-tree .lvl3 { padding-left: 50px; }
+/* 非活动墙上的对象置灰（点击会先切到它所属的墙） */
+.layer-tree .row.offwall { opacity: 0.55; }
+.layer-tree .row.offwall:hover { opacity: 0.85; }
+/* 墙体行：展开箭头 + 悬停删除。删除按钮必须用 .wdel（旧回归按 .row .del 计数） */
+.layer-tree .wall-row .arrow {
+  width: 12px;
+  color: var(--text-3);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.layer-tree .wall-row .wdel {
+  width: 18px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  flex-shrink: 0;
+}
+.layer-tree .wall-row:hover .wdel { opacity: 1; }
+.layer-tree .wall-row .wdel:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.layer-tree .wall-row .wdel:disabled { cursor: not-allowed; opacity: 0; color: var(--text-3); }
+.layer-tree .wall-row:hover .wdel:disabled { opacity: 0.35; }
+@media (pointer: coarse) {
+  .layer-tree .wall-row .wdel { opacity: 0.55; }
+}
 .empty { color: var(--text-3); font-size: 12px; text-align: center; padding: 20px 12px; line-height: 1.7; }
 </style>

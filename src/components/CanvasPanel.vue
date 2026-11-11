@@ -2,10 +2,12 @@
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import { S, PAD } from '../core/constants.js';
-import { floorplanViewport } from '../core/render2d.js';
+/* M2.1 取景器（Lead 并行落地）：命名空间导入 + 存在性兜底，接口未就绪时不阻塞页面 */
+import * as render2dNS from '../core/render2d.js';
 import Canvas2D from './Canvas2D.vue';
 import Canvas3D from './Canvas3D.vue';
 import CtxToolbar from './CtxToolbar.vue';
+import MiniPlan from './MiniPlan.vue';
 
 const store = useDesignStore();
 const scrollEl = ref(null);
@@ -35,7 +37,12 @@ function fitScale() {
   /* M2 平面图：取景按「所有墙段包围盒 + 墙厚 + padding」，viewBox 单位=mm，
    * 不能再按活动墙的 w/h 算（会切掉别的墙）。 */
   if (store.canvasMode === 'floorplan') {
-    const vp = floorplanViewport(store.room);
+    const vp = typeof render2dNS.floorplanViewport === 'function' ? render2dNS.floorplanViewport(store.room) : null;
+    if (vp && vp.vbW > 0 && vp.vbH > 0) return Math.min(cw / vp.vbW, ch / vp.vbH);
+  }
+  /* M2.1 顶视图：当前墙横带 + 柜体深度（含越界柜体）的取景 */
+  if (store.canvasMode === 'top') {
+    const vp = typeof render2dNS.topViewViewport === 'function' ? render2dNS.topViewViewport(store.room) : null;
     if (vp && vp.vbW > 0 && vp.vbH > 0) return Math.min(cw / vp.vbW, ch / vp.vbH);
   }
   const vbW = store.wall.w * S + PAD * 2;
@@ -45,19 +52,25 @@ function fitScale() {
 
 function applyFit() {
   lastFit = fitScale();
-  const z = Math.max(0.15, Math.min(2.5, lastFit * userScale));
+  /* 用户 #5：大平面图要能整体缩到 30% 以下查看 */
+  const z = Math.max(0.05, Math.min(4, lastFit * userScale));
   store.zoom = +z.toFixed(3);
 }
 
+/* 用户 #5：缩放范围放开到 8%–400%，滚轮/± 按比例缩放 */
+const ZOOM_MIN = 0.08;
+const ZOOM_MAX = 4;
+const ZOOM_STEP = 1.1;
 function setZoom(z) {
-  const next = Math.max(0.3, Math.min(2.5, z));
+  const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z));
   userScale = next / (lastFit || 1);
   applyFit();
 }
+function zoomBy(factor) { setZoom(store.zoom * factor); }
 function onWheel(e) {
   if (!is2d.value) return;
   e.preventDefault();
-  setZoom(store.zoom + (e.deltaY < 0 ? 0.06 : -0.06));
+  zoomBy(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
 }
 
 onMounted(() => {
@@ -72,9 +85,9 @@ onBeforeUnmount(() => {
   if (ro) ro.disconnect();
   window.removeEventListener('resize', applyFit);
 });
-/* 视图切换 / 墙数 / 空间变化 → 重新适配取景 */
+/* 视图切换 / 墙数 / 空间 / 活动墙变化 → 重新适配取景（top 视图跟随当前墙） */
 watch(
-  () => [store.canvasMode, store.wallCount, store.currentCanvas],
+  () => [store.canvasMode, store.wallCount, store.currentCanvas, store.room.activeWallIdx],
   () => nextTick(applyFit),
 );
 /* 墙面尺寸变化 → 立面重新适配。
@@ -87,16 +100,19 @@ watch(
     nextTick(applyFit);
   },
 );
-/* 平面图拖拽结束后再按新取景适配一次 */
+/* 平面图/顶视图拖拽结束后再按新取景适配一次 */
 watch(
   () => store.drag,
-  (d) => { if (!d && store.canvasMode === 'floorplan') nextTick(applyFit); },
+  (d) => { if (!d && store.canvasMode !== 'elevation') nextTick(applyFit); },
 );
 
 </script>
 
 <template>
   <main class="canvas-area">
+    <!-- M2.1 用户 #4：画布左上角半透明迷你平面图，点是进入平面图（平面图模式下隐藏） -->
+    <MiniPlan v-if="is2d && store.wallCount > 1 && store.canvasMode !== 'floorplan'" />
+
     <div class="view-tabs">
       <button :class="{ active: is2d }" @click="store.viewMode = '2d'">2D 立面</button>
       <button :class="{ active: !is2d }" @click="store.viewMode = '3d'">3D 效果</button>
@@ -110,9 +126,9 @@ watch(
     <CtxToolbar />
 
     <div v-if="is2d" class="zoom">
-      <button @click="setZoom(store.zoom - 0.1)">−</button>
+      <button title="缩小" @click="zoomBy(1 / ZOOM_STEP)">−</button>
       <span class="pct">{{ Math.round(store.zoom * 100) }}%</span>
-      <button @click="setZoom(store.zoom + 0.1)">＋</button>
+      <button title="放大" @click="zoomBy(ZOOM_STEP)">＋</button>
     </div>
   </main>
 </template>
