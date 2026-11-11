@@ -3,6 +3,7 @@
 > 本手册是给**接手者（人 + AI）**的统一入口：读完能快速理解项目、复现构建、上手迭代。
 > 目标：**用最少 Token 让 AI 进入工作状态**。文末附「AI 快速启动模板」可直接复制。
 > 更细的历史决策见上层文档：`定制柜效果设计-开发计划.md`、`定制柜多墙体与异形柜体-架构演进方案.md`、`定制柜多墙体与异形柜体-编码实施计划.md`。
+> 本轮接手结论（环境/基线/M1 改动地图/待拍板决策）见 `docs/迭代准备-多墙体P0开工.md`。
 
 ---
 
@@ -15,7 +16,8 @@
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
 | 当前版本 | v3.0（R1 图纸交付闭环 + R1+ 四点优化已完成，**多墙体/异形柜尚未实施**） |
-| 验证水位 | 在线回归 187 PASS / 0 FAIL + 离线 23 PASS / 0 FAIL |
+| 验证水位 | 在线 **187 PASS / 0 FAIL**（9 套固定清单，见 §6）、单测 **54 PASS / 0 FAIL**、离线 **23 PASS / 0 FAIL**；`dist` 6,889,665 B、构建自检 14 项 |
+| 接手状态 | 2026-11-11 已完成「环境恢复 + 基线复验 + M1 改动点审计」，详见 `docs/迭代准备-多墙体P0开工.md` |
 
 ---
 
@@ -29,21 +31,30 @@
 
 ## 2. 运行与构建
 
-```bash
-# 开发（端口固定 5183，回归脚本依赖它）
-npx vite --port 5183 --host 127.0.0.1
+```powershell
+# 开发（⚠️ vite.config.js 默认端口是 5173，但全部 QA 脚本硬编码 5183，必须显式传参）
+node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1
 
-# 构建离线单文件（⚠️ 先停 dev server，它会锁 dist 目录）
-GOMEMLIMIT=1024MiB npm run build:offline
-# 或在任意目录用：
-GOMEMLIMIT=1024MiB npm --prefix <guilifang绝对路径> run build:offline
+# 在线回归（⚠️ 本机没有 playwright-cli，统一用仓库自带 runner，详见 §6）
+node qa/_runner.mjs qa/regression4.js qa/regression12.js qa/regression13.js qa/regression14.js `
+  qa/regression15-p23.mjs qa/regression16-rotation.mjs qa/regression17-designpack.mjs `
+  qa/regression18-r2optim.mjs qa/regression19-quickfixes.mjs `
+  qa/unit-dim.mjs qa/unit-geom.mjs qa/unit-handle.mjs --channel chromium
 
-# 回归（open 与 run-code 必须写在同一条命令，跨命令浏览器会话会回收）
-playwright-cli open --persistent "about:blank" && \
-  playwright-cli run-code --filename qa/regressionX.mjs
+# 构建离线单文件（⚠️ 先停 dev server，否则 dist 被锁；本机 esbuild 需绕过，已封装成一条命令）
+node scripts/build-offline.mjs
+
+# 等价手工四步（需先准备好 qa/tmp/esbuild-bin/esbuild.exe 并设 ESBUILD_BINARY_PATH）
+# node scripts/vendor-glb.mjs → node scripts/clean-dist.mjs
+# → node node_modules/vite/bin/vite.js build → node scripts/build-standalone.mjs
+
+# 离线冒烟（file://，不需要 dev server）
+node qa/_runner.mjs qa/verify-offline.mjs
 ```
 
-**构建链**：`vendor-glb.mjs`（打包模型）→ `clean-dist.mjs`（移旧产物到 `qa/tmp/dist-trash`，勿删）→ `vite build` → `build-standalone.mjs`（惰性内联 + 15 项自检）。
+**构建链**：`vendor-glb.mjs`（打包模型）→ `clean-dist.mjs`（移旧产物到 `qa/tmp/dist-trash`，勿删）→ `vite build` → `build-standalone.mjs`（惰性内联 + **14 项自检**）。
+
+> ⚠️ **本机 esbuild 坑**：工程根/node_modules 下的 `esbuild.exe` 会被本机权限拒绝，`vite build`/`vendor-glb` 直接失败。绕过：把 `node_modules/@esbuild/win32-x64/esbuild.exe` 复制到 `qa/tmp/esbuild-bin/`，构建前设 `$env:ESBUILD_BINARY_PATH` 指向该副本，再跑上面四步。实测产物与旧构建**字节级一致**。
 
 ---
 
@@ -71,7 +82,7 @@ src/
     ExportModal/QuoteModal/BomModal/HelpModal/GenModal/SplitModal  各类弹窗
   data/                 presets/styles/decor/prices/materials/index
 scripts/                构建 + 模型生成（Python：pack/optimize/gen-parametric）
-qa/                     ★ 回归脚本 regression4~19 + verify-offline
+qa/                     ★ 回归脚本 28 个 + 统一 runner `qa/_runner.mjs` + verify-offline
 index.html             启动 Loading（#glf-boot 遮罩）
 ```
 
@@ -140,7 +151,7 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 ## 5. 唯一交付物与构建守门
 
 - 交付只有 **1 个文件**：`dist/柜立方-离线单文件版.html`（双击即用，文件名不变）。
-- 构建脚本末尾有 **15 项自检**（单文件 + Loading + 惰性标签 + 61 件逐件对齐 + 体积守门 + Draco 内联 + KTX2 未进包 + 无外部引用 + 无第二个离线 HTML），不合格 exit 1。
+- 构建脚本末尾有 **14 项自检**（单文件 + Loading + 惰性标签 + 61 件逐件对齐 + 体积守门 + Draco 内联 + KTX2 未进包 + 无外部引用 + 无第二个离线 HTML），不合格 exit 1。
 - ⚠️ **`vite build` 会清空 `dist/`**；`clean-dist.mjs` 把旧产物移到**同盘** `qa/tmp/dist-trash`（跨盘 rename 会 ENOENT/EPERM）。
 - 惰性资源注入必须 `lastIndexOf('</body>')` 定位文档末尾（业务 bundle 内也含 `</body>`，replace 第一个会插错位置）。
 
@@ -148,17 +159,20 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 
 ## 6. 回归 / QA 工作流
 
-- 回归脚本：`qa/regression4.js`、`12~14.js`、`15~19.mjs`（19 个专项）+ `qa/verify-offline.mjs`（离线冒烟）。
-- 断言输出单行 JSON 数组，统计用 `grep -o 'PASS |' | wc -l`，**别用 `grep -c`**。
-- 每个回归脚本要**自己 `page.goto(...)`**（串跑时页面停在上一脚本的 URL）。
+- **统一入口 `qa/_runner.mjs`**（替代本机不存在的 `playwright-cli`）：直接驱动 Playwright，兼容既有脚本形态（裸箭头 `async (page) => string[]`、`qa/unit-*.mjs` Node 单测），输出逐行 `PASS |/FAIL |` 与 `### TALLY PASS=n FAIL=m`。
+- **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
+- **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
+- **附加门禁**：`unit-dim`(28) + `unit-geom`(13) + `unit-handle`(13) = 54；离线 `verify-offline` = 23。三项都得 0 FAIL。
+- **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
+- 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
-- 校验离线包：`playwright-cli open --persistent "about:blank" && playwright-cli run-code --filename qa/verify-offline.mjs`。
+- 离线包校验：`node qa/_runner.mjs qa/verify-offline.mjs`（打开 `dist/*.html` 的 file://，不需要 dev server）。
 
 ### QA 坑（浓缩清单）
 
 | 坑 | 规避 |
 |---|---|
-| `run-code $(cat x.js)` 里反引号被 bash 展开、函数结尾 `;` 报错 | 用 `--filename qa/x.mjs`；函数结尾**不能带 `;`** |
+| `playwright-cli` 相关旧坑（`$(cat x.js)` 展开、`--filename`、跨命令会话回收） | 本机已无该命令，统一改用 `qa/_runner.mjs`，坑自然消失 |
 | 内容含 `*/` 提前闭合注释 | 先 `node --check` 预检 |
 | `page.route()` 用完不 unroute 污染后续脚本 | 用完 `page.unroute()` |
 | 环境批量删除守门（>50 文件）拦 vite build | 已用 clean-dist.mjs 固化，别手动删 dist |
@@ -171,7 +185,7 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 
 - 3D 拖拽 y 向视觉偏移含两部分：吸附落座（几十 mm）+ 挂载迁移的 Z 重算。
 - 3D 拖拽比例必须在**物品实际深度**上量（`dragScaleAt(obj, worldZ)`），固定 d/2 会偏 30%+。
-- 门板/抽面后的陈设，2D 立面按施工图惯例不画（切 3D 才见）。
+- 门板/抽面后的陈设，**2D 立面也绘制**（v2.1 起 `render2d.js decorVisibleIn2D()` 恒 true；旧文「按施工图惯例不画」已过时）。
 
 ---
 
@@ -190,10 +204,12 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 
 1. 多墙体 = 引入「空间 → 墙段（`{id,name,length,height,angle,x,y,curve}`）→ 共享角点」，墙段带朝向。
 2. 异形柜 = 柜体「`outline`（多边形+圆弧）」与「`cells` 矩形分格」**解耦**；转角柜用「直柜+转角柜」组合 + 吸附，不做任意多边形编辑器。
-3. 兼容策略：`wall` getter 单墙 room 直接返回原对象（零破坏），多墙 room 返回合成视图；写操作已收敛在 store 内部（约 15 处）。
+3. 兼容策略：`wall` getter 单墙 room 直接返回原对象（零破坏），多墙 room 返回合成视图（**已审计：单墙必须返回本体，QA 有 ~50 处直写 `wall.cabinets/blocks/w/h`**）。
 4. 3D 用「墙段变换矩阵」（绕 Y 旋转 -angle + 平移），单墙退化为单位变换。
 5. 迁移：persist SCHEMA 2→3，旧 canvas 补 `walls` + `wallId`。
-6. P0 拆 13 个任务 / 4 里程碑，**M1（数据地基）硬门槛 = 单墙 187 项回归全绿**。
+6. P0 拆 **12 个任务** / 4 里程碑，**M1（数据地基）硬门槛 = 187 + 单测 54 全绿 + 新增 `qa/regression20-m1.mjs` 全绿**。
+
+> 开工前必读：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告）。已核实：写操作实际 **store 20 处 + 组件 11 处 + QA ~50 处**（不是「约 15 处」）；导出侧还有第二个 schema 常量 `exporters.js:38`；迁移必须幂等，否则导入会丢 `walls`。M1 前须同批完成 C1/C2/C3 三项前置修正。
 
 ---
 
@@ -221,11 +237,11 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 
 【改代码后的验证（必做）】
 1. 语法：node --check 改动的 .js/.mjs
-2. 回归：先 npx vite --port 5183 --host 127.0.0.1 起服务，再
-   playwright-cli open --persistent "about:blank" && playwright-cli run-code --filename qa/regressionX.mjs
-   （open 和 run-code 必须同一条命令）
-3. 离线包：停 dev server 后 GOMEMLIMIT=1024MiB npm run build:offline（自检全绿才算过）
-4. 统计断言用 grep -o 'PASS |' | wc -l
+2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
+   node qa/_runner.mjs qa/regression4.js … qa/unit-handle.mjs --channel chromium
+   （187 口径 9 套 + 单测 3 套 = 241 PASS 才算过；本机没有 playwright-cli）
+3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
+4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 
 【红线】
 - 不改离线包文件名、不破坏单文件自包含、KTX2 不进离线包、不手动删 dist
@@ -242,7 +258,6 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 |---|---|
 | `定制柜效果设计-开发计划.md` | 历史迭代记录（五点一 ~ 五点二十四） |
 | `定制柜多墙体与异形柜体-架构演进方案.md` | 多墙体/异形柜架构决策 + 业界调研 |
-| `定制柜多墙体与异形柜体-编码实施计划.md` | 上述功能的函数级编码计划（13 任务/4 里程碑） |
+| `定制柜多墙体与异形柜体-编码实施计划.md` | 上述功能的函数级编码计划（12 任务/4 里程碑） |
 | 本手册 | 接手入口 + AI 启动模板 |
-| `.workbuddy/memory/MEMORY.md` | 长期项目约定（架构/坐标系/坑） |
-| `.workbuddy/memory/YYYY-MM-DD.md` | 每日工作日志（append-only） |
+| `docs/迭代准备-多墙体P0开工.md` | **2026-11-11 接手报告**：环境命令 / 基线水位 / M1 改动地图（file:line）/ 7 条待拍板决策 / 风险登记 |
