@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>柜立方 · 定制柜效果设计</title>
+  <!-- 内联图标：不产生 /favicon.ico 请求，离线单文件也不会有 404 -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4 58 19 32 34 6 19Z' fill='%23EBD9B0'/%3E%3Cpath d='M6 19 32 34 32 60 6 45Z' fill='%23C08B2C'/%3E%3Cpath d='M58 19 32 34 32 60 58 45Z' fill='%23A16207'/%3E%3C/svg%3E" />
+
+  <!-- 启动 Loading：纯 HTML/CSS，不依赖 Vue / three.js / 任何外部资源。
+       离线单文件版有 6MB 内联资源，这段样式与遮罩必须放在最前面，
+       保证浏览器解析到大块数据前先把「正在加载」画出来。 -->
+  <style>
+    #glf-boot {
+      --glf-bg: #F2F4F6;
+      --glf-card: #FFFFFF;
+      --glf-ink: #1B1F23;
+      --glf-mute: #78828D;
+      --glf-track: #E1E5EA;
+      --glf-line: #D8DDE3;
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--glf-bg);
+      color: var(--glf-ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      transition: opacity .45s ease, transform .45s ease;
+    }
+    #glf-boot.is-done { opacity: 0; transform: translateY(-10px); pointer-events: none; }
+    .glf-box { width: 300px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+    .glf-mark { width: 60px; height: 60px; margin-bottom: 22px; animation: glf-float 2.6s ease-in-out infinite; }
+    .glf-mark svg { display: block; width: 100%; height: 100%; }
+    .glf-title { font-size: 21px; font-weight: 650; letter-spacing: 3px; line-height: 1.2; }
+    .glf-sub { margin-top: 7px; font-size: 11.5px; letter-spacing: .6px; color: var(--glf-mute); }
+    .glf-track { width: 232px; height: 3px; margin-top: 30px; border-radius: 4px; background: var(--glf-track); overflow: hidden; }
+    .glf-bar { height: 100%; width: 12%; border-radius: 4px; background: linear-gradient(90deg, #23282D 0%, #A16207 100%); transition: width .45s cubic-bezier(.22,.61,.36,1); }
+    .glf-status { width: 232px; margin-top: 11px; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--glf-mute); }
+    .glf-status .glf-pct { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+    .glf-foot { margin-top: 42px; font-size: 10.5px; color: var(--glf-mute); opacity: .82; }
+    .glf-foot button { border: 0; background: none; padding: 0 0 0 4px; color: inherit; text-decoration: underline; cursor: pointer; font-size: inherit; }
+    .glf-foot button:hover { opacity: .7; }
+    @keyframes glf-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+    @media (prefers-color-scheme: dark) {
+      #glf-boot {
+        --glf-bg: #17191C;
+        --glf-card: #212429;
+        --glf-ink: #F2F4F6;
+        --glf-mute: #8A939E;
+        --glf-track: #30353B;
+        --glf-line: #3A4046;
+      }
+      .glf-bar { background: linear-gradient(90deg, #E6E9ED 0%, #D6A63C 100%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .glf-mark { animation: none; }
+      #glf-boot, .glf-bar { transition: none; }
+    }
+  </style>
+
+  <script>
+  /* 启动引导：进度、收尾、以及「离线单文件版内联资源的按需执行」。
+     内联的 three.js / GLTFLoader / GLB 数据以 application/json 文本惰性存放在
+     body 末尾，浏览器不会编译它们；真正切到 3D 时才由 runVendor() 取出执行。 */
+  (function () {
+    var start = Date.now();
+    var pct = 12, done = false;
+    function q(id) { return document.getElementById(id); }
+    function apply(p, text) {
+      pct = Math.max(pct, Math.min(100, p));
+      var bar = q('glf-boot-bar'), label = q('glf-boot-text'), num = q('glf-boot-pct');
+      if (bar) bar.style.width = pct + '%';
+      if (label && text) label.textContent = text;
+      if (num) num.textContent = pct + '%';
+    }
+    function step(p, text) { if (!done) apply(p, text); }
+    /* 心跳：本地文件秒开时也让进度条平滑走一段，而不是「一闪 → 瞬间 100%」 */
+    var timer = setInterval(function () {
+      if (done || pct >= 72) { clearInterval(timer); return; }
+      var next = Math.min(72, pct + 5);
+      apply(next, next < 34 ? '正在准备工作台…' : next < 58 ? '正在载入内置资源…' : '正在装载界面组件…');
+    }, 95);
+    function ready() {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      /* 至少展示一小段时间，避免极快环境下遮罩一闪而过 */
+      var wait = Math.max(0, 620 - (Date.now() - start));
+      setTimeout(function () {
+        apply(100, '准备就绪');
+        var el = q('glf-boot');
+        if (!el) return;
+        setTimeout(function () {
+          el.classList.add('is-done');
+          setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 500);
+        }, 240);
+      }, wait);
+    }
+    /* 「跳过」：立刻放行，不等最小展示时长 */
+    function skip() {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      apply(100, '已跳过');
+      var el = q('glf-boot');
+      if (!el) return;
+      el.classList.add('is-done');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 480);
+    }
+    /* 把 <script type="application/json" id="glf-vendor-xxx"> 里的源码取出来执行。
+       用内联 script 节点（不是 blob: / fetch），file:// 下同样可用。 */
+    function runVendor(name) {
+      var node = q('glf-vendor-' + name);
+      if (!node) return false;
+      try {
+        var code = JSON.parse(node.textContent);
+        var s = document.createElement('script');
+        s.textContent = code;
+        document.head.appendChild(s);
+        if (s.parentNode) s.parentNode.removeChild(s);
+        return true;
+      } catch (e) {
+        if (window.console) console.error('[boot] 内联资源载入失败: ' + name, e);
+        return false;
+      }
+    }
+    /* 二进制内联资源（Draco / Basis 解码器）转成 Blob URL。
+       DRACOLoader / KTX2Loader 用 FileLoader 取解码器，file:// 下 fetch 会被挡，
+       但 blob: URL 可以；配合 LoadingManager.setURLModifier 即可无缝替换。 */
+    var blobCache = {};
+    function blobUrl(name) {
+      if (blobCache[name]) return blobCache[name];
+      var node = q('glf-asset-' + name);
+      if (!node) return null;
+      try {
+        var obj = JSON.parse(node.textContent);
+        var bin = atob(obj.b64), u8 = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        var url = URL.createObjectURL(new Blob([u8], { type: obj.mime }));
+        blobCache[name] = url;
+        return url;
+      } catch (e) {
+        if (window.console) console.error('[boot] 内联解码器载入失败: ' + name, e);
+        return null;
+      }
+    }
+    window.__GLF_BOOT = {
+      step: step,
+      ready: ready,
+      runVendor: runVendor,
+      blobUrl: blobUrl,
+      skip: skip,
+      hasVendor: function (name) { return !!q('glf-vendor-' + name); },
+      status: function () { return { progress: pct, done: done }; }
+    };
+    document.addEventListener('DOMContentLoaded', function () {
+      /* 心跳先于 body 解析就开始，这里把当前进度刷到 DOM 上 */
+      if (pct < 52) apply(52, '正在装载界面组件…'); else apply(pct, null);
+    });
+    /* 兜底：脚本异常或设备极慢也不能把用户锁在遮罩后面 */
+    setTimeout(function () { if (!done) { step(96, '载入较慢，正在继续…'); ready(); } }, 9000);
+  })();
+  </script>
+</head>
+<body>
+  <div id="glf-boot" role="status" aria-live="polite">
+    <div class="glf-box">
+      <div class="glf-mark" aria-hidden="true">
+        <svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg">
+          <g stroke="#8A5A00" stroke-width="1" stroke-linejoin="round">
+            <path d="M32 5 L57 19 L32 33 L7 19 Z" fill="#EBD9B0"/>
+            <path d="M7 19 L32 33 L32 59 L7 45 Z" fill="#C08B2C"/>
+            <path d="M57 19 L32 33 L32 59 L57 45 Z" fill="#A16207"/>
+          </g>
+        </svg>
+      </div>
+      <div class="glf-title">柜立方</div>
+      <div class="glf-sub">定制柜效果设计 · 离线工作台</div>
+      <div class="glf-track"><div id="glf-boot-bar" class="glf-bar"></div></div>
+      <div class="glf-status">
+        <span id="glf-boot-text">正在准备工作台…</span>
+        <span class="glf-pct" id="glf-boot-pct">12%</span>
+      </div>
+      <div class="glf-foot">
+        首次打开需载入内置 3D 模型资源 ·
+        <button type="button" onclick="window.__GLF_BOOT.skip()">跳过</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

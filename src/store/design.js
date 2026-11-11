@@ -1,0 +1,1493 @@
+import { defineStore } from 'pinia';
+import { ElMessage } from 'element-plus';
+import { PRESETS } from '../data/presets.js';
+import { STYLES } from '../data/styles.js';
+import { DECOR_BY_ID } from '../data/decor.js';
+import { findFreePosFor, computeFreeRect, resolvePosition, overlaps } from '../core/geometry.js';
+import {
+  splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
+  cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
+  ensurePanels, mergeRectOf,
+} from '../core/cabinet.js';
+import { buildBOM, buildParts, summarizeParts, cabinetHardware } from '../core/parts.js';
+import {
+  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT,
+} from '../data/prices.js';
+import {
+  snapshot, loadLocal, saveLocal, clearLocal, normalizeProject, parseProjectFile, isFreshMode,
+} from '../core/persist.js';
+import {
+  mountOf, decorZOf, dzOf, clampDecorZ, snapDecorZ, remapDz, decorDepthInfo,
+} from '../core/decorPlace.js';
+
+const DEFAULT_WALL = () => ({ id: 'c1', name: '画布 1 · 墙面', w: 4200, h: 2800, blocks: [], cabinets: [] });
+
+let uid = 0;
+const cellId = () => 'cell' + (++uid);
+/* 剪贴板与自动保存定时器放在模块作用域，不进入响应式状态（避免被序列化） */
+let clipboard = '';
+let saveTimer = 0;
+
+/* 导入/恢复后重新对齐自增序号，避免新建对象 id 撞车 */
+function reseedSeq(state) {
+  let bMax = 0, cbMax = 0, cidMax = 0;
+  state.canvases.forEach((w) => {
+    (w.blocks || []).forEach((b) => {
+      const m = /^b(\d+)$/.exec(b.id || '');
+      if (m) bMax = Math.max(bMax, Number(m[1]));
+    });
+    (w.cabinets || []).forEach((cb) => {
+      const m = /^cb(\d+)$/.exec(cb.id || '');
+      if (m) cbMax = Math.max(cbMax, Number(m[1]));
+      (cb.cells || []).forEach((c) => {
+        const n = /^cell(\d+)$/.exec(c.cid || '');
+        if (n) cidMax = Math.max(cidMax, Number(n[1]));
+      });
+      (cb.decos || []).forEach((d) => {
+        const n = /^dc(\d+)$/.exec(d.did || '');
+        if (n) cidMax = Math.max(cidMax, Number(n[1]));
+      });
+    });
+  });
+  state.blockSeq = bMax;
+  state.cabinetSeq = cbMax;
+  uid = Math.max(uid, cidMax);
+}
+
+/* 补齐所有柜体与单元格的默认字段（导入的旧数据也能正常渲染） */
+function hydrate(state) {
+  state.canvases.forEach((w) => {
+    (w.cabinets || []).forEach((cb) => {
+      ensureSpecs(cb);
+      cb.cells = (cb.cells || []).map(ensureCell);
+      ensureDecor(cb);
+    });
+  });
+  reseedSeq(state);
+}
+
+/* 补齐单元格的默认字段，保证老数据 / 导入数据也能用 */
+export function ensureCell(c) {
+  if (!c.type) c.type = 'open';
+  if (!c.mat) c.mat = 'cream';
+  if (!c.cid) c.cid = cellId();
+  if (!c.handle) c.handle = c.type === 'open' ? 'none' : 'bar';
+  if (!c.hinge) c.hinge = 'left';
+  if (c.leaves == null) c.leaves = c.type === 'door' && c.w > 700 ? 2 : 1;
+  if (c.hidden == null) c.hidden = false;
+  return c;
+}
+
+/* 柜体规格默认值：底板离地 100（踢脚），顶部留空 0 */
+export function ensureSpecs(cb) {
+  const d = cb.specs || (cb.specs = {});
+  if (!d.thick) d.thick = 18;
+  if (!d.back) d.back = '9mm 背板';
+  if (d.inset == null) d.inset = 20;
+  if (d.depth == null) d.depth = cb.d || 600;
+  if (d.bottom == null) d.bottom = 100;
+  if (d.top == null) d.top = 0;
+  if (d.kick == null) d.kick = 0; // 0 = 留空不装踢脚板（旧字段，等价于 plinthH=0）
+  /* 柜体结构工艺（v1.5） */
+  if (d.topStyle == null) d.topStyle = 'side';   // side=侧盖顶（顶板夹中间）| top=顶盖侧（顶板通长）
+  if (d.plinthH == null) d.plinthH = Math.min(d.bottom, 100);  // 脚线高度 mm，0=纯悬空；常规 60/80/100
+  if (d.plinthBack == null) d.plinthBack = 60;                 // 脚线后退 mm
+  /* 板件工艺（v1.6） */
+  if (d.backMode == null) d.backMode = 'overlay';        // overlay 外盖贴背 | groove 四边进槽
+  if (d.shelfType == null) d.shelfType = 'adjustable';   // 新层板默认活动层板
+  if (!d.shelfTypes || typeof d.shelfTypes !== 'object' || Array.isArray(d.shelfTypes)) d.shelfTypes = {};
+  if (!Array.isArray(d.rails)) d.rails = [];             // 拉条：{ id, dir:'h'|'v', pos, width }
+  /* 收口件与封边（v1.3） */
+  if (d.topFill == null) d.topFill = 'none';   // none | board | shadow
+  if (d.fillL == null) d.fillL = 0;            // 左侧收口板宽 mm
+  if (d.fillR == null) d.fillR = 0;            // 右侧收口板宽 mm
+  if (d.band == null) d.band = 1;              // 封边厚度 mm（0 = 不封边）
+  if (!d.bodyMat) d.bodyMat = (cb.cells && cb.cells[0] && cb.cells[0].mat) || 'cream'; // 柜身板材材质
+  if (!d.hideParts) d.hideParts = {};
+  if (!Array.isArray(d.hideDividers)) d.hideDividers = [];
+  /* 图层自定义名称：板件/层板/单元格是派生出来的，没有自己的 name 字段，
+   * 但现场需要给它们起名（「挂衣区」「鞋格」），所以按 key 存一份覆盖值。
+   * key 形如 part:top / div:h:1200 / cell:3 / rail:r1 */
+  if (!d.labels || typeof d.labels !== 'object' || Array.isArray(d.labels)) d.labels = {};
+  ensurePanels(cb);
+  return d;
+}
+
+/* 柜内陈设：坐标相对「柜身」左上角（与单元格同一套 mm 坐标系），y 向下。
+ * d 是进深，只用于 3D；2D 立面只关心包围盒。 */
+export function ensureDecor(cb) {
+  if (!Array.isArray(cb.decos)) cb.decos = [];
+  cb.decos.forEach((d) => {
+    if (!d.did) d.did = 'dc' + (++uid);
+    if (d.w == null) d.w = 300;
+    if (d.h == null) d.h = 300;
+    if (d.d == null) d.d = 200;
+    /* dz = 相对挂载基准的 Z 偏移（mm）。null = 未手动调整，用挂载方式默认值 */
+    if (d.dz == null) d.dz = null;
+    /* rotY = 绕 Y 轴（竖直轴）的朝向角（度，0~359）。0 = 正面朝观众（+Z）。
+     * 老工程 / 撤销到旧快照时没有这个字段，一律补 0，不改渲染口径。 */
+    if (d.rotY == null) d.rotY = 0;
+  });
+  return cb.decos;
+}
+
+/* 找一个空位：把「层板线 + 柜身底板」当作可落座的台面，
+ * 从上到下（先挑靠近柜身 55% 高度的那层）逐行向右试摆，
+ * 找一个不与已有陈设重叠的位置。找不到就退回居中摆放。 */
+export function freeDecorSlot(cb, d) {
+  const body = bodyOf(cb);
+  const t = Math.max(9, Math.round(Number((cb.specs && cb.specs.thick) || 18)));
+  const seg = cabinetDividerSegments(cb);
+  const seats = [...new Set([...(seg.h || []).map((s) => Math.round(s.pos)), body.oh - t])];
+  const pref = body.oh * 0.55;
+  seats.sort((a, b) => Math.abs(a - pref) - Math.abs(b - pref));
+  const others = cb.decos || [];
+  const GAP = 12;
+  const hit = (x, y) => others.some((o) => !(
+    x + d.w + GAP <= o.x || o.x + o.w + GAP <= x
+    || y + d.h + GAP <= o.y || o.y + o.h + GAP <= y
+  ));
+  /* 放在门板后面等于白放（2D 立面按遮挡规则不画），所以优先挑开放格；
+   * 三个采样点都要落在开放格里，避免大件横跨到门板后面。 */
+  const inOpen = (x, y) => {
+    const pts = [[x + d.w / 2, y + d.h / 2], [x + 8, y + d.h / 2], [x + d.w - 8, y + d.h / 2]];
+    return pts.every(([px, py]) => {
+      const ci = cellIndexAt(cb, px, py);
+      if (ci < 0) return true;
+      const c = cb.cells[ci];
+      return !!c && !c.hidden && c.type === 'open';
+    });
+  };
+  for (const onlyOpen of [true, false]) {
+    for (const seat of seats) {
+      const y = seat - d.h;
+      if (y < t + 2) continue;
+      for (let x = t + 10; x + d.w <= cb.w - t; x += 40) {
+        if (hit(x, y)) continue;
+        if (onlyOpen && !inOpen(x, y)) continue;
+        return { x: Math.round(x), y: Math.round(y) };
+      }
+    }
+  }
+  return null;
+}
+
+/* =============================================================
+ * 陈设位置：不再限制在柜身里
+ *
+ * 坐标仍用「宿主柜的柜身坐标」（y 向下，0 = 柜身顶面），但只夹在**墙面**范围内，
+ * 因此可以跑出柜子：
+ *   y + h ≤ 0        柜顶以上
+ *   y ≥ 柜身高        柜身以下 → 落到地面
+ *   x 越出柜身左右     柜子旁边 → 贴墙
+ * 覆盖在门板/抽面所在的格子上 → 视为挂在门板正面。
+ * mount 由几何关系推导，2D/3D 与状态栏共用。
+ * ============================================================= */
+export const MOUNT_NAMES = { inside: '柜内', top: '柜顶', face: '门板正面', floor: '地面', wall: '墙面' };
+
+/* 挂载判定与 Z 轴几何统一放在 core/decorPlace.js（2D/3D/属性面板共用一份） */
+export { mountOf };
+
+/* 兼容旧调用 */
+export function decorZoneOf(cb, d) { return mountOf(cb, d); }
+
+/** 把陈设夹在墙面范围内（不再夹进柜身） */
+export function clampDecor(cb, d, wall) {
+  const body = bodyOf(cb);
+  const W = Math.max(600, Number(wall && wall.w) || 4200);
+  const H = Math.max(600, Number(wall && wall.h) || 2800);
+  d.w = Math.max(40, Math.round(d.w));
+  d.h = Math.max(30, Math.round(d.h));
+  /* 先换算到墙坐标夹取，再换回柜身坐标 —— 这样「跑出柜子」是合法的，
+   * 但永远不会跑到墙面外面去 */
+  const wx = cb.x + d.x;
+  const wy = cb.y + body.top + d.y;
+  const nx = Math.max(0, Math.min(Math.max(0, W - d.w), wx));
+  const ny = Math.max(0, Math.min(Math.max(0, H - d.h), wy));
+  d.x = Math.round(nx - cb.x);
+  d.y = Math.round(ny - cb.y - body.top);
+  /* 顶封板那一段是实心板：底边落在（顶封板底面, 柜身顶）之间时，
+   * 夹到最近的合法面 —— 柜身顶 0 或 柜顶 −top，不要悬在封板里 */
+  if (body.top > 0) {
+    const b = d.y + d.h;
+    if (b > -body.top && b < 0) {
+      d.y = Math.abs(b) < Math.abs(b + body.top) ? -d.h : -body.top - d.h;
+    }
+  }
+  return d;
+}
+
+/**
+ * 陈设吸附：找最近的可落座面（层板顶面 / 柜身底板 / 柜身顶 / 柜顶 / 地面）
+ * 与最近的竖向参照（柜侧板 / 柜边 / 墙边 / 柜中）。
+ * 阈值 18mm 内直接贴齐；够不着时，只有「在柜内」才按重力落到本格支撑面 ——
+ * 放在墙上/地面的东西不该被吸回柜子里。
+ */
+export function snapDecor(cb, d, wall) {
+  const body = bodyOf(cb);
+  const t = Math.max(9, Math.round(Number((cb.specs && cb.specs.thick) || 18)));
+  const SNAP = 18;
+  const seg = cabinetDividerSegments(cb);
+  const W = Math.max(600, Number(wall && wall.w) || 4200);
+  const H = Math.max(600, Number(wall && wall.h) || 2800);
+
+  /* 落座面（柜身坐标）：层板顶面 = pos − t/2；格底由层板线覆盖；
+   * 再加「地面」——墙面最底，柜子站在地上时它就等于柜体底边 */
+  const floorY = H - cb.y - body.top;
+  const seats = [body.oh - t, 0, -body.top, floorY];
+  (seg.h || []).forEach((s) => seats.push(s.pos - t / 2));
+
+  const bottom = d.y + d.h;
+  let best = null;
+  seats.forEach((seat) => {
+    /* 柜顶/地面这类「大面」给 40mm 容差：拖到上沿附近就该贴上去，
+     * 18mm 只适合层板（层板间距密，容差大了会抢吸附） */
+    const tol = (seat === 0 || seat === -body.top || seat === floorY) ? 40 : SNAP;
+    const dy = Math.abs(seat - bottom);
+    if (dy <= tol && (!best || dy < best.dy)) best = { dy, y: seat - d.h };
+  });
+  if (best) d.y = Math.round(best.y);
+
+  if (!best && mountOf(cb, d) === 'inside') {
+    const ci = cellIndexAt(cb, d.x + d.w / 2, d.y + d.h / 2);
+    const cell = ci >= 0 ? cb.cells[ci] : null;
+    if (cell) {
+      const lo = cell.y - t, hi = cell.y + cell.h + 0.5;
+      const local = seats.filter((s) => s >= lo && s <= hi);
+      let low = null;
+      local.forEach((seat) => {
+        if (seat >= bottom - 0.5 && seat - d.h >= -0.5 && (low == null || seat < low)) low = seat;
+      });
+      if (low != null) d.y = Math.round(low - d.h);
+    }
+  }
+
+  /* 竖向参照：柜身内沿 / 柜边 / 墙边 / 居中 */
+  const xs = [
+    t, body.ow - t - d.w,           // 柜内左右（让开侧板）
+    0, body.ow - d.w,               // 柜身外沿（贴边）
+    -cb.x, W - cb.x - d.w,          // 墙面左右
+    Math.round((body.ow - d.w) / 2),
+  ];
+  let bx = null;
+  xs.forEach((v) => {
+    const dx = Math.abs(v - d.x);
+    if (dx <= SNAP && (!bx || dx < bx.dx)) bx = { dx, x: v };
+  });
+  if (bx) d.x = Math.round(bx.x);
+  return d;
+}
+
+export const useDesignStore = defineStore('design', {
+  state: () => {
+    const base = {
+      theme: 'light',
+      canvases: [DEFAULT_WALL()],
+      currentCanvas: 0,
+      blockSeq: 0,
+      cabinetSeq: 0,
+      styleIdx: 0,
+      selection: { type: 'wall' }, // wall | block | cabinet | board | divider | multi
+      hover: null,                // 鼠标悬停对象：{ type, id, decorId? }（只做浅色轮廓，不进历史）
+      viewMode: '2d',
+      zoom: 1,
+      drag: null,
+      snapLines: [],           // 拖动时命中的吸附参考线
+      genTargetId: null,
+      exportVisible: false,
+      bomVisible: false,
+      quoteVisible: false,
+      helpVisible: false,
+      doorOpen: 0,             // 3D 门板开合：0 = 全关，1 = 全开
+      showWall3d: true,        // 3D 墙体显隐（看内部结构时可关掉）
+      showDoors: true,         // 门板 / 抽面 / 翻门显隐（关掉直接看内部格局）
+      split: { visible: false, axis: 'h', scope: 'cabinet', cellIndex: -1, count: 2 },
+      showGrid: true,
+      showSnap: true,
+      /* 新柜体默认留空（墙面属性里可改） */
+      defaults: { top: 0, bottom: 100 },
+      /* 板材类型（R2）：柜体 / 柜门基材分开选，计价按基材不按饰面花色 */
+      boardBody: BOARD_BODY_DEFAULT,
+      boardDoor: BOARD_DOOR_DEFAULT,
+      /* 持久化 */
+      noPersist: isFreshMode(),
+      restored: false,
+      savedAt: 0,
+      _undo: [],
+      _redo: [],
+    };
+    /* 启动即恢复上次的工程（?fresh=1 时跳过） */
+    const auto = loadLocal();
+    if (auto) {
+      base.theme = auto.theme;
+      base.styleIdx = auto.styleIdx;
+      base.currentCanvas = auto.currentCanvas;
+      base.canvases = auto.canvases;
+      base.defaults = auto.defaults;
+      if (BOARD_TYPES[auto.boardBody]) base.boardBody = auto.boardBody;
+      if (BOARD_TYPES[auto.boardDoor]) base.boardDoor = auto.boardDoor;
+      base.savedAt = auto.savedAt;
+      base.restored = true;
+      hydrate(base);
+    }
+    return base;
+  },
+
+  getters: {
+    wall: (state) => state.canvases[state.currentCanvas],
+    /* 多选：selection.ids 是唯一数据源，type==='multi' 时属性面板显示批量设置 */
+    isMulti: (state) => !!(state.selection && state.selection.type === 'multi'),
+    multiIds: (state) => {
+      const sel = state.selection || {};
+      if (Array.isArray(sel.ids) && sel.ids.length) return sel.ids;
+      return sel.id ? [sel.id] : [];
+    },
+    selectedObjects: (state) => {
+      const sel = state.selection || {};
+      const w = state.canvases[state.currentCanvas];
+      const ids = Array.isArray(sel.ids) && sel.ids.length ? sel.ids : (sel.id ? [sel.id] : []);
+      if (sel.type === 'multi') return [...w.cabinets, ...w.blocks].filter((o) => ids.includes(o.id));
+      if (sel.type === 'cabinet') return w.cabinets.filter((c) => c.id === sel.id);
+      if (sel.type === 'block') return w.blocks.filter((b) => b.id === sel.id);
+      return [];
+    },
+    curCabinet: (state) => {
+      const sel = state.selection;
+      if (!sel || !sel.id || sel.type === 'multi') return null;
+      return state.canvases[state.currentCanvas].cabinets.find((c) => c.id === sel.id) || null;
+    },
+    curBlock: (state) => {
+      const sel = state.selection;
+      if (!sel || !sel.id || sel.type === 'multi') return null;
+      return state.canvases[state.currentCanvas].blocks.find((b) => b.id === sel.id) || null;
+    },
+    curCell: (state) => {
+      const sel = state.selection;
+      if (!sel || sel.type !== 'board') return null;
+      const cb = state.canvases[state.currentCanvas].cabinets.find((c) => c.id === sel.id);
+      return cb ? cb.cells[sel.boardIndex] || null : null;
+    },
+    canUndo: (state) => state._undo.length > 0,
+    canRedo: (state) => state._redo.length > 0,
+    /* 当前选中对象能否分层 */
+    splitScope: (state) => {
+      const sel = state.selection;
+      if (!sel) return null;
+      if (sel.type === 'cabinet' || sel.type === 'divider') return { scope: 'cabinet', id: sel.id, cellIndex: -1 };
+      if (sel.type === 'board') return { scope: 'cell', id: sel.id, cellIndex: sel.boardIndex };
+      return null;
+    },
+    /* 当前选区是否可删除（开放格不可删） */
+    canDelete: (state) => {
+      const sel = state.selection;
+      if (!sel || sel.type === 'wall') return false;
+      if (sel.type === 'board') {
+        const cb = state.canvases[state.currentCanvas].cabinets.find((c) => c.id === sel.id);
+        const c = cb && cb.cells[sel.boardIndex];
+        return !!c && c.type !== 'open';
+      }
+      return true;
+    },
+    /* 是否可分层 */
+    canSplit: (state) => {
+      const sel = state.selection;
+      return !!sel && (sel.type === 'cabinet' || sel.type === 'board' || sel.type === 'divider');
+    },
+    hiddenAll: (state) => {
+      const w = state.canvases[state.currentCanvas];
+      const all = [...w.blocks, ...w.cabinets];
+      return all.length > 0 && all.every((o) => o.hidden);
+    },
+    /* 整墙开料单：板件模型是报价 / 开料单 / 排料的唯一数据源（按所选板材类型计价） */
+    bom: (state) => buildBOM(state.canvases[state.currentCanvas], { boardBody: state.boardBody, boardDoor: state.boardDoor }),
+  },
+
+  actions: {
+    blockById(id) { return this.wall.blocks.find((b) => b.id === id); },
+    cabinetById(id) { return this.wall.cabinets.find((c) => c.id === id); },
+
+    /* ---------- 历史记录（撤销 / 重做） ---------- */
+    commit() {
+      this._undo.push(JSON.stringify(this.wall));
+      if (this._undo.length > 60) this._undo.shift();
+      this._redo = [];
+    },
+    _restore(json) {
+      const w = JSON.parse(json);
+      Object.assign(this.wall, w);
+      this.wall.cabinets.forEach((cb) => {
+        ensureSpecs(cb);
+        cb.cells.forEach(ensureCell);
+      });
+      this.selection = { type: 'wall' };
+      this.drag = null;
+    },
+    undo() {
+      if (!this._undo.length) { ElMessage.info('没有可撤销的操作'); return; }
+      this._redo.push(JSON.stringify(this.wall));
+      this._restore(this._undo.pop());
+    },
+    redo() {
+      if (!this._redo.length) { ElMessage.info('没有可重做的操作'); return; }
+      this._undo.push(JSON.stringify(this.wall));
+      this._restore(this._redo.pop());
+    },
+
+    /* ---------- 主题 / 视图 ---------- */
+    setTheme(t) { this.theme = t; },
+    toggleTheme() { this.theme = this.theme === 'dark' ? 'light' : 'dark'; },
+
+    /* ---------- 画布 ---------- */
+    addCanvas() {
+      this.commit();
+      const n = this.canvases.length + 1;
+      this.canvases.push({ id: 'c' + n, name: `画布 ${n} · 墙面`, w: 4200, h: 2800, blocks: [], cabinets: [] });
+      this.currentCanvas = this.canvases.length - 1;
+      this.selection = { type: 'wall' };
+      this.drag = null;
+    },
+    switchCanvas(i) {
+      this.currentCanvas = i;
+      this.selection = { type: 'wall' };
+      this.drag = null;
+    },
+    renameCanvas(i, name) {
+      const n = (name || '').trim();
+      if (!n) return;
+      this.canvases[i].name = n.slice(0, 24);
+    },
+
+    /* ---------- 图层：更名 / 删除 ----------
+     * 统一入口：图层树不需要知道每种对象的字段差异。
+     * 有 name 字段的就写 name；派生的板件/层板/单元格写 specs.labels[key]。
+     */
+    renameLayer(target, name) {
+      if (!target) return;
+      const nm = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+      if (!nm) return;
+      if (target.kind === 'canvas') { this.renameCanvas(target.index, nm); return; }
+      if (target.kind === 'block') {
+        const b = this.blockById(target.id);
+        if (!b) return;
+        this.commit(); b.name = nm; return;
+      }
+      if (target.kind === 'cabinet') {
+        const c = this.cabinetById(target.id);
+        if (!c) return;
+        this.commit(); c.name = nm; return;
+      }
+      const cb = this.cabinetById(target.cbId);
+      if (!cb) return;
+      this.commit();
+      if (target.kind === 'decor') {
+        const d = (cb.decos || []).find((k) => k.did === target.did);
+        if (d) d.name = nm;
+        return;
+      }
+      if (target.kind === 'panel') {
+        ensurePanels(cb);
+        const p = cb.panels.find((k) => k.pid === target.pid);
+        if (p) p.name = nm;
+        return;
+      }
+      ensureSpecs(cb);
+      const key = target.kind === 'part' ? `part:${target.part}`
+        : target.kind === 'divider' ? `div:${target.dir}:${Math.round(target.pos)}`
+          : target.kind === 'rail' ? `rail:${target.id}`
+            : `cell:${target.index}`;
+      cb.specs.labels[key] = nm;
+    },
+    /* 删除：板件是派生的，删 = 拆（隐藏）；其余走既有删除逻辑 */
+    deleteLayer(target) {
+      if (!target || target.kind === 'canvas') return;
+      if (target.kind === 'block') {
+        this.commit();
+        this.wall.blocks = this.wall.blocks.filter((b) => b.id !== target.id);
+        this.selection = { type: 'wall' };
+        return;
+      }
+      if (target.kind === 'cabinet') {
+        this.commit();
+        this.wall.cabinets = this.wall.cabinets.filter((c) => c.id !== target.id);
+        this.selection = { type: 'wall' };
+        return;
+      }
+      const cb = this.cabinetById(target.cbId);
+      if (!cb) return;
+      if (target.kind === 'part') { this.toggleHidden('part', cb.id, { part: target.part }); return; }
+      if (target.kind === 'rail') { this.removeRail(cb, target.id); return; }
+      if (target.kind === 'decor') { this.removeDecor(cb, target.did); return; }
+      if (target.kind === 'panel') { this.splitPanel(cb, target.pid); return; }
+      if (target.kind === 'divider') {
+        this.selection = { type: 'divider', id: cb.id, dir: target.dir, pos: Math.round(target.pos) };
+        this.deleteSelection();
+        return;
+      }
+      if (target.kind === 'cell') {
+        this.selection = { type: 'board', id: cb.id, boardIndex: target.index };
+        this.deleteSelection();
+      }
+    },
+    /* 清空：保留墙尺寸，移除全部对象 */
+    clearCanvas() {
+      this.commit();
+      const w = this.wall;
+      w.blocks = [];
+      w.cabinets = [];
+      this.selection = { type: 'wall' };
+      this.drag = null;
+    },
+    /* 重置：清空 + 墙尺寸与名称恢复默认 */
+    resetCanvas() {
+      this.commit();
+      const w = this.wall;
+      w.blocks = [];
+      w.cabinets = [];
+      w.w = 4200;
+      w.h = 2800;
+      this.selection = { type: 'wall' };
+      this.drag = null;
+    },
+
+    /* ---------- 放置占位块 ---------- */
+    addBlock() {
+      const wall = this.wall;
+      const DEF_W = 800, DEF_H = Math.min(2400, wall.h), MARGIN = 20;
+      let w = DEF_W, h = DEF_H;
+      // 优先落地放置（定制柜绝大多数落在地面上）
+      let pos = findFreePosFor(wall, w, h, { preferBottom: true });
+      if (!pos) {
+        const free = computeFreeRect(wall);
+        if (!free) { ElMessage.warning('墙面剩余空间不足，无法再放置柜体块'); return null; }
+        w = Math.max(100, free.w - MARGIN * 2);
+        h = Math.max(100, free.h - MARGIN * 2);
+        pos = { x: free.x + MARGIN, y: free.y + MARGIN };
+        if (pos.x + w > wall.w) w = wall.w - pos.x;
+        if (pos.y + h > wall.h) h = wall.h - pos.y;
+      }
+      this.commit();
+      const block = {
+        id: 'b' + (++this.blockSeq),
+        x: Math.round(pos.x), y: Math.round(pos.y), w: Math.round(w), h: Math.round(h),
+        d: 600, hidden: false,
+      };
+      wall.blocks.push(block);
+      this.selection = { type: 'block', id: block.id };
+      return block;
+    },
+
+    /* ---------- 生成柜子（块 → 柜体） ---------- */
+    generateCabinet(blockId, specs) {
+      const wall = this.wall;
+      const idx = wall.blocks.findIndex((b) => b.id === blockId);
+      if (idx < 0) return null;
+      const b = wall.blocks[idx];
+      this.commit();
+      const sp = { ...specs };
+      if (sp.bottom == null) sp.bottom = this.defaults.bottom;
+      if (sp.top == null) sp.top = this.defaults.top;
+      const cb = {
+        id: 'cb' + (++this.cabinetSeq),
+        name: '柜子 ' + (this.cabinetSeq),
+        x: b.x, y: b.y, w: b.w, h: b.h, d: sp.depth || b.d || 600,
+        specs: sp,
+        hidden: false,
+        cells: [],
+      };
+      ensureSpecs(cb);
+      const body = bodyOf(cb);
+      cb.cells = [ensureCell({ x: 0, y: 0, w: cb.w, h: body.oh, type: 'open', mat: 'cream', handle: 'none' })];
+      wall.blocks.splice(idx, 1);
+      wall.cabinets.push(cb);
+      this.selection = { type: 'cabinet', id: cb.id };
+      return cb;
+    },
+
+    /* ---------- 直接生成预置柜子 ---------- */
+    createCabinetFromPreset(presetIdx) {
+      const p = PRESETS[presetIdx];
+      const wall = this.wall;
+      const pos = findFreePosFor(wall, p.w, p.h, { preferBottom: true });
+      if (!pos) { ElMessage.warning(`墙面空间不足，无法放置「${p.name}」`); return null; }
+      this.commit();
+      const cb = {
+        id: 'cb' + (++this.cabinetSeq),
+        name: p.name,
+        x: pos.x, y: pos.y, w: p.w, h: p.h, d: p.d,
+        specs: {
+          thick: 18, back: '9mm 背板', inset: 20, depth: p.d,
+          bottom: p.bottom != null ? p.bottom : this.defaults.bottom,
+          top: p.top != null ? p.top : this.defaults.top,
+        },
+        hidden: false,
+        cells: p.cells.map((c) => ensureCell({ ...c })),
+      };
+      ensureSpecs(cb);
+      ensureDecor(cb);
+      // 预设单元格是按柜体总高设计的，按柜身高度等比压回
+      const body = bodyOf(cb);
+      const k = body.oh / p.h;
+      cb.cells.forEach((c) => {
+        c.y = Math.round(c.y * k);
+        c.h = Math.round(c.h * k);
+        if (c.leaves == null || (c.type === 'door' && c.w > 700 && c.leaves === 1)) {
+          c.leaves = c.type === 'door' && c.w > 700 ? 2 : 1;
+        }
+      });
+      wall.cabinets.push(cb);
+      this.selection = { type: 'cabinet', id: cb.id };
+      return cb;
+    },
+
+    /* ---------- 分层 ---------- */
+    openSplit(axis) {
+      const scope = this.splitScope;
+      if (!scope) {
+        ElMessage.warning('请先在画布中选中柜体或某个面板');
+        return;
+      }
+      this.split = { visible: true, axis, scope: scope.scope, cellIndex: scope.cellIndex, count: this.split.count || 2 };
+    },
+    closeSplit() { this.split.visible = false; },
+    applySplit(count) {
+      const scope = this.splitScope;
+      if (!scope) { this.split.visible = false; return 0; }
+      const cb = this.cabinetById(scope.id);
+      if (!cb) { this.split.visible = false; return 0; }
+      const n = Math.max(2, Math.min(30, Math.round(Number(count) || 2)));
+      const cell = scope.scope === 'cell' ? cb.cells[scope.cellIndex] : null;
+      if (scope.scope === 'cell' && !cell) { this.split.visible = false; return 0; }
+      const body = bodyOf(cb);
+      const len = this.split.axis === 'h'
+        ? (cell ? cell.h : body.oh)
+        : (cell ? cell.w : body.ow);
+      if (len / n < MIN_CELL) {
+        ElMessage.warning(`尺寸不足：当前 ${Math.round(len)}mm 无法均分为 ${n} 份（每份需 ≥ ${MIN_CELL}mm）`);
+        return 0;
+      }
+      this.commit();
+      const done = splitCells(cb, this.split.axis, n, cell);
+      if (!done) { ElMessage.warning('分层失败，请检查尺寸'); return 0; }
+      this.split.visible = false;
+      this.split.count = n;
+      this.selection = { type: 'cabinet', id: cb.id };
+      ElMessage.success(`${this.split.axis === 'h' ? '横向' : '纵向'}分为 ${n} 份`);
+      return done;
+    },
+    splitH() { this.openSplit('h'); },
+    splitV() { this.openSplit('v'); },
+
+    /* ---------- 拖拽层板 ---------- */
+    dragDivider(cabinetId, dir, pos, delta) {
+      const cb = this.cabinetById(cabinetId);
+      if (!cb) return pos;
+      const np = moveDivider(cb, dir, pos, delta);
+      if (this.selection && this.selection.type === 'divider' && this.selection.id === cabinetId) {
+        this.selection.pos = np;
+      }
+      return np;
+    },
+    /* ---------- 拖拽单元格边 ---------- */
+    dragCellEdge(cabinetId, cellIndex, edge, delta) {
+      const cb = this.cabinetById(cabinetId);
+      if (!cb) return 0;
+      const cell = cb.cells[cellIndex];
+      if (!cell) return 0;
+      const applied = moveCellEdge(cb, cell, edge, delta);
+      if (applied == null) return this.dragCabinetEdge(cb, edge, delta);
+      return applied;
+    },
+    dragCabinetEdge(cb, edge, delta) {
+      const before = { x: cb.x, y: cb.y, w: cb.w, h: cb.h, cells: JSON.stringify(cb.cells) };
+      const others = [...this.wall.blocks, ...this.wall.cabinets].filter((o) => o.id !== cb.id);
+      let applied = 0;
+      for (let i = 0; i < 3; i++) {
+        applied = resizeCabinetEdge(cb, edge, delta - applied);
+        if (!applied) break;
+        if (cb.x < 0 || cb.y < 0 || cb.x + cb.w > this.wall.w || cb.y + cb.h > this.wall.h) {
+          Object.assign(cb, before, { cells: JSON.parse(before.cells) });
+          applied = 0;
+          break;
+        }
+        if (others.some((o) => overlaps(cb.x, cb.y, cb.w, cb.h, o.x, o.y, o.w, o.h))) {
+          Object.assign(cb, before, { cells: JSON.parse(before.cells) });
+          applied = 0;
+          break;
+        }
+        break;
+      }
+      return applied;
+    },
+
+    /* ---------- 柜体留空 ---------- */
+    setCabinetGap(cb, key, val) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const v = Math.max(0, Math.round(Number(val) || 0));
+      const max = cb.h - MIN_CELL - (key === 'top' ? cb.specs.bottom : cb.specs.top);
+      const nv = Math.min(v, Math.max(0, max));
+      if (nv === cb.specs[key]) return;
+      this.commit();
+      applyBodyGaps(cb, { [key]: nv });
+      /* 脚线高度不能超过底板离地高度 */
+      if (key === 'bottom' && cb.specs.plinthH > nv) cb.specs.plinthH = nv;
+    },
+    /* 脚线高度：0 = 纯悬空（不装底部结构） */
+    setPlinth(cb, key, val) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const body = bodyOf(cb);
+      const raw = Math.max(0, Math.round(Number(val) || 0));
+      const nv = key === 'plinthBack'
+        ? Math.min(raw, Math.max(0, (cb.d || 600) - 150))
+        : Math.min(raw, body.bottom);
+      if (cb.specs[key] === nv) return;
+      this.commit();
+      cb.specs[key] = nv;
+    },
+    /* 顶到天花：柜体轮廓向上延伸，柜身不变，差量计入顶部留空 */
+    extendTo(cb, edge) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const wall = this.wall;
+      if (edge === 'top') {
+        const gap = cb.y;
+        if (gap <= 0) { ElMessage.info('柜体已顶到天花'); return; }
+        this.commit();
+        cb.y = 0;
+        cb.h += gap;
+        cb.specs.top += gap;
+      } else {
+        const gap = wall.h - (cb.y + cb.h);
+        if (gap <= 0) { ElMessage.info('柜体已落到地面'); return; }
+        this.commit();
+        cb.h += gap;
+        cb.specs.bottom += gap;
+      }
+    },
+    /* 顶底留空清零（柜身填满柜体轮廓） */
+    clearGaps(cb) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      if (!cb.specs.top && !cb.specs.bottom) return;
+      this.commit();
+      applyBodyGaps(cb, { top: 0, bottom: 0 });
+    },
+
+    /* ---------- 收口件 / 封边 / 柜身板材（v1.3） ---------- */
+    setPartSpec(cb, key, val) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const sp = cb.specs;
+      /* 字符串类规格必须走白名单：否则会被下面的 Number(val)||0 变成 0，
+       * 'groove' 存成 0 → 背板安装单选永远选不中（v1.9 的真 Bug）。 */
+      if (['topFill', 'bodyMat', 'backMat', 'back', 'topStyle', 'backMode'].includes(key)) {
+        if (sp[key] === val) return;
+        this.commit();
+        sp[key] = val;
+        return;
+      }
+      const v = Math.max(0, Math.round(Number(val) || 0));
+      if (sp[key] === v) return;
+      this.commit();
+      sp[key] = v;
+    },
+    /* ---------- 层板类型：固定 / 活动（v1.6） ---------- */
+    setShelfType(cb, pos, type) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const key = String(Math.round(pos));
+      const v = type === 'fixed' ? 'fixed' : 'adjustable';
+      if (cb.specs.shelfTypes[key] === v) return;
+      this.commit();
+      /* 与默认值相同时不必留覆盖项，数据更干净 */
+      if (v === (cb.specs.shelfType || 'adjustable')) delete cb.specs.shelfTypes[key];
+      else cb.specs.shelfTypes[key] = v;
+    },
+    setAllShelfType(cb, type) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const v = type === 'fixed' ? 'fixed' : 'adjustable';
+      this.commit();
+      cb.specs.shelfType = v;
+      cb.specs.shelfTypes = {};
+    },
+
+    /* ---------- 拉条（结构加强件，v1.6） ---------- */
+    addRail(cb, dir) {
+      if (!cb) return null;
+      ensureSpecs(cb);
+      const body = bodyOf(cb);
+      const t = Math.max(9, Math.round(Number(cb.specs.thick) || 18));
+      const d = dir === 'v' ? 'v' : 'h';
+      const width = 60;
+      const inner = Math.max(width + 20, (d === 'h' ? body.oh : body.ow) - 2 * t);
+      this.commit();
+      const rail = {
+        id: 'r' + Date.now().toString(36) + (cb.specs.rails.length + 1),
+        dir: d,
+        width,
+        pos: Math.max(0, Math.round(t + (inner - width) / 2)),
+      };
+      cb.specs.rails.push(rail);
+      return rail;
+    },
+    removeRail(cb, id) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const i = cb.specs.rails.findIndex((r) => r.id === id);
+      if (i < 0) return;
+      this.commit();
+      cb.specs.rails.splice(i, 1);
+    },
+    setRail(cb, id, key, val) {
+      if (!cb) return;
+      ensureSpecs(cb);
+      const r = cb.specs.rails.find((x) => x.id === id);
+      if (!r) return;
+      const body = bodyOf(cb);
+      const limit = r.dir === 'v' ? body.ow : body.oh;
+      if (key === 'width') {
+        const w = Math.min(200, Math.max(30, Math.round(Number(val) || 60)));
+        if (r.width === w) return;
+        this.commit();
+        r.width = w;
+        r.pos = Math.min(r.pos || 0, Math.max(0, limit - w));
+        return;
+      }
+      if (key === 'pos') {
+        const p = Math.min(Math.max(0, limit - (r.width || 60)), Math.max(0, Math.round(Number(val) || 0)));
+        if (r.pos === p) return;
+        this.commit();
+        r.pos = p;
+      }
+    },
+
+    /* ---------- 门板开合（3D 动画，v1.6） ---------- */
+    toggleWall3d() { this.showWall3d = !this.showWall3d; },
+    toggleDoorsVisible() { this.showDoors = !this.showDoors; },
+    setDoorOpen(v) {
+      this.doorOpen = Math.max(0, Math.min(1, Number(v) || 0));
+    },
+    toggleDoors() {
+      this.doorOpen = this.doorOpen > 0.5 ? 0 : 1;
+    },
+
+    /* 开料单 / 报价弹窗 */
+    openBom() { this.bomVisible = true; },
+    closeBom() { this.bomVisible = false; },
+    /* R2：切换板材类型（'body' | 'door'），报价与开料单随之重算 */
+    setBoardType(which, key) {
+      if (!BOARD_TYPES[key]) return;
+      if (which === 'body') this.boardBody = key;
+      if (which === 'door') this.boardDoor = key;
+      this.scheduleAutoSave();
+    },
+    openHelp() { this.helpVisible = true; },
+    closeHelp() { this.helpVisible = false; },
+    openQuote() { this.quoteVisible = true; },
+    closeQuote() { this.quoteVisible = false; },
+
+    /* ---------- 墙面尺寸 ----------
+     * 除了物理范围（宽 0.5–20 m、高 1–5 m），还要挡住「缩到比柜体还小」：
+     * 墙 SVG 的 viewBox 就是墙尺寸，墙变小会把柜体裁到画布外，看着像丢了。 */
+    setWallSize(key, v) {
+      const w = this.wall;
+      const MIN = key === 'w' ? 500 : 1000;
+      const MAX = key === 'w' ? 20000 : 5000;
+      let n = Math.round(Number(v) || 0);
+      n = Math.max(MIN, Math.min(MAX, n));
+      const content = Math.max(0, ...[...w.cabinets, ...w.blocks].map((o) => (key === 'w' ? o.x + o.w : o.y + o.h)));
+      if (n < content) {
+        ElMessage.warning(`墙${key === 'w' ? '宽' : '高'}不能小于已有柜体的最大边界 ${content} mm`);
+        n = content;
+      }
+      w[key] = n;
+      return n;
+    },
+
+    /* ---------- 柜内陈设（装饰品） ---------- */
+    /* 落点给定柜身坐标（mm，左上原点）；不给就摆在柜身正中偏下 */
+    addDecor(cb, item, pt) {
+      if (!cb || !item) return null;
+      ensureDecor(cb);
+      this.commit();
+      const body = bodyOf(cb);
+      const d = {
+        did: 'dc' + (++uid),
+        kind: item.id,
+        name: item.name,
+        w: item.w, h: item.h, d: item.d,
+        x: 0, y: 0,
+        rotY: 0,
+      };
+      if (pt) {
+        /* 落点即中心：柜内 / 柜顶 / 柜侧 / 门板正面 / 地面 / 墙面都由几何关系决定，
+         * 不再强制塞回柜身（v2.1 起支持放到墙面与地面任意位置） */
+        d.x = Math.round(pt.x - d.w / 2);
+        d.y = Math.round(pt.y - d.h / 2);
+      } else {
+        /* 点一下加入：给个真实可站的位置（层板上找空位），全堆在正中会互相压住 */
+        const slot = freeDecorSlot(cb, d);
+        if (slot) { d.x = slot.x; d.y = slot.y; }
+        else {
+          d.x = Math.round((cb.w - d.w) / 2);
+          d.y = Math.round(body.oh * 0.62 - d.h / 2);
+        }
+      }
+      clampDecor(cb, d, this.wall);
+      snapDecor(cb, d, this.wall);
+      cb.decos.push(d);
+      this.selection = { type: 'decor', id: cb.id, decorId: d.did };
+      return d;
+    },
+    moveDecor(cb, did, x, y) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!d) return;
+      /* 记录移动前的挂载方式与绝对 Z：
+       * 物品从「柜内」拖到「墙上」时基准 Z 变了，dz 要跟着迁移，
+       * 否则会突然跳位或者穿模。 */
+      const oldMount = mountOf(cb, d);
+      const oldZ = decorZOf(cb, d, oldMount);
+      d.x = Math.round(x);
+      d.y = Math.round(y);
+      clampDecor(cb, d, this.wall);
+      const newMount = mountOf(cb, d);
+      if (newMount !== oldMount) remapDz(cb, d, newMount, oldZ);
+      /* 吸附：层板面 / 柜边 / 墙边 / 地面，18mm 内自动贴齐 */
+      snapDecor(cb, d, this.wall);
+      clampDecor(cb, d, this.wall);
+    },
+    /* ---------- 陈设 Z 轴（进深方向） ----------
+     * 3D 里沿深度轴拖动、或属性面板直接输入「离墙距离」都走这里。
+     * dz 为「相对挂载基准的偏移」；z 为「背面离墙的绝对距离」。 */
+    setDecorDepth(cb, did, value, opts = {}) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!cb || !d) return null;
+      const mount = mountOf(cb, d);
+      const info = decorDepthInfo(cb, d, mount);
+      /* 传绝对 Z（离墙距离）时换算成 dz */
+      const dz = opts.absolute ? (Number(value) || 0) - info.baseZ : (Number(value) || 0);
+      d.dz = dz;
+      clampDecorZ(cb, d, mount);
+      if (opts.snap !== false) snapDecorZ(cb, d, mount);
+      clampDecorZ(cb, d, mount);
+      return d;
+    },
+    /* 拖拽中用：按增量移动深度（mm），越界自动夹住（防穿模） */
+    nudgeDecorDepth(cb, did, delta, opts = {}) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!cb || !d) return null;
+      const mount = mountOf(cb, d);
+      const cur = dzOf(cb, d, mount);
+      d.dz = cur + (Number(delta) || 0);
+      clampDecorZ(cb, d, mount);
+      if (opts.snap) snapDecorZ(cb, d, mount);
+      clampDecorZ(cb, d, mount);
+      return d;
+    },
+    /* 当前陈设的深度信息（属性面板显示用） */
+    decorDepthOf(cb, did) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!cb || !d) return null;
+      return decorDepthInfo(cb, d, mountOf(cb, d));
+    },
+    /* 柜顶 / 柜内 一键换位（触屏拖不准时的兜底） */
+    setDecorZone(cb, did, zone) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!d) return;
+      const body = bodyOf(cb);
+      const t = Math.max(9, Math.round(Number((cb.specs && cb.specs.thick) || 18)));
+      this.commit();
+      if (zone === 'top') d.y = -body.top - d.h;
+      else d.y = body.oh - t - d.h;
+      d.x = Math.round((cb.w - d.w) / 2);
+      clampDecor(cb, d, this.wall);
+      snapDecor(cb, d, this.wall);
+      return d;
+    },
+    setDecorSize(cb, did, key, v) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!d) return;
+      this.commit();
+      const item = DECOR_BY_ID[d.kind];
+      const MIN = 30;
+      d[key] = Math.max(MIN, Math.round(Number(v) || MIN));
+      /* 等比锁：改宽高按原始比例联动，避免摆件被拉成一坨 */
+      if (item && (key === 'w' || key === 'h')) {
+        if (key === 'w') d.h = Math.max(MIN, Math.round((d.w * item.h) / item.w));
+        else d.w = Math.max(MIN, Math.round((d.h * item.w) / item.h));
+      }
+      clampDecor(cb, d, this.wall);
+    },
+    /* ---------- 陈设朝向：绕 Y 轴旋转（度） ----------
+     * 0 = 模型正面朝 +Z（观众）。渲染层以「几何中心」为枢轴旋转，
+     * 所以中心点不变，screenOfDecor 投影 / raycast 拾取 / 2D 包围盒都不用改。 */
+    setDecorRotation(cb, did, deg, opts = {}) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      if (!d) return null;
+      if (!opts.noCommit) this.commit();
+      const base = opts.relative ? (Number(d.rotY) || 0) : 0;
+      const next = base + (Number(deg) || 0);
+      d.rotY = ((Math.round(next) % 360) + 360) % 360;
+      return d;
+    },
+    /* 3D 拖拽里按增量转：不逐帧 commit，避免把 undo 栈塞满 */
+    nudgeDecorRotation(cb, did, delta) {
+      return this.setDecorRotation(cb, did, delta, { relative: true, noCommit: true });
+    },
+    resetDecorSize(cb, did) {
+      const d = (cb && cb.decos || []).find((k) => k.did === did);
+      const item = d && DECOR_BY_ID[d.kind];
+      if (!item) return;
+      this.commit();
+      d.w = item.w; d.h = item.h; d.d = item.d;
+      clampDecor(cb, d, this.wall);
+    },
+    removeDecor(cb, did) {
+      if (!cb || !Array.isArray(cb.decos)) return;
+      this.commit();
+      cb.decos = cb.decos.filter((k) => k.did !== did);
+      this.selection = { type: 'cabinet', id: cb.id };
+    },
+    clearDecor(cb) {
+      if (!cb) return;
+      this.commit();
+      cb.decos = [];
+      this.selection = { type: 'cabinet', id: cb.id };
+    },
+    /* 把装饰品复制到另一个柜子的同位置（批量布置同款柜体时省事） */
+    copyDecorTo(cb, srcCb) {
+      if (!cb || !srcCb || !Array.isArray(srcCb.decos) || !srcCb.decos.length) return;
+      this.commit();
+      ensureDecor(cb);
+      srcCb.decos.forEach((d) => {
+        const n = { ...d, did: 'dc' + (++uid) };
+        clampDecor(cb, n, this.wall);
+        cb.decos.push(n);
+      });
+    },
+
+    /* ---------- 删除 ---------- */
+    deleteSelection() {
+      const wall = this.wall;
+      const sel = this.selection;
+      if (!sel || sel.type === 'wall') return;
+      if (sel.type === 'multi') {
+        const ids = this.multiIds;
+        if (!ids.length) return;
+        this.commit();
+        wall.blocks = wall.blocks.filter((b) => !ids.includes(b.id));
+        wall.cabinets = wall.cabinets.filter((c) => !ids.includes(c.id));
+        this.selection = { type: 'wall' };
+        return;
+      }
+      if (sel.type === 'block') {
+        this.commit();
+        wall.blocks = wall.blocks.filter((b) => b.id !== sel.id);
+        this.selection = { type: 'wall' };
+        return;
+      }
+      if (sel.type === 'cabinet') {
+        this.commit();
+        wall.cabinets = wall.cabinets.filter((c) => c.id !== sel.id);
+        this.selection = { type: 'wall' };
+        return;
+      }
+      /* 陈设：id 指向柜体，decorId 指向具体物品 */
+      if (sel.type === 'decor') {
+        const host = this.cabinetById(sel.id);
+        if (!host) return;
+        this.commit();
+        host.decos = (host.decos || []).filter((k) => k.did !== sel.decorId);
+        this.selection = { type: 'cabinet', id: sel.id };
+        return;
+      }
+      /* 跨格门板：删门板 = 拆回两个开放格（格子本身保留） */
+      if (sel.type === 'panel') {
+        const host = this.cabinetById(sel.id);
+        if (!host) return;
+        this.commit();
+        host.panels = (host.panels || []).filter((p) => p.pid !== sel.pid);
+        this.selection = { type: 'cabinet', id: sel.id };
+        return;
+      }
+      const cb = this.cabinetById(sel.id);
+      if (!cb) return;
+      if (sel.type === 'board') {
+        const cell = cb.cells[sel.boardIndex];
+        if (!cell) return;
+        if (cell.type === 'open') {
+          ElMessage.warning('开放格不可删除，可拖拽边缘调整大小，或先改为门板/抽屉');
+          return;
+        }
+        this.commit();
+        cb.cells.splice(sel.boardIndex, 1);
+        this.selection = { type: 'cabinet', id: sel.id };
+        return;
+      }
+      if (sel.type === 'divider') {
+        this.commit();
+        removeDivider(cb, sel.dir, sel.pos);
+        this.selection = { type: 'cabinet', id: sel.id };
+      }
+    },
+
+    /* ---------- 单元格属性 ---------- */
+    setCellProp(index, key, value) {
+      const cb = this.curCabinet;
+      if (!cb) return;
+      const c = cb.cells[index];
+      if (!c) return;
+      this.commit();
+      c[key] = value;
+    },
+    setCellType(index, type) {
+      const cb = this.curCabinet;
+      if (!cb) return;
+      const c = cb.cells[index];
+      if (!c) return;
+      this.commit();
+      c.type = type;
+      if (type === 'open') { c.handle = 'none'; return; }
+      if (!c.handle || c.handle === 'none') c.handle = 'bar';
+      if (type === 'door' && c.leaves == null) c.leaves = c.w > 700 ? 2 : 1;
+    },
+    /* 门板单/双开 + 左/右开 */
+    setDoorConfig(index, key, value) {
+      const cb = this.curCabinet;
+      if (!cb) return;
+      const c = cb.cells[index];
+      if (!c || c.type !== 'door') return;
+      this.commit();
+      c[key] = value;
+      if (c.handle === 'none') c.handle = 'bar';
+    },
+
+    /* ---------- 跨格门板（两个开放格共用一扇门） ---------- */
+    /* 用「包围盒 + 相邻开放格」定义一块门板：上下贴合或左右贴合都可以，
+     * 合并后必须仍是矩形（并排对齐的两格），斜对角不给合。 */
+    mergePanel(cb, iA, iB) {
+      if (!cb) return null;
+      const a = cb.cells[iA];
+      const b = cb.cells[iB];
+      if (!a || !b) return null;
+      this.commit();
+      if (a.type !== 'open' || b.type !== 'open') {
+        ElMessage.warning('只有两个开放格可以共用一块门板：先把门板/抽屉改成开放格');
+        return null;
+      }
+      const rect = mergeRectOf(a, b);
+      if (!rect) {
+        ElMessage.warning('这两个格不相邻（需要上下或左右贴边、且宽度/高度一致）');
+        return null;
+      }
+      ensurePanels(cb);
+      const p = {
+        pid: 'pn' + (++uid),
+        x: Math.round(rect.x), y: Math.round(rect.y),
+        w: Math.round(rect.w), h: Math.round(rect.h),
+        /* 宽度接近两扇常规门时默认双开，其余单开 */
+        leaves: rect.w >= 760 ? 2 : 1,
+        hinge: 'left',
+        handle: 'bar',
+        mat: (b.mat || a.mat || 'cream'),
+      };
+      cb.panels.push(p);
+      this.selection = { type: 'panel', id: cb.id, pid: p.pid };
+      return p;
+    },
+    splitPanel(cb, pid) {
+      if (!cb || !Array.isArray(cb.panels)) return;
+      this.commit();
+      cb.panels = cb.panels.filter((p) => p.pid !== pid);
+      this.selection = { type: 'cabinet', id: cb.id };
+    },
+    setPanelProp(cb, pid, key, value) {
+      if (!cb) return;
+      const p = (cb.panels || []).find((k) => k.pid === pid);
+      if (!p) return;
+      this.commit();
+      p[key] = value;
+      if (key === 'leaves' && value === 1 && p.hinge === 'center') p.hinge = 'left';
+    },
+
+    /* ---------- 柜体尺寸（同步约束单元格） ---------- */
+    setCabinetSize(cb, key, val) {
+      if (!cb) return;
+      const v = Math.max(MIN_CELL, Math.round(Number(val) || 0));
+      if (key === 'w') {
+        const max = this.wall.w - cb.x;
+        const nw = Math.min(v, max);
+        const d = nw - cb.w;
+        if (d) {
+          cb.cells.forEach((c) => { if (Math.abs(c.x + c.w - cb.w) < 0.5) c.w = Math.max(MIN_CELL, c.w + d); });
+          /* 贴右边的跨格门板跟着长，不然柜宽一改门板就比柜子短一截 */
+          (cb.panels || []).forEach((p) => {
+            if (Math.abs(p.x + p.w - cb.w) < 0.5) p.w = Math.max(60, p.w + d);
+          });
+        }
+        cb.w = nw;
+      } else if (key === 'h') {
+        const max = this.wall.h - cb.y;
+        const nh = Math.min(v, max);
+        const d = nh - cb.h;
+        if (d) {
+          const body = bodyOf(cb);
+          cb.cells.forEach((c) => {
+            if (Math.abs(c.y + c.h - body.oh) < 0.5) c.h = Math.max(MIN_CELL, c.h + d);
+          });
+          (cb.panels || []).forEach((p) => {
+            if (Math.abs(p.y + p.h - body.oh) < 0.5) p.h = Math.max(60, p.h + d);
+          });
+        }
+        cb.h = nh;
+      }
+    },
+
+    /* ---------- 显隐 ---------- */
+    toggleHidden(kind, id, extra) {
+      const wall = this.wall;
+      if (kind === 'all') {
+        const next = !this.hiddenAll;
+        [...wall.blocks, ...wall.cabinets].forEach((o) => { o.hidden = next; });
+        return;
+      }
+      if (kind === 'block') {
+        const b = wall.blocks.find((x) => x.id === id);
+        if (b) b.hidden = !b.hidden;
+        return;
+      }
+      const cb = wall.cabinets.find((x) => x.id === id);
+      if (!cb) return;
+      ensureSpecs(cb);
+      if (kind === 'cabinet') { cb.hidden = !cb.hidden; return; }
+      if (kind === 'cell') {
+        const c = cb.cells[extra.index];
+        if (c) c.hidden = !c.hidden;
+        return;
+      }
+      if (kind === 'part') {
+        const p = extra.part;
+        cb.specs.hideParts[p] = cb.specs.hideParts[p] ? 0 : 1;
+        return;
+      }
+      if (kind === 'divider') {
+        const key = extra.dir + ':' + Math.round(extra.pos);
+        const list = cb.specs.hideDividers;
+        const i = list.indexOf(key);
+        if (i >= 0) list.splice(i, 1); else list.push(key);
+      }
+    },
+
+    /* ---------- 风格 ---------- */
+    applyStyle() {
+      const s = STYLES[this.styleIdx];
+      const cb = this.curCabinet;
+      if (cb) cb.cells.forEach((c) => { c.mat = s.door; });
+    },
+    setStyleIdx(i) {
+      this.styleIdx = i;
+      this.applyStyle();
+    },
+
+    /* ---------- 拖拽 ---------- */
+    setDrag(d) {
+      if (d && !this.drag) this.commit();
+      this.drag = d;
+    },
+    clearDrag() { this.drag = null; },
+    moveObject(objType, id, nx, ny) {
+      const obj = objType === 'block' ? this.blockById(id) : this.cabinetById(id);
+      if (!obj) return;
+      const res = resolvePosition(this.wall, obj, nx, ny);
+      if (res) { obj.x = res.x; obj.y = res.y; }
+    },
+
+    /* ---------- 选择 ---------- */
+    setSelection(sel) { this.selection = sel; },
+    /* 悬停：只在「对象标识」变化时写 state，避免每次 pointermove 都触发渲染 */
+    setHover(h) {
+      const a = this.hover, b = h;
+      if (!a && !b) return;
+      if (a && b && a.type === b.type && a.id === b.id && (a.decorId || null) === (b.decorId || null)
+        && (a.pid || null) === (b.pid || null) && (a.boardIndex == null) === (b.boardIndex == null)
+        && (a.boardIndex == null || a.boardIndex === b.boardIndex)) return;
+      this.hover = h;
+    },
+    /* Shift + 点击：加入 / 移出多选 */
+    toggleMulti(id) {
+      if (!id) return;
+      const sel = this.selection || {};
+      const ids = Array.isArray(sel.ids) ? [...sel.ids] : (sel.id ? [sel.id] : []);
+      const i = ids.indexOf(id);
+      if (i >= 0) ids.splice(i, 1); else ids.push(id);
+      if (!ids.length) { this.selection = { type: 'wall' }; return; }
+      if (ids.length === 1) {
+        const isBlock = this.wall.blocks.some((b) => b.id === ids[0]);
+        this.selection = { type: isBlock ? 'block' : 'cabinet', id: ids[0], ids: [ids[0]] };
+        return;
+      }
+      this.selection = { type: 'multi', id: ids[0], ids };
+    },
+    setSnapLines(lines) { this.snapLines = lines || []; },
+
+    /* ---------- 等分排布（选中 ≥3 个柜体，均分柜间空隙） ---------- */
+    distribute(axis = 'x') {
+      const ids = this.multiIds;
+      const cbs = this.wall.cabinets.filter((c) => ids.includes(c.id));
+      if (cbs.length < 3) { ElMessage.warning('至少选中 3 个柜体才能等分'); return false; }
+      const keyPos = axis === 'x' ? 'x' : 'y';
+      const keySize = axis === 'x' ? 'w' : 'h';
+      const sorted = [...cbs].sort((a, b) => a[keyPos] - b[keyPos]);
+      const start = Math.min(...sorted.map((c) => c[keyPos]));
+      const end = Math.max(...sorted.map((c) => c[keyPos] + c[keySize]));
+      const total = sorted.reduce((a, c) => a + c[keySize], 0);
+      const gap = (end - start - total) / (sorted.length - 1);
+      if (gap < 0) { ElMessage.warning('柜体总长已超出可分布范围，无法等分'); return false; }
+      this.commit();
+      let cur = start;
+      sorted.forEach((c) => { c[keyPos] = Math.round(cur); cur += c[keySize] + gap; });
+      ElMessage.success(`已等分 ${sorted.length} 个柜体，间距 ${Math.round(gap)} mm`);
+      return true;
+    },
+
+    /* ---------- 复制 / 粘贴 / 就地复制 ---------- */
+    copySelection() {
+      const objs = this.selectedObjects;
+      if (!objs.length) { ElMessage.info('先选中要复制的柜体'); return 0; }
+      const cabs = objs.filter((o) => Array.isArray(o.cells));
+      const blocks = objs.filter((o) => !Array.isArray(o.cells));
+      clipboard = JSON.stringify({ cabinets: cabs, blocks });
+      ElMessage.success(`已复制 ${cabs.length} 个柜体${blocks.length ? `、${blocks.length} 个预留块` : ''}`);
+      return cabs.length + blocks.length;
+    },
+    paste() {
+      if (!clipboard) { ElMessage.info('剪贴板是空的，先 Ctrl+C 复制'); return []; }
+      let data;
+      try { data = JSON.parse(clipboard); } catch (e) { return []; }
+      return this._placeCopies(data);
+    },
+    duplicateSelection() {
+      const objs = this.selectedObjects;
+      if (!objs.length) { ElMessage.info('先选中要复制的柜体'); return []; }
+      const data = JSON.parse(JSON.stringify({
+        cabinets: objs.filter((o) => Array.isArray(o.cells)),
+        blocks: objs.filter((o) => !Array.isArray(o.cells)),
+      }));
+      return this._placeCopies(data);
+    },
+    /* 在墙面空白处放下副本（保持副本之间的相对位置） */
+    _placeCopies(data) {
+      const wall = this.wall;
+      const all = [...(data.cabinets || []), ...(data.blocks || [])];
+      if (!all.length) return [];
+      const minX = Math.min(...all.map((o) => o.x));
+      const minY = Math.min(...all.map((o) => o.y));
+      const maxX = Math.max(...all.map((o) => o.x + o.w));
+      const maxY = Math.max(...all.map((o) => o.y + o.h));
+      const bw = maxX - minX, bh = maxY - minY;
+      const base = findFreePosFor(wall, bw, bh, { preferBottom: true });
+      if (!base) { ElMessage.warning('墙面已没有足够空位放下副本，请先清理或换画布'); return []; }
+      const dx = base.x - minX, dy = base.y - minY;
+      this.commit();
+      const ids = [];
+      const made = [];
+      (data.cabinets || []).forEach((src) => {
+        const cb = JSON.parse(JSON.stringify(src));
+        cb.id = 'cb' + (++this.cabinetSeq);
+        cb.name = `${src.name || '柜子'} 副本`;
+        cb.x = Math.round(src.x + dx);
+        cb.y = Math.round(src.y + dy);
+        cb.cells = (cb.cells || []).map((c) => {
+          const n = ensureCell(c);
+          n.cid = cellId();
+          return n;
+        });
+        ensureSpecs(cb);
+        wall.cabinets.push(cb);
+        ids.push(cb.id);
+        made.push(cb);
+      });
+      (data.blocks || []).forEach((src) => {
+        const b = JSON.parse(JSON.stringify(src));
+        b.id = 'b' + (++this.blockSeq);
+        b.x = Math.round(src.x + dx);
+        b.y = Math.round(src.y + dy);
+        wall.blocks.push(b);
+        ids.push(b.id);
+        made.push(b);
+      });
+      if (ids.length === 1) {
+        this.selection = { type: made[0].cells ? 'cabinet' : 'block', id: ids[0], ids: [ids[0]] };
+      } else {
+        this.selection = { type: 'multi', id: ids[0], ids };
+      }
+      return made;
+    },
+
+    /* ---------- 批量设置（多选时用） ---------- */
+    batchSet(key, value) {
+      const cbs = this.selectedObjects.filter((o) => Array.isArray(o.cells));
+      if (!cbs.length) return;
+      this.commit();
+      cbs.forEach((cb) => cb.cells.forEach((c) => {
+        if (key === 'mat') c.mat = value;
+        else if (key === 'handle') { if (c.type !== 'open') c.handle = value; }
+        else if (key === 'leaves') { if (c.type === 'door') c.leaves = value; }
+        else if (key === 'hinge') { if (c.type === 'door' && c.leaves === 1) c.hinge = value; }
+        else if (key === 'type') { if (c.type !== 'open') c.type = value; }
+      }));
+    },
+
+    /* ---------- 持久化 ---------- */
+    scheduleAutoSave() {
+      if (this.noPersist) return;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => this.saveNow(), 800);
+    },
+    saveNow() {
+      if (this.noPersist) return false;
+      const ok = saveLocal({
+        theme: this.theme,
+        styleIdx: this.styleIdx,
+        currentCanvas: this.currentCanvas,
+        defaults: this.defaults,
+        boardBody: this.boardBody,
+        boardDoor: this.boardDoor,
+        canvases: this.canvases,
+      });
+      if (ok) this.savedAt = Date.now();
+      return ok;
+    },
+    clearStorage() {
+      clearLocal();
+      this.savedAt = 0;
+    },
+    applyProject(data) {
+      this.canvases = data.canvases;
+      this.currentCanvas = data.currentCanvas || 0;
+      this.theme = data.theme || this.theme;
+      this.styleIdx = data.styleIdx || 0;
+      if (data.defaults) this.defaults = data.defaults;
+      this.selection = { type: 'wall' };
+      this.drag = null;
+      this.snapLines = [];
+      this._undo = [];
+      this._redo = [];
+      hydrate(this);
+      this.savedAt = data.savedAt || 0;
+    },
+    importProjectText(text) {
+      const res = parseProjectFile(text);
+      if (!res.ok) return res;
+      this.applyProject(res.data);
+      this.saveNow();
+      return res;
+    },
+
+    /* ---------- 分格线段（给渲染层复用） ---------- */
+    segmentsOf(cb) { return cabinetDividerSegments(cb); },
+    cellIndexAt(cb, x, y) { return cellIndexAt(cb, x, y); },
+  },
+});

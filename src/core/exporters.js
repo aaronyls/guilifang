@@ -1,0 +1,664 @@
+/* =============================================================
+ * 导出：效果图 / 带标尺三视图 / 2D 立面图 / 工程文件 / 设计师交付图
+ * ============================================================= */
+import { buildDefs, matFill, matStroke, shade } from '../utils/color.js';
+import { MATERIALS } from '../data/index.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf } from './cabinet.js';
+import { backThickness } from './parts.js';
+import { S, PAD } from './constants.js';
+import { drawCabinetPlain } from './render2d.js';
+
+/* ---------- 下载 ---------- */
+export function downloadDataUrl(dataUrl, filename) {
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+export function downloadText(text, filename, mime = 'application/json;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  downloadDataUrl(url, filename);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function stamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+}
+
+/* ---------- 工程文件 ---------- */
+export function buildProjectJSON(store) {
+  return JSON.stringify({
+    app: 'guilifang',
+    schema: 2,
+    savedAt: new Date().toISOString(),
+    theme: store.theme,
+    styleIdx: store.styleIdx,
+    currentCanvas: store.currentCanvas,
+    canvases: store.canvases,
+  }, null, 2);
+}
+
+/* ---------- SVG → PNG ---------- */
+export function svgToPngDataUrl(svg, scale = 2) {
+  return new Promise((resolve, reject) => {
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 1000;
+        const h = img.naturalHeight || img.height || 700;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(w * scale);
+        canvas.height = Math.round(h * scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL('image/png'));
+      } catch (err) { reject(err); }
+    };
+    img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
+    img.src = url;
+  });
+}
+
+/* ---------- 标注元素 ---------- */
+const INK = '#333333';
+const INK2 = '#666666';
+const SOFT = '#9aa0a8';
+
+/* CAD 式标注：界线（细）+ 尺寸线 + 45° 斜短线 + 文字白描边压住线条 */
+const DIM_TICK = (x, y, c) => `<path d="M${(x - 2.2).toFixed(1)} ${(y + 2.2).toFixed(1)}L${(x + 2.2).toFixed(1)} ${(y - 2.2).toFixed(1)}" stroke="${c}" stroke-width="0.9"/>`;
+const DIM_TEXT = (x, y, label, rotate = null) =>
+  `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle" font-size="9.5" fill="${INK}" stroke="#ffffff" stroke-width="2.6" paint-order="stroke"${rotate ? ` transform="rotate(-90 ${x.toFixed(1)} ${y.toFixed(1)})"` : ''}>${label}</text>`;
+
+function dimH(x1, x2, y, label, color = INK2, opt = {}) {
+  if (Math.abs(x2 - x1) < 3) return '';
+  const wy = opt.witnessFrom != null ? opt.witnessFrom : y - 10;
+  return `<g>
+    <line x1="${x1.toFixed(1)}" y1="${wy.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${(y + 3).toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>
+    <line x1="${x2.toFixed(1)}" y1="${wy.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${(y + 3).toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>
+    <line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${color}" stroke-width="0.7"/>
+    ${DIM_TICK(x1, y, color)}${DIM_TICK(x2, y, color)}
+    ${DIM_TEXT((x1 + x2) / 2, y - 4, label)}
+  </g>`;
+}
+
+function dimV(x, y1, y2, label, color = INK2, opt = {}) {
+  if (Math.abs(y2 - y1) < 3) return '';
+  const wx = opt.witnessFrom != null ? opt.witnessFrom : x - 10;
+  const my = (y1 + y2) / 2;
+  return `<g>
+    <line x1="${wx.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${(x + 3).toFixed(1)}" y2="${y1.toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>
+    <line x1="${wx.toFixed(1)}" y1="${y2.toFixed(1)}" x2="${(x + 3).toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>
+    <line x1="${x.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="0.7"/>
+    ${DIM_TICK(x, y1, color)}${DIM_TICK(x, y2, color)}
+    ${DIM_TEXT(x - 5, my, label, true)}
+  </g>`;
+}
+
+/* 尺寸链：一串分段尺寸，共用一条尺寸线（CAD 立面最常用的标注方式） */
+function dimChainH(edges, y, labels, opt = {}) {
+  if (!edges || edges.length < 2) return '';
+  let s = '';
+  const wy = opt.witnessFrom != null ? opt.witnessFrom : y - 8;
+  const first = edges[0], last = edges[edges.length - 1];
+  s += `<line x1="${first.toFixed(1)}" y1="${wy.toFixed(1)}" x2="${first.toFixed(1)}" y2="${(y + 3).toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>`;
+  s += `<line x1="${last.toFixed(1)}" y1="${wy.toFixed(1)}" x2="${last.toFixed(1)}" y2="${(y + 3).toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>`;
+  s += `<line x1="${first.toFixed(1)}" y1="${y.toFixed(1)}" x2="${last.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${INK2}" stroke-width="0.7"/>`;
+  edges.forEach((x) => { s += DIM_TICK(x, y, INK2); });
+  for (let i = 0; i < edges.length - 1; i++) {
+    const a = edges[i], b = edges[i + 1];
+    const lab = labels && labels[i] != null ? labels[i] : Math.round(b - a);
+    if (b - a < 11 || lab === '') continue;
+    s += DIM_TEXT((a + b) / 2, y - 4, lab);
+  }
+  return s;
+}
+
+function dimChainV(x, edges, labels, opt = {}) {
+  if (!edges || edges.length < 2) return '';
+  const right = opt.side === 'right';
+  const dx = right ? -3 : 3;
+  const wx = opt.witnessFrom != null ? opt.witnessFrom : x + (right ? 8 : -8);
+  const tx = x + (right ? 5 : -5);
+  let s = '';
+  const first = edges[0], last = edges[edges.length - 1];
+  s += `<line x1="${wx.toFixed(1)}" y1="${first.toFixed(1)}" x2="${(x + dx).toFixed(1)}" y2="${first.toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>`;
+  s += `<line x1="${wx.toFixed(1)}" y1="${last.toFixed(1)}" x2="${(x + dx).toFixed(1)}" y2="${last.toFixed(1)}" stroke="${SOFT}" stroke-width="0.4"/>`;
+  s += `<line x1="${x.toFixed(1)}" y1="${first.toFixed(1)}" x2="${x.toFixed(1)}" y2="${last.toFixed(1)}" stroke="${INK2}" stroke-width="0.7"/>`;
+  edges.forEach((y) => { s += DIM_TICK(x, y, INK2); });
+  for (let i = 0; i < edges.length - 1; i++) {
+    const a = edges[i], b = edges[i + 1];
+    const lab = labels && labels[i] != null ? labels[i] : Math.round(b - a);
+    if (b - a < 11 || lab === '') continue;
+    s += DIM_TEXT(tx, (a + b) / 2, lab, true);
+  }
+  return s;
+}
+
+/* 标尺：刻度尺 + 数字（每 step mm 一格，每 5 格加长） */
+function rulerH(x0, y, pxPerMm, mmLen, step) {
+  let s = `<line x1="${x0}" y1="${y}" x2="${x0 + mmLen * pxPerMm}" y2="${y}" stroke="${SOFT}" stroke-width="0.8"/>`;
+  for (let mm = 0; mm <= mmLen; mm += step) {
+    const x = x0 + mm * pxPerMm;
+    const big = Math.round(mm / step) % 2 === 0;
+    s += `<line x1="${x}" y1="${y}" x2="${x}" y2="${y + (big ? 7 : 4)}" stroke="${SOFT}" stroke-width="0.8"/>`;
+    if (big) s += `<text x="${x}" y="${y + 18}" text-anchor="middle" font-size="9" fill="${SOFT}">${mm}</text>`;
+  }
+  return s;
+}
+
+function rulerV(x, y0, pxPerMm, mmLen, step) {
+  let s = `<line x1="${x}" y1="${y0}" x2="${x}" y2="${y0 + mmLen * pxPerMm}" stroke="${SOFT}" stroke-width="0.8"/>`;
+  for (let mm = 0; mm <= mmLen; mm += step) {
+    const y = y0 + mm * pxPerMm;
+    const big = Math.round(mm / step) % 2 === 0;
+    s += `<line x1="${x}" y1="${y}" x2="${x - (big ? 7 : 4)}" y2="${y}" stroke="${SOFT}" stroke-width="0.8"/>`;
+    if (big) s += `<text x="${x - 10}" y="${y + 3}" text-anchor="end" font-size="9" fill="${SOFT}">${mm}</text>`;
+  }
+  return s;
+}
+
+function cellFill(c) {
+  if (c.type === 'open') {
+    const mm = MATERIALS[c.mat] || MATERIALS.cream;
+    return shade(mm.base || mm.color || '#dddddd', 4);
+  }
+  return matFill(c.mat);
+}
+
+/* ---------- 带标尺三视图 ---------- */
+const GAP_FILL = '#f2f3f5';
+const GAP_LINE = '#b3b8c0';
+
+/* 留空带（斜纹 + 文字），用于正视图与侧视图 */
+function gapBand(x, y, w, h, label) {
+  if (h < 0.6) return '';
+  let s = `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${GAP_FILL}" stroke="${GAP_LINE}" stroke-width="0.6" stroke-dasharray="3 2"/>`;
+  const fs = 8;
+  if (h >= 9) {
+    s += `<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="${fs}" fill="${INK2}">${label}</text>`;
+  } else if (w > 46) {
+    s += `<text x="${(x + 4).toFixed(1)}" y="${(y - 2).toFixed(1)}" font-size="${fs}" fill="${SOFT}">${label}</text>`;
+  }
+  return s;
+}
+
+/* 收口件（顶封板 / 踢脚板 / 侧封板）：实板，替代该段留空 */
+function sealRect(x, y, w, h, label, fill = '#dfe3e8') {
+  if (h < 0.5 || w < 0.5) return '';
+  let s = `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}" stroke="${INK2}" stroke-width="0.5"/>`;
+  if (h >= 8) {
+    s += `<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="${INK}">${label}</text>`;
+  }
+  return s;
+}
+
+/* 按留空 + 收口方式画「顶留空」或「底留空」那一段 */
+function gapOrSeal(x, y, w, h, label, mode) {
+  if (mode === 'board' || mode === 'kick') return sealRect(x, y, w, h, label);
+  if (mode === 'shadow') return `<rect x="${(x + 2).toFixed(1)}" y="${y.toFixed(1)}" width="${(w - 4).toFixed(1)}" height="${Math.min(7, h).toFixed(1)}" fill="#3a3d44"/>`;
+  return gapBand(x, y, w, h, label);
+}
+
+/**
+ * 带标尺施工三视图
+ * @param {object} wall
+ * @param {number} styleIdx
+ * @param {{showDoors?:boolean, cellDims?:boolean}} [opts]
+ *   showDoors=true（默认）：立面含柜门（门板填充 + 开向对角线）；
+ *   showDoors=false：无柜门版 —— 门板 / 抽面位置画成浅色空位，直接暴露内部格局，
+ *   与含门版配套交付，方便设计师同时核对门板排布与内部结构。
+ *   cellDims=true（默认）：正视图每格中心标注「净 宽×高」。
+ */
+export function buildThreeViewSVG(wall, styleIdx = 0, opts = {}) {
+  const showDoors = opts.showDoors !== false;
+  const showCellDims = opts.cellDims !== false;
+  const variantName = showDoors ? '含柜门' : '无柜门';
+  const pad = 36;
+  const k = Math.min(0.17, 1180 / Math.max(wall.w, wall.h, 1)); // px per mm
+  const FW = wall.w * k;
+  const FH = wall.h * k;
+  const maxDepth = Math.max(600, ...wall.cabinets.map((c) => c.d || 600));
+  const DP = maxDepth * k;
+
+  const fx = pad + 98;
+  const fy = pad + 96;
+  const tx = fx;
+  const ty = fy + FH + 104;
+  const sx = fx + FW + 132;
+  const sy = fy;
+
+  const W = Math.max(sx + DP + 70, tx + FW + 60) + pad;
+  const H = ty + DP + 96 + pad;
+
+  const rulerStep = wall.w > 4000 ? 500 : 250;
+
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(W)}" height="${Math.round(H)}" viewBox="0 0 ${Math.round(W)} ${Math.round(H)}">`;
+  s += buildDefs('#f0f2f5');
+  s += `<style>
+    text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}
+    .ttl{font-size:13px;font-weight:700;fill:${INK}}
+    .sub{font-size:10px;fill:${SOFT}}
+  </style>`;
+  s += `<rect x="0" y="0" width="${Math.round(W)}" height="${Math.round(H)}" fill="#ffffff"/>`;
+  s += `<rect x="10" y="10" width="${Math.round(W) - 20}" height="${Math.round(H) - 20}" fill="none" stroke="#dcdfe6" stroke-width="1"/>`;
+  s += `<text class="ttl" x="${pad}" y="${pad + 14}">柜立方 · 施工三视图 · ${variantName}（单位：mm）</text>`;
+  s += `<text class="sub" x="${Math.round(W) - pad}" y="${pad + 14}" text-anchor="end">${showDoors ? '' : '无柜门版：门板 / 抽面位置为浅色空位，暴露内部格局 ｜ '}墙宽 ${wall.w} × 墙高 ${wall.h} ｜ 图比 1:${Math.round(1 / k)} ｜ 灰色斜纹 = 留空，实板 = 封板 / 踢脚板</text>`;
+
+  /* ===== 正视图 ===== */
+  s += `<text class="ttl" x="${fx}" y="${fy - 46}">正视图（立面 · ${variantName}）</text>`;
+  s += `<rect x="${fx}" y="${fy}" width="${FW}" height="${FH}" fill="#fafbfc" stroke="#c2c7cf" stroke-width="1" stroke-dasharray="4 3"/>`;
+  wall.cabinets.forEach((cb) => {
+    if (cb.hidden) return;
+    const body = bodyOf(cb);
+    const x = fx + cb.x * k;
+    const y = fy + cb.y * k;
+    const w = cb.w * k;
+    const by = y + body.top * k;
+    const bh = body.oh * k;
+
+    if (body.top || body.bottom) {
+      s += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(cb.h * k).toFixed(1)}" fill="none" stroke="${SOFT}" stroke-width="0.6" stroke-dasharray="4 3"/>`;
+    }
+    /* 侧封板：贴在轮廓左右外沿 */
+    const fL = Math.max(0, Number(cb.specs && cb.specs.fillL) || 0) * k;
+    const fR = Math.max(0, Number(cb.specs && cb.specs.fillR) || 0) * k;
+    if (fL > 0.4) s += sealRect(x, y, fL, cb.h * k, `左${Math.round(fL / k)}`, '#e8ecf1');
+    if (fR > 0.4) s += sealRect(x + w - fR, y, fR, cb.h * k, `右${Math.round(fR / k)}`, '#e8ecf1');
+
+    const tf = (cb.specs && cb.specs.topFill) || 'none';
+    const pl = plinthOf(cb, body.bottom);
+    const th = (Number(cb.specs && cb.specs.thick) || 18) * k;
+    if (body.top > 0) s += gapOrSeal(x, y, w, body.top * k, `顶封板 ${body.top}`, tf === 'board' ? 'board' : tf);
+    if (body.bottom > 0) {
+      if (pl.hasPlinth) {
+        const gapH = body.bottom * k;
+        s += `<rect x="${x.toFixed(1)}" y="${(by + bh).toFixed(1)}" width="${w.toFixed(1)}" height="${gapH.toFixed(1)}" fill="#f4f6f9" stroke="none"/>`;
+        s += sealRect(x, by + bh, th, gapH, '', '#e3e7ec');
+        s += sealRect(x + w - th, by + bh, th, gapH, '', '#e3e7ec');
+        const ph = Math.min(body.bottom, pl.plinthH) * k;
+        s += sealRect(x + th, by + bh + gapH - ph, w - 2 * th, ph, `踢脚板 ${pl.plinthH}`, '#dfe5ec');
+      } else {
+        s += gapOrSeal(x, by + bh, w, body.bottom * k, `悬空 ${body.bottom}`, 'none');
+      }
+    }
+
+    s += `<rect x="${x.toFixed(1)}" y="${by.toFixed(1)}" width="${w.toFixed(1)}" height="${bh.toFixed(1)}" fill="#ffffff" stroke="${INK}" stroke-width="1"/>`;
+
+    cb.cells.forEach((c) => {
+      if (c.hidden) return;
+      const cx = x + c.x * k, cy = by + c.y * k, cw = c.w * k, ch = c.h * k;
+      /* 无柜门版：门板 / 抽面位置画浅色空位（内部格局一目了然），不画开合细节 */
+      const isPanel = c.type !== 'open';
+      const fill = (showDoors || !isPanel) ? cellFill(c) : '#f7f8fa';
+      s += `<rect x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" width="${cw.toFixed(1)}" height="${ch.toFixed(1)}" fill="${fill}" stroke="${matStroke(c.mat)}" stroke-width="0.7"/>`;
+      if (showDoors && c.type === 'door') {
+        if (c.leaves === 2) {
+          s += `<line x1="${(cx + cw / 2).toFixed(1)}" y1="${(cy + 2).toFixed(1)}" x2="${(cx + cw / 2).toFixed(1)}" y2="${(cy + ch - 2).toFixed(1)}" stroke="${matStroke(c.mat)}" stroke-width="0.6"/>`;
+        } else {
+          const hx = c.hinge === 'right' ? cx + 3 : cx + cw - 3;
+          s += `<line x1="${hx.toFixed(1)}" y1="${(cy + 3).toFixed(1)}" x2="${hx.toFixed(1)}" y2="${(cy + ch - 3).toFixed(1)}" stroke="${INK2}" stroke-width="0.5" stroke-dasharray="2 2"/>`;
+        }
+      }
+      if (showDoors && c.type === 'drawer') s += `<line x1="${(cx + 3).toFixed(1)}" y1="${(cy + ch * 0.5).toFixed(1)}" x2="${(cx + cw - 3).toFixed(1)}" y2="${(cy + ch * 0.5).toFixed(1)}" stroke="${matStroke(c.mat)}" stroke-width="0.5"/>`;
+    });
+
+    /* 拉条：斜纹带，与留空带区分（施工图里必须能看出这是结构件） */
+    const hideRails = !!(cb.specs && cb.specs.hideParts && cb.specs.hideParts.rails);
+    if (!hideRails) {
+      railsOf(cb).forEach((r) => {
+        if (r.dir === 'h') {
+          s += `<rect x="${(x + th).toFixed(1)}" y="${(by + r.pos * k).toFixed(1)}" width="${Math.max(0.6, (w - 2 * th)).toFixed(1)}" height="${Math.max(0.8, r.width * k).toFixed(1)}" fill="#e9eef5" stroke="${INK2}" stroke-width="0.4" stroke-dasharray="2 1.5"/>`;
+        } else {
+          s += `<rect x="${(x + r.pos * k).toFixed(1)}" y="${(by + th).toFixed(1)}" width="${Math.max(0.8, r.width * k).toFixed(1)}" height="${Math.max(0.6, bh - 2 * th).toFixed(1)}" fill="#e9eef5" stroke="${INK2}" stroke-width="0.4" stroke-dasharray="2 1.5"/>`;
+        }
+      });
+    }
+
+    /* ---- 板件双线：柜身四周按板厚画双线，一眼看出是板材不是薄片 ---- */
+    s += `<rect x="${x.toFixed(1)}" y="${by.toFixed(1)}" width="${w.toFixed(1)}" height="${bh.toFixed(1)}" fill="none" stroke="${INK}" stroke-width="1.2"/>`;
+    s += `<rect x="${(x + th).toFixed(1)}" y="${(by + th).toFixed(1)}" width="${Math.max(0.6, w - 2 * th).toFixed(1)}" height="${Math.max(0.6, bh - 2 * th).toFixed(1)}" fill="none" stroke="${INK2}" stroke-width="0.55"/>`;
+
+    /* ---- 门板开向：对角线（合页角 → 对角），对开两扇成 V 形（无柜门版不画） ---- */
+    if (showDoors) cb.cells.forEach((c) => {
+      if (c.hidden || c.type !== 'door') return;
+      const cx = x + c.x * k, cy = by + c.y * k, cw = c.w * k, ch = c.h * k;
+      const gap = 1.5;
+      if (c.leaves === 2) {
+        const half = cw / 2;
+        /* 左扇：合页在左；右扇：合页在右 —— 两条对角线在中缝相交 */
+        s += `<line x1="${(cx + gap).toFixed(1)}" y1="${(cy + gap).toFixed(1)}" x2="${(cx + half - gap).toFixed(1)}" y2="${(cy + ch - gap).toFixed(1)}" stroke="${INK2}" stroke-width="0.45"/>`;
+        s += `<line x1="${(cx + cw - gap).toFixed(1)}" y1="${(cy + gap).toFixed(1)}" x2="${(cx + half + gap).toFixed(1)}" y2="${(cy + ch - gap).toFixed(1)}" stroke="${INK2}" stroke-width="0.45"/>`;
+      } else {
+        const hingeLeft = c.hinge !== 'right';
+        const x1 = hingeLeft ? cx + gap : cx + cw - gap;
+        const x2 = hingeLeft ? cx + cw - gap : cx + gap;
+        s += `<line x1="${x1.toFixed(1)}" y1="${(cy + gap).toFixed(1)}" x2="${x2.toFixed(1)}" y2="${(cy + ch - gap).toFixed(1)}" stroke="${INK2}" stroke-width="0.45"/>`;
+      }
+    });
+
+    /* ---- 32mm 排钻孔：两侧板 / 中竖板在层板高度上下各 2 孔（结构加工信息） ---- */
+    /* 排钻孔 Ø5：半径 = 2.5mm × 图比，太小时给 0.7px 下限保证能看见 */
+    const holeR = Math.max(0.7, 2.5 * k);
+    const holeXs = [x + th / 2, x + w - th / 2, ...cabinetDividerSegments(cb).v.map((g) => x + g.pos * k)];
+    cabinetDividerSegments(cb).h.forEach((g) => {
+      const fixed = shelfTypeOf(cb, g.pos) === 'fixed';
+      if (fixed) return; // 固定层板不打排钻
+      holeXs.forEach((hx) => {
+        [-48, -16, 16, 48].forEach((dy) => {
+          const hy = by + g.pos * k + dy * k;
+          if (hy < by + th || hy > by + bh - th) return;
+          s += `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${holeR.toFixed(2)}" fill="none" stroke="${INK2}" stroke-width="0.4"/>`;
+        });
+      });
+    });
+
+    /* 层板：固定层板画实线，活动层板画虚线（活动要打 32mm 排钻） */
+    const seg = cabinetDividerSegments(cb);
+    seg.h.forEach((g) => {
+      const fixed = shelfTypeOf(cb, g.pos) === 'fixed';
+      s += `<line x1="${(x + g.a * k).toFixed(1)}" y1="${(by + g.pos * k).toFixed(1)}" x2="${(x + g.b * k).toFixed(1)}" y2="${(by + g.pos * k).toFixed(1)}" stroke="${INK}" stroke-width="${fixed ? 1 : 0.7}"${fixed ? '' : ' stroke-dasharray="4 2"'} />`;
+    });
+    seg.v.forEach((g) => { s += `<line x1="${(x + g.pos * k).toFixed(1)}" y1="${(by + g.a * k).toFixed(1)}" x2="${(x + g.pos * k).toFixed(1)}" y2="${(by + g.b * k).toFixed(1)}" stroke="${INK}" stroke-width="0.9"/>`; });
+
+    /* ---- 每格中心标注「净 宽×高」（净空 = 格包围盒 − 2×板厚；格子太小则跳过） ---- */
+    if (showCellDims) {
+      const tMM = Math.max(9, Math.round(Number(cb.specs && cb.specs.thick) || 18));
+      cb.cells.forEach((c) => {
+        if (c.hidden) return;
+        const netW = Math.round(c.w - 2 * tMM), netH = Math.round(c.h - 2 * tMM);
+        if (netW <= 0 || netH <= 0) return;
+        if (c.w * k < 46 || c.h * k < 18) return;
+        const cx = x + (c.x + c.w / 2) * k, cy = by + (c.y + c.h / 2) * k;
+        s += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" font-size="7.5" fill="#666666" stroke="#ffffff" stroke-width="2.2" paint-order="stroke">净 ${netW}×${netH}</text>`;
+      });
+    }
+
+  });
+
+  /* ---- 正视图尺寸链（CAD 式）----
+   * 顶部：每个柜子的列宽（各柜 x 区间不重叠，可共用一条 y）
+   * 底部：各柜宽度的尺寸链
+   * 左侧：首个柜的「顶封 / 柜身 / 踢脚」分段 + 墙高总尺寸
+   * 右侧：末个柜的行高分段（明细放这一侧，避免挡住相邻柜） */
+  const vis = wall.cabinets.filter((c) => !c.hidden);
+  vis.forEach((c) => {
+    const body = bodyOf(c);
+    const x0 = fx + c.x * k;
+    const yTop = fy + c.y * k;
+    const xs = [...new Set([0, ...c.cells.filter((e) => !e.hidden).map((e) => e.x), ...c.cells.filter((e) => !e.hidden).map((e) => e.x + e.w)])].sort((a, b) => a - b);
+    if (xs.length > 1) {
+      s += dimChainH(xs.map((v) => x0 + v * k), yTop - 16,
+        xs.slice(0, -1).map((v, i) => Math.round(xs[i + 1] - v)), { witnessFrom: yTop - 2 });
+    }
+  });
+  if (vis.length) {
+    const wEdges = [fx, ...vis.map((c) => fx + (c.x + c.w) * k)];
+    s += dimChainH(wEdges, fy + FH + 26, vis.map((c) => Math.round(c.w)), { witnessFrom: fy + FH + 2 });
+    const c0 = vis[0];
+    const b0 = bodyOf(c0);
+    const y0 = fy + c0.y * k;
+    const hEdges = [0, b0.top, b0.top + b0.oh, b0.top + b0.oh + b0.bottom].map((v) => y0 + v * k);
+    const hLabels = [
+      b0.top ? Math.round(b0.top) : '',
+      Math.round(b0.oh),
+      b0.bottom ? Math.round(b0.bottom) : '',
+    ];
+    s += dimChainV(fx - 34, hEdges, hLabels, { witnessFrom: fx - 3 });
+    /* 行高明细：画在最后一个柜的右侧 */
+    const cl = vis[vis.length - 1];
+    const bl = bodyOf(cl);
+    const lx = fx + (cl.x + cl.w) * k;
+    const byL = fy + cl.y * k + bl.top * k;
+    const ys = [...new Set([0, ...cl.cells.filter((e) => !e.hidden).map((e) => e.y), ...cl.cells.filter((e) => !e.hidden).map((e) => e.y + e.h)])].sort((a, b) => a - b);
+    if (ys.length > 1) {
+      s += dimChainV(lx + 26, ys.map((v) => byL + v * k),
+        ys.slice(0, -1).map((v, i) => Math.round(ys[i + 1] - v)),
+        { side: 'right', witnessFrom: lx + 3 });
+    }
+  }
+  s += dimH(fx, fx + FW, fy + FH + 56, `墙宽 ${wall.w}`, INK2, { witnessFrom: fy + FH + 2 });
+  s += dimV(fx - 70, fy, fy + FH, `墙高 ${wall.h}`, INK2, { witnessFrom: fx - 3 });
+  s += rulerH(fx, fy + FH + 80, k, wall.w, rulerStep);
+  s += rulerV(fx - 100, fy, k, wall.h, rulerStep);
+
+  /* ===== 俯视图 ===== */
+  s += `<text class="ttl" x="${tx}" y="${ty - 46}">俯视图（平面）</text>`;
+  s += `<line x1="${tx}" y1="${ty}" x2="${tx + FW}" y2="${ty}" stroke="${INK}" stroke-width="1.4"/>`;
+  s += `<text class="sub" x="${tx + FW + 6}" y="${ty + 4}">墙面</text>`;
+  wall.cabinets.forEach((cb) => {
+    if (cb.hidden) return;
+    const x = tx + cb.x * k, d = (cb.d || 600) * k;
+    s += `<rect x="${x.toFixed(1)}" y="${ty}" width="${(cb.w * k).toFixed(1)}" height="${d.toFixed(1)}" fill="#eef3fb" stroke="${INK}" stroke-width="0.9"/>`;
+    if (cb.w * k > 54) s += `<text x="${(x + (cb.w * k) / 2).toFixed(1)}" y="${(ty + d / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK2}">深 ${Math.round(cb.d)}</text>`;
+  });
+  s += dimH(tx, tx + FW, ty + DP + 22, `墙宽 ${wall.w}`);
+  s += dimV(tx - 22, ty, ty + DP, `最大柜深 ${maxDepth}`);
+  s += rulerH(tx, ty + DP + 42, k, wall.w, rulerStep);
+  s += rulerV(tx - 46, ty, k, maxDepth, 100);
+
+  /* ===== 侧视图（柜深方向剖面） ===== */
+  const secCab = wall.cabinets.filter((c) => !c.hidden)[0];
+  s += `<text class="ttl" x="${sx}" y="${sy - 46}">侧视图（柜深方向${secCab ? ' · ' + secCab.name : ''}）</text>`;
+  s += `<line x1="${sx}" y1="${sy - 6}" x2="${sx}" y2="${sy + FH + 6}" stroke="${INK}" stroke-width="1.4"/>`;
+  wall.cabinets.forEach((cb) => {
+    if (cb.hidden || cb !== secCab) return;
+    const body = bodyOf(cb);
+    const d = (cb.d || 600) * k;
+    const y = sy + cb.y * k;
+    const by = y + body.top * k;
+    const bh = body.oh * k;
+    const csp = cb.specs || {};
+    const tf2 = csp.topFill || 'none';
+    const pl2 = plinthOf(cb, body.bottom);
+    const th2 = (Number(csp.thick) || 18) * k;
+    if (body.top > 0) s += gapOrSeal(sx, y, d, body.top * k, '顶封', tf2 === 'board' ? 'board' : tf2);
+    if (body.bottom > 0) {
+      if (pl2.hasPlinth) {
+        const gapH = body.bottom * k;
+        s += `<rect x="${sx.toFixed(1)}" y="${(by + bh).toFixed(1)}" width="${d.toFixed(1)}" height="${gapH.toFixed(1)}" fill="#f4f6f9" stroke="none"/>`;
+        /* 底部侧板（剖面看到的是一整块通深板） */
+        s += sealRect(sx, by + bh, d, gapH, '', '#eef1f5');
+        /* 踢脚板：按后退量落在柜深后方 */
+        const px = sx + (Math.max(0, (cb.d || 600) - pl2.plinthBack - (Number(csp.thick) || 18))) * k;
+        const ph = Math.min(body.bottom, pl2.plinthH) * k;
+        s += `<rect x="${px.toFixed(1)}" y="${(by + bh + gapH - ph).toFixed(1)}" width="${Math.max(1.2, th2).toFixed(1)}" height="${ph.toFixed(1)}" fill="#c8d2de" stroke="${INK2}" stroke-width="0.6"/>`;
+        if (pl2.plinthBack > 0) {
+          s += `<text x="${(sx + d / 2).toFixed(1)}" y="${(by + bh + gapH / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="7.5" fill="${INK2}">踢脚退 ${pl2.plinthBack}</text>`;
+        }
+      } else {
+        s += gapOrSeal(sx, by + bh, d, body.bottom * k, '悬空', 'none');
+      }
+    }
+    s += `<rect x="${sx}" y="${by.toFixed(1)}" width="${d.toFixed(1)}" height="${bh.toFixed(1)}" fill="#eef3fb" stroke="${INK}" stroke-width="0.9"/>`;
+    /* 背板：外盖贴背在最后端，进槽则退 8mm 嵌进槽内 */
+    const btMm = backThickness(csp);
+    const groove = (csp.backMode || 'overlay') === 'groove';
+    if (btMm > 0) {
+      const bx0 = sx + (groove ? 8 : 0) * k;
+      s += `<rect x="${bx0.toFixed(1)}" y="${by.toFixed(1)}" width="${Math.max(0.8, btMm * k).toFixed(1)}" height="${bh.toFixed(1)}" fill="#dbe2ea" stroke="${INK2}" stroke-width="0.4"/>`;
+    }
+    if (d > 26 && bh > 14) s += `<text x="${(sx + d / 2).toFixed(1)}" y="${(by + bh / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK2}">${Math.round(cb.d)}</text>`;
+    if (btMm > 0 && bh > 18) {
+      s += `<text x="${(sx + d / 2).toFixed(1)}" y="${(by + bh / 2 + 14).toFixed(1)}" text-anchor="middle" font-size="7.5" fill="${SOFT}">背板${groove ? '进槽' : '外盖'} ${btMm}</text>`;
+    }
+  });
+  const secDepth = secCab ? (secCab.d || 600) : maxDepth;
+  s += dimH(sx, sx + secDepth * k, sy + FH + 20, `柜深 ${secDepth}`, INK2, { witnessFrom: sy + FH + 2 });
+  s += dimV(sx - 22, sy + (secCab ? bodyOf(secCab).top * k : 0),
+    sy + FH - (secCab ? bodyOf(secCab).bottom * k : 0), `柜身 ${secCab ? Math.round(bodyOf(secCab).oh) : ''}`);
+  s += rulerH(sx, sy + FH + 44, k, secDepth, 100);
+
+  /* 图例：门开向 / 排钻孔 / 活动层板 / 留空 —— 专业图纸必须有 */
+  const lgx = pad + 4;
+  const lgy = Math.round(H) - 96;
+  const sw = (i, txt, el) => `<g><rect x="${lgx + i * 118}" y="${lgy}" width="16" height="12" fill="none" stroke="${INK2}" stroke-width="0.6"/>${el}<text x="${lgx + i * 118 + 21}" y="${lgy + 10}" font-size="8.5" fill="${INK2}">${txt}</text></g>`;
+  s += `<g>
+    <text x="${lgx}" y="${lgy - 6}" font-size="9" fill="${INK}">图例</text>
+    ${sw(0, '门开向（对角线）', `<line x1="${lgx + 2}" y1="${lgy + 1}" x2="${lgx + 14}" y2="${lgy + 11}" stroke="${INK2}" stroke-width="0.45"/>`)}
+    ${sw(1, '32mm 排钻孔', `<circle cx="${lgx + 126}" cy="${lgy + 6}" r="1.6" fill="none" stroke="${INK2}" stroke-width="0.5"/>`)}
+    ${sw(2, '活动层板 / 固定层板', `<line x1="${lgx + 238}" y1="${lgy + 4}" x2="${lgx + 252}" y2="${lgy + 4}" stroke="${INK}" stroke-width="0.7" stroke-dasharray="3 1.5"/><line x1="${lgx + 238}" y1="${lgy + 9}" x2="${lgx + 252}" y2="${lgy + 9}" stroke="${INK}" stroke-width="1"/>`)}
+    ${sw(3, '留空（斜纹）', `<rect x="${lgx + 354}" y="${lgy + 1}" width="14" height="10" fill="url(#p-hatch)" stroke="${GAP_LINE}" stroke-width="0.4"/>`)}
+  </g>`;
+
+  /* 图签：CAD 出图的基本礼貌 —— 图名 / 比例 / 日期 / 柜数 */
+  const tbx = Math.round(W) - 250;
+  const tby = Math.round(H) - 70;
+  s += `<g>
+    <rect x="${tbx}" y="${tby}" width="216" height="44" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
+    <line x1="${tbx}" y1="${tby + 22}" x2="${tbx + 216}" y2="${tby + 22}" stroke="${INK2}" stroke-width="0.5"/>
+    <line x1="${tbx + 132}" y1="${tby}" x2="${tbx + 132}" y2="${tby + 44}" stroke="${INK2}" stroke-width="0.5"/>
+    <text x="${tbx + 6}" y="${tby + 15}" font-size="9.5" fill="${INK}">柜立方 · 定制柜施工三视图</text>
+    <text x="${tbx + 6}" y="${tby + 36}" font-size="9" fill="${INK2}">图比 1:${Math.round(1 / k)} ｜ 单位 mm</text>
+    <text x="${tbx + 138}" y="${tby + 15}" font-size="9" fill="${INK2}">柜体 ${wall.cabinets.length} · 预留块 ${wall.blocks.length}</text>
+    <text x="${tbx + 138}" y="${tby + 36}" font-size="9" fill="${INK2}">${new Date().toLocaleDateString('zh-CN')}</text>
+  </g>`;
+  s += `<text class="sub" x="${pad}" y="${Math.round(H) - 18}">说明：本图为${variantName}版三视图，尺寸单位 mm；「净 宽×高」= 格内空尺寸（不含板厚）；${showDoors ? '门板对角线为开启方向（交点在合页侧）；' : ''}活动层板两侧打 32mm 排钻、配层板销 4 个/层。</text>`;
+  s += `</svg>`;
+  return s;
+}
+
+/* =============================================================
+ * 设计师交付立面图（R1 · 标注强化）
+ * 与三视图的分工：三视图面向生产（排钻/断面），这张图面向
+ * 「给设计师的沟通参考」——整墙一张图 + 编号牌 + 分格净尺寸。
+ * ============================================================= */
+const ANN = { L: 118, R: 74, T: 84, B: 104 };   // 四周标注留白（px）
+
+/* 格类型中文名 */
+const CELL_TYPE_NAME = { open: '开放格', door: '开门', drawer: '抽屉', flapUp: '上翻门', flapDown: '下翻门' };
+
+/* 柜内分格明细（方案包表格用）：按行(y)再列(x)排序，净空 = 包围盒 - 2×板厚 */
+export function cabinetCellRows(cb) {
+  const t = Number(cb.specs && cb.specs.thick) || 18;
+  const cells = (cb.cells || []).filter((e) => !e.hidden)
+    .slice().sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  return cells.map((c, i) => {
+    const netW = Math.max(0, Math.round(c.w - 2 * t));
+    const netH = Math.max(0, Math.round(c.h - 2 * t));
+    const mat = MATERIALS[c.mat];
+    return {
+      no: i + 1,
+      type: CELL_TYPE_NAME[c.type] || c.type,
+      netW, netH,
+      mat: mat ? mat.name : (c.mat || '-'),
+    };
+  });
+}
+
+export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
+  const wallW = wall.w * S, wallH = wall.h * S;
+  const vbW = Math.round(wallW + ANN.L + ANN.R);
+  const vbH = Math.round(wallH + ANN.T + ANN.B);
+  const ox = ANN.L, oy = ANN.T;
+  const dx = ox - PAD, dy = oy - PAD;
+  const floorY = oy + wallH;
+  const vis = wall.cabinets.filter((c) => !c.hidden);
+  const colors = { cFrame: '#7d838d', cBody: '#ffffff', cText: '#8a909a', cGap: '#8a8f98', cGapLine: '#b9bec7', cSeal: '#d5dae2', cRail: '#8fa3bb' };
+  const showCellDims = opts.cellDims !== false;
+
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
+  s += buildDefs('#d8dbe1');
+  s += `<defs><pattern id="p-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#eef0f3"/><line x1="0" y1="0" x2="0" y2="8" stroke="#b9bec7" stroke-width="1" opacity="0.55"/></pattern>`;
+  s += `<pattern id="p-rail" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" fill="#eef2f7"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9c5d3" stroke-width="1.4" opacity="0.9"/></pattern></defs>`;
+  s += `<style>text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}</style>`;
+  s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="#ffffff"/>`;
+
+  /* 墙轮廓 + 地面线 */
+  s += `<rect x="${ox}" y="${oy}" width="${wallW.toFixed(1)}" height="${wallH.toFixed(1)}" fill="none" stroke="#c2c7cf" stroke-width="1" stroke-dasharray="4 3"/>`;
+  s += `<line x1="${(ox - 16).toFixed(1)}" y1="${(floorY + 1).toFixed(1)}" x2="${(ox + wallW + 16).toFixed(1)}" y2="${(floorY + 1).toFixed(1)}" stroke="#9aa0a8" stroke-width="1.4"/>`;
+  s += `<text x="${(ox + wallW + 20).toFixed(1)}" y="${(floorY + 4).toFixed(1)}" font-size="8.5" fill="#9aa0a8">地面</text>`;
+
+  /* 柜体立面（与 2D 画布同源渲染；hideDecor：方案包 2D 图不含柜外陈设，
+   * 各类物品只在 3D 效果图里展示 —— 工程沟通图保持干净） */
+  s += `<g transform="translate(${dx.toFixed(1)},${dy.toFixed(1)})">`;
+  wall.cabinets.forEach((cb) => { if (!cb.hidden) s += drawCabinetPlain(cb, styleIdx, colors, { hideDecor: true }); });
+  s += `</g>`;
+
+  /* 柜体编号牌（G1/G2… 放每柜顶上方，左右不超过墙界） */
+  vis.forEach((cb, i) => {
+    const bx = ox + cb.x * S;
+    const bw = cb.w * S;
+    const label = `G${i + 1}`;
+    const name = (cb.name || '').replace(/[<>&"]/g, '');
+    const tw = 6.4 * (label.length + (name ? name.length + 1 : 0)) + 18;
+    const tagW = Math.min(Math.max(tw, 34), Math.max(bw, 34));
+    const tagX = Math.max(ox, Math.min(bx + bw / 2 - tagW / 2, ox + wallW - tagW));
+    const tagY = Math.max(6, oy + cb.y * S - 20);
+    s += `<g>
+      <rect x="${tagX.toFixed(1)}" y="${tagY.toFixed(1)}" width="${tagW.toFixed(1)}" height="16" rx="3" fill="#3b82f6"/>
+      <text x="${(tagX + tagW / 2).toFixed(1)}" y="${(tagY + 11.5).toFixed(1)}" text-anchor="middle" font-size="9" fill="#ffffff" font-weight="700">${label}${name ? ' · ' + name : ''}</text>
+    </g>`;
+  });
+
+  /* 柜内每格净尺寸（格中心小字；格太小则跳过） */
+  if (showCellDims) {
+    vis.forEach((cb) => {
+      const th = Number(cb.specs && cb.specs.thick) || 18;
+      (cb.cells || []).forEach((c) => {
+        if (c.hidden) return;
+        const bTop = (bodyOf(cb).top || 0);
+        const cx = ox + (cb.x + c.x + c.w / 2) * S;
+        const cy = oy + (cb.y + bTop + c.y + c.h / 2) * S;
+        const netW = Math.round(c.w - 2 * th), netH = Math.round(c.h - 2 * th);
+        if (c.w * S < 44 || c.h * S < 20 || netW <= 0 || netH <= 0) return;
+        s += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" font-size="7.5" fill="#666666" stroke="#ffffff" stroke-width="2.4" paint-order="stroke">净 ${netW}×${netH}</text>`;
+      });
+    });
+  }
+
+  /* ---- 尺寸标注 ---- */
+  /* 底部内层：各柜宽度尺寸链 */
+  if (vis.length) {
+    const wEdges = [ox, ...vis.map((c) => ox + (c.x + c.w) * S)];
+    s += dimChainH(wEdges, floorY + 30, vis.map((c) => Math.round(c.w)), { witnessFrom: floorY + 2 });
+    /* 底部外层：墙宽总尺寸 */
+    s += dimH(ox, ox + wallW, floorY + 62, `墙宽 ${wall.w}`, INK, { witnessFrom: floorY + 2 });
+    /* 左侧内层：首柜「顶留空 / 柜身 / 底座」分段 */
+    const c0 = vis[0], b0 = bodyOf(c0);
+    const y0 = oy + c0.y * S;
+    const hEdges = [0, b0.top, b0.top + b0.oh, b0.top + b0.oh + b0.bottom].map((v) => y0 + v * S);
+    s += dimChainV(ox - 36, hEdges, [
+      b0.top ? Math.round(b0.top) : '',
+      Math.round(b0.oh),
+      b0.bottom ? Math.round(b0.bottom) : '',
+    ], { witnessFrom: ox - 3 });
+    /* 右侧：末柜行高分段（每格净高） */
+    const cl = vis[vis.length - 1];
+    const bl = bodyOf(cl);
+    const lx = ox + (cl.x + cl.w) * S;
+    const byL = oy + cl.y * S + bl.top * S;
+    const ys = [...new Set([0, ...cl.cells.filter((e) => !e.hidden).map((e) => e.y), ...cl.cells.filter((e) => !e.hidden).map((e) => e.y + e.h)])].sort((a, b) => a - b);
+    if (ys.length > 1) {
+      s += dimChainV(lx + 26, ys.map((v) => byL + v * S),
+        ys.slice(0, -1).map((v, i) => Math.round(ys[i + 1] - v)),
+        { side: 'right', witnessFrom: lx + 3 });
+    }
+  }
+  /* 左侧外层：墙高总尺寸 */
+  s += dimV(ox - 78, oy, oy + wallH, `墙高 ${wall.h}`, INK, { witnessFrom: ox - 3 });
+
+  /* 图签 */
+  const tbW = 236, tbH = 46;
+  const tbx = vbW - tbW - 12, tby = vbH - tbH - 10;
+  s += `<g>
+    <rect x="${tbx}" y="${tby}" width="${tbW}" height="${tbH}" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
+    <line x1="${tbx}" y1="${tby + 23}" x2="${tbx + tbW}" y2="${tby + 23}" stroke="${INK2}" stroke-width="0.5"/>
+    <text x="${tbx + 8}" y="${tby + 16}" font-size="10" fill="${INK}" font-weight="700">柜立方 · 设计方案立面图</text>
+    <text x="${tbx + 8}" y="${tby + 38}" font-size="8.5" fill="${INK2}">${(wall.name || '墙面').replace(/[<>&"]/g, '')} ｜ 墙面 ${wall.w}×${wall.h} mm</text>
+    <text x="${tbx + tbW - 8}" y="${tby + 38}" text-anchor="end" font-size="8.5" fill="${INK2}">柜体 ${vis.length} · ${new Date().toLocaleDateString('zh-CN')}</text>
+  </g>`;
+  s += `<text x="14" y="${vbH - 12}" font-size="8.5" fill="#9aa0a8">单位 mm ｜ 编号 G1/G2… 对应参数清单 ｜ 净尺寸 = 格内空（不含板厚）｜ 本图为效果参考，工程图与报价以设计师深化为准</text>`;
+  s += `</svg>`;
+  return s;
+}

@@ -1,0 +1,425 @@
+<script setup>
+/* =============================================================
+ * 报价弹窗（v1.6 重做样式）
+ *
+ * 旧版是一个 ElMessageBox 纯文本弹窗，长、密、没有层次。
+ * 新版按「一眼看到总价——知道钱花在哪——能拿去报价」三段组织：
+ *   hero   总价 + 折合单价 + 关键指标
+ *   构成   板材 / 封边 / 五金 的堆叠占比条
+ *   明细   分项金额与占比表（板材按材质+厚度合并）
+ * ============================================================= */
+import { computed } from 'vue';
+import { ElMessage } from 'element-plus';
+import { useDesignStore } from '../store/design.js';
+import { MATERIALS } from '../data/index.js';
+import { BOARD_TYPES, HARDWARE_PRICE } from '../data/prices.js';
+import { cabinetFootprintArea, COST_CAT_NAMES } from '../core/parts.js';
+
+const store = useDesignStore();
+
+const visible = computed({
+  get: () => store.quoteVisible,
+  set: (v) => { store.quoteVisible = v; },
+});
+
+const summary = computed(() => store.bom.summary);
+
+const money = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
+const num = (n, d = 0) => Number(n || 0).toFixed(d);
+
+const cabCount = computed(() => store.wall.cabinets.filter((c) => !c.hidden).length);
+/* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次） */
+const projArea = computed(() => cabinetFootprintArea(store.wall));
+
+const boardOptions = Object.keys(BOARD_TYPES).map((k) => ({
+  value: k,
+  label: `${BOARD_TYPES[k].name}（¥${BOARD_TYPES[k].price}/㎡）`,
+}));
+const boardBodySel = computed({
+  get: () => store.boardBody,
+  set: (v) => store.setBoardType('body', v),
+});
+const boardDoorSel = computed({
+  get: () => store.boardDoor,
+  set: (v) => store.setBoardType('door', v),
+});
+
+const cost = computed(() => summary.value.cost);
+const material = computed(() => cost.value.material || 0);
+
+/* 三档成本构成（板材 / 封边 / 五金） */
+const segs = computed(() => {
+  const s = summary.value;
+  const m = material.value || 1;
+  const list = [
+    { key: 'board', name: '板材', amount: s.cost.board, color: '#2F3640' },
+    { key: 'band', name: '封边', amount: s.cost.band, color: '#A16207' },
+    { key: 'hardware', name: '五金', amount: s.cost.hardware, color: '#9AA4AF' },
+  ];
+  return list.map((x) => ({ ...x, pct: Math.round((x.amount / m) * 1000) / 10 }));
+});
+
+const hwNames = { hinge: '铰链', bar: '条形拉手', dot: '圆点拉手', slide: '抽屉滑轨', pin: '层板销' };
+
+const costRows = computed(() => {
+  const s = summary.value;
+  const rows = [];
+  s.groups.forEach((g) => {
+    rows.push({
+      kind: 'board',
+      name: COST_CAT_NAMES[g.cat] || '板材',
+      spec: `${(MATERIALS[g.mat] || {}).name || g.mat}饰面 · ${(g.cat === 'special')
+        ? '特殊面材，按饰面计价'
+        : (g.cat === 'door' ? s.boardTypes.doorName : s.boardTypes.bodyName)} · ${g.T}mm`,
+      qty: `${g.pieces} 块 / ${g.sheets} 张`,
+      base: g.cost,
+    });
+  });
+  rows.push({ kind: 'band', name: '封边', spec: 'PVC / ABS 同档', qty: `${num(s.bandM, 1)} m`, base: s.cost.band });
+  Object.keys(hwNames).forEach((k) => {
+    const q = (s.hardware || {})[k] || 0;
+    if (!q) return;
+    rows.push({
+      kind: 'hardware',
+      name: '五金',
+      spec: `${hwNames[k]} · 单价 ${money(HARDWARE_PRICE[k] || 0)}`,
+      qty: `${q} 件`,
+      base: q * (HARDWARE_PRICE[k] || 0),
+    });
+  });
+  const m = material.value || 1;
+  rows.forEach((r) => {
+    r.pct = Math.round((r.base / m) * 1000) / 10;
+    r.quoted = Math.round(r.base * (cost.value.factor || 1));
+  });
+  return rows;
+});
+
+/* 折合单价：按投影面积（客户最熟悉的口径）与板件净面积各给一个 */
+const perProj = computed(() => (projArea.value ? cost.value.total / projArea.value : 0));
+const perNet = computed(() => (summary.value.area ? cost.value.total / summary.value.area : 0));
+
+const shelfLine = computed(() => {
+  const s = summary.value.shelves || {};
+  const bits = [];
+  if (s.adjustable) bits.push(`活动层板 ${s.adjustable} 块（32mm 排钻）`);
+  if (s.fixed) bits.push(`固定层板 ${s.fixed} 块`);
+  if (summary.value.rails) bits.push(`拉条 ${summary.value.rails} 根`);
+  return bits.join(' · ');
+});
+
+function quoteText() {
+  const s = summary.value;
+  const lines = [
+    `柜立方 · 报价单（${store.wall.name}）`,
+    `柜体 ${cabCount.value} 组 ｜ 板件 ${s.pieces} 块（${s.rows} 种规格）｜ 板材 ${s.sheets} 张 ｜ 净面积 ${num(s.area, 2)} ㎡ ｜ 封边 ${num(s.bandM, 1)} m`,
+    `板材类型：柜体 ${s.boardTypes.bodyName} ｜ 柜门 ${s.boardTypes.doorName}（面板贴皮饰面不计价差）`,
+  ];
+  if (shelfLine.value) lines.push(`工艺：${shelfLine.value}`);
+  lines.push(`材料成本：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}`);
+  lines.push(`预估报价：${money(s.cost.total)}（材料 × ${s.cost.factor}，含开料加工 / 封边人工 / 运输 / 利润）`);
+  lines.push(`折合：投影面积 ${money(perProj.value)}/㎡（投影 ${num(projArea.value, 2)} ㎡） ｜ 板件净面积 ${money(perNet.value)}/㎡`);
+  lines.push('注：不含台面、五金升级、现场安装与运输上楼，实际以工厂复尺报价为准。');
+  return lines.join('\n');
+}
+
+async function copyQuote() {
+  const text = quoteText();
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    ElMessage.success('报价已复制，可直接粘贴给客户');
+  } catch (e) {
+    ElMessage.warning('浏览器未允许复制，请手动选择文本');
+  }
+}
+
+function openBom() {
+  store.quoteVisible = false;
+  store.openBom();
+}
+</script>
+
+<template>
+  <el-dialog
+    v-model="visible"
+    width="780px"
+    top="5vh"
+    append-to-body
+    class="quote-dlg"
+    :show-close="true"
+    title=""
+  >
+    <template #header>
+      <div class="q-head">
+        <h2>报价估算</h2>
+        <span class="q-head-sub">{{ store.wall.name }} · {{ cabCount }} 组柜体</span>
+      </div>
+    </template>
+
+    <!-- 总价区 -->
+    <div class="q-hero">
+      <div class="q-hero-main">
+        <div class="q-eyebrow">预估报价</div>
+        <div class="q-total">{{ money(cost.total) }}</div>
+        <div class="q-caption">
+          材料 {{ money(cost.material) }} × {{ cost.factor }}（含开料加工 / 封边人工 / 运输 / 利润）
+        </div>
+      </div>
+      <div class="q-hero-side">
+        <div class="q-metric">
+          <span>折合投影（{{ num(projArea, 2) }} ㎡）</span>
+          <b>{{ money(perProj) }}<i>/㎡</i></b>
+        </div>
+        <div class="q-metric">
+          <span>板件净面积单价</span>
+          <b>{{ money(perNet) }}<i>/㎡</i></b>
+        </div>
+        <div class="q-metric">
+          <span>板件 / 板材</span>
+          <b>{{ summary.pieces }}<i>块</i> · {{ summary.sheets }}<i>张</i></b>
+        </div>
+      </div>
+    </div>
+
+    <!-- 板材选择 -->
+    <div class="q-block">
+      <div class="q-block-hd">
+        <span>板材类型</span>
+        <span class="q-block-hint">定制柜基材为非实木板材，面板贴皮饰面只影响花色不计价差</span>
+      </div>
+      <div class="q-board-row">
+        <label class="q-board-lbl">柜体板材</label>
+        <el-select v-model="boardBodySel" size="small" class="q-board-sel">
+          <el-option v-for="o in boardOptions" :key="o.value" :value="o.value" :label="o.label" />
+        </el-select>
+        <label class="q-board-lbl">柜门板材</label>
+        <el-select v-model="boardDoorSel" size="small" class="q-board-sel">
+          <el-option v-for="o in boardOptions" :key="o.value" :value="o.value" :label="o.label" />
+        </el-select>
+      </div>
+      <div class="q-note dim">玻璃、镜面、金属拉丝等特殊门板不是板材，按饰面单价单独计价；切换板材后下方明细与报价即时重算。</div>
+    </div>
+
+    <!-- 成本构成 -->
+    <div class="q-block">
+      <div class="q-block-hd">
+        <span>材料成本构成</span>
+        <span class="q-block-val">{{ money(cost.material) }}</span>
+      </div>
+      <div class="q-bar">
+        <div
+          v-for="s in segs"
+          :key="s.key"
+          class="q-seg"
+          :style="{ width: Math.max(s.pct, 0.5) + '%', background: s.color }"
+          :title="`${s.name} ${money(s.amount)}（${s.pct}%）`"
+        >
+          <span v-if="s.pct >= 10">{{ s.pct }}%</span>
+        </div>
+      </div>
+      <div class="q-legend">
+        <span v-for="s in segs" :key="s.key" class="q-legend-item">
+          <i :style="{ background: s.color }"></i>
+          {{ s.name }}
+          <b>{{ money(s.amount) }}</b>
+          <em>{{ s.pct }}%</em>
+        </span>
+      </div>
+    </div>
+
+    <!-- 明细表 -->
+    <div class="q-block">
+      <div class="q-block-hd">
+        <span>分项明细</span>
+        <span class="q-block-hint">分项金额 × {{ cost.factor }} = 报价</span>
+      </div>
+      <el-table :data="costRows" size="small" class="q-table" max-height="252" border>
+        <el-table-column label="类别" width="86">
+          <template #default="{ row }">
+            <span class="q-kind" :class="row.kind">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="spec" label="规格 / 说明" min-width="190" show-overflow-tooltip />
+        <el-table-column prop="qty" label="数量" width="120" align="right" />
+        <el-table-column label="材料成本" width="100" align="right">
+          <template #default="{ row }">{{ money(row.base) }}</template>
+        </el-table-column>
+        <el-table-column label="占比" width="72" align="right">
+          <template #default="{ row }"><span class="q-pct">{{ row.pct }}%</span></template>
+        </el-table-column>
+        <el-table-column label="计入报价" width="104" align="right">
+          <template #default="{ row }"><b>{{ money(row.quoted) }}</b></template>
+        </el-table-column>
+      </el-table>
+      <div class="q-sum">
+        <span>材料合计 <b>{{ money(cost.material) }}</b></span>
+        <span class="q-sum-op">× {{ cost.factor }}</span>
+        <span class="q-sum-total">预估报价 <b>{{ money(cost.total) }}</b></span>
+      </div>
+    </div>
+
+    <div class="q-note" v-if="shelfLine">工艺构成：{{ shelfLine }}</div>
+    <div class="q-note dim">
+      计价口径：板件按净锯面积（成品尺寸 − 封边厚度）× 所选板材类型单价 × 厚度系数；柜体 / 柜门板材分开计价，面板贴皮饰面不另计价；
+      板材按 1220×2440、利用率 82% 折算张数。投影面积 = 柜体投影到墙面所占的面积（重叠部分只算一次）。
+      不含台面、五金升级、现场安装与上楼费，实际以工厂复尺报价为准。
+    </div>
+
+    <template #footer>
+      <div class="q-foot">
+        <el-button @click="copyQuote">复制报价单</el-button>
+        <el-button @click="openBom">查看开料单</el-button>
+        <el-button type="primary" @click="store.quoteVisible = false">完成</el-button>
+      </div>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+/* ---------- 头部 ---------- */
+.q-head { display: flex; align-items: baseline; gap: 10px; }
+.q-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.q-head-sub { font-size: 11.5px; color: var(--text-3); }
+
+/* ---------- 总价 ---------- */
+.q-hero {
+  display: flex;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.q-hero-main { flex: 1; min-width: 0; }
+.q-eyebrow { font-size: 11.5px; color: var(--text-3); letter-spacing: 0.6px; }
+.q-total {
+  font-size: 34px;
+  font-weight: 650;
+  line-height: 1.1;
+  margin: 3px 0 5px;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.5px;
+}
+.q-caption { font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
+.q-hero-side {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-left: 16px;
+  border-left: 1px dashed var(--border-strong);
+  min-width: 208px;
+}
+.q-metric { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.q-metric span { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.q-metric b { font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; }
+.q-metric b i { font-size: 10px; font-style: normal; color: var(--text-3); margin-left: 1px; }
+
+/* ---------- 区块 ---------- */
+.q-block { margin-top: 16px; }
+.q-block-hd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-weight: 600;
+}
+.q-block-val { font-size: 13px; color: var(--text); font-variant-numeric: tabular-nums; }
+.q-block-hint { font-weight: 400; font-size: 11px; color: var(--text-3); }
+
+/* 堆叠占比条 */
+.q-bar {
+  display: flex;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.q-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  color: #fff;
+  transition: width 0.3s ease;
+}
+.q-legend { display: flex; gap: 18px; margin-top: 8px; flex-wrap: wrap; }
+.q-legend-item { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-2); }
+.q-legend-item i { width: 8px; height: 8px; border-radius: 2px; }
+.q-legend-item b { font-variant-numeric: tabular-nums; color: var(--text); }
+.q-legend-item em { font-style: normal; font-size: 10.5px; color: var(--text-3); }
+
+/* 板材选择 */
+.q-board-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.q-board-lbl { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.q-board-sel { width: 240px; }
+
+/* 表格 */
+.q-table { border-radius: var(--radius); overflow: hidden; }
+.q-table :deep(.el-table__cell) { padding: 5px 0; }
+.q-table :deep(.el-table__header th) {
+  background: var(--bg);
+  color: var(--text-3);
+  font-weight: 600;
+  font-size: 11px;
+}
+.q-kind {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: var(--bg);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+.q-kind.board { color: #337ecc; border-color: rgba(64, 158, 255, 0.35); background: rgba(64, 158, 255, 0.08); }
+.q-kind.band { color: #4e9a2f; border-color: rgba(103, 194, 58, 0.35); background: rgba(103, 194, 58, 0.08); }
+.q-kind.hardware { color: #b0781f; border-color: rgba(230, 162, 60, 0.35); background: rgba(230, 162, 60, 0.08); }
+.q-pct { color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* 合计行 */
+.q-sum {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.q-sum b { color: var(--text); font-variant-numeric: tabular-nums; }
+.q-sum-op { color: var(--text-3); }
+.q-sum-total { padding-left: 12px; border-left: 1px solid var(--border-strong); }
+.q-sum-total b { color: var(--primary); font-size: 15px; }
+
+/* 说明 */
+.q-note {
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--text-2);
+  background: var(--bg);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+.q-note.dim { color: var(--text-3); margin-top: 6px; }
+
+.q-foot { display: flex; justify-content: flex-end; gap: 8px; }
+</style>

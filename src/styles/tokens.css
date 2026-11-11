@@ -1,0 +1,193 @@
+/* =============================================================
+ * 设计变量（三层结构：primitive → semantic → component）
+ *
+ * 视觉方向：Minimalism & Swiss Style（ui-ux-pro-max / style 域检索结果）
+ *   - 单强调色 + 墨色主按钮，靠层级与留白而不是描边堆叠
+ *   - 4/8 间距节奏，圆角收小（4/6），阴影只在浮层出现
+ *   - 选中/焦点有功能色（select / focus），不跟品牌色混用
+ * 三层的好处：换色只动 semantic 一层，组件里不出现原始色值。
+ * ============================================================= */
+
+:root {
+  /* ---------- L1 Primitive：原始色阶 ---------- */
+  --ink-950: #14171A;
+  --ink-900: #1B1F23;
+  --ink-800: #23282D;
+  --ink-700: #313840;
+  --ink-600: #454D56;
+  --ink-500: #5C6570;
+  --ink-400: #78828D;
+  --ink-300: #9AA4AF;
+  --ink-200: #C3CAD2;
+  --ink-150: #D8DDE3;
+  --ink-100: #E6E9ED;
+  --ink-50: #F2F4F6;
+  --paper: #FFFFFF;
+  --paper-2: #FAFAF9;
+
+  --brass-700: #8A5A00;
+  --brass-600: #A16207;
+  --brass-500: #B7791F;
+  --brass-200: #EBD9B0;
+  --brass-soft: #FBF4E3;
+
+  --blue-600: #2563EB;
+  --blue-soft: #EAF0FD;
+  --red-600: #B42318;
+  --red-soft: #FEEDEB;
+  --green-600: #067647;
+  --green-soft: #E8F5EE;
+  --amber-600: #B54708;
+  --amber-soft: #FDF2E6;
+
+  /* ---------- L2 Semantic：用途别名（浅色） ---------- */
+  --bg: #EFF1F3;
+  --panel: var(--paper);
+  --surface: var(--paper);
+  --surface-2: var(--ink-50);
+  --canvas: #E8EAED;
+  --border: var(--ink-100);
+  --border-strong: var(--ink-150);
+  --text: var(--ink-900);
+  --text-2: var(--ink-600);
+  --text-3: var(--ink-400);
+  --text-inverse: var(--paper);
+
+  /* 主色 = 墨色：主按钮、选中态、强调文字 */
+  --primary: var(--ink-800);
+  --primary-dark: var(--ink-950);
+  --primary-soft: var(--ink-100);
+  --on-primary: var(--paper);
+  /* 强调色 = 黄铜：品牌标记、焦点环、关键数字，克制使用 */
+  --accent: var(--brass-600);
+  --accent-soft: var(--brass-soft);
+  /* 功能色：画布选中 / 危险 / 成功 / 警告 */
+  --select: var(--blue-600);
+  --select-soft: var(--blue-soft);
+  --danger: var(--red-600);
+  --danger-soft: var(--red-soft);
+  --success: var(--green-600);
+  --success-soft: var(--green-soft);
+  --warning: var(--amber-600);
+  --warning-soft: var(--amber-soft);
+
+  --hover-bg: var(--ink-50);
+  --active-bg: #EDEFF2;
+  --active-border: var(--ink-200);
+  --input-bg: var(--paper);
+  --card-active-bg: #F4F1EA;
+  --hint-bg: rgba(255, 255, 255, 0.86);
+  --thumb-b: var(--ink-150);
+  --thumb-f: var(--ink-100);
+  --preview-border: rgba(0, 0, 0, 0.08);
+  --focus-ring: var(--brass-600);
+
+  /* ---------- L3 Component：尺寸 / 节奏 / 动效 ---------- */
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+
+  --shadow-1: 0 1px 2px rgba(20, 23, 26, 0.06), 0 1px 3px rgba(20, 23, 26, 0.04);
+  --shadow-2: 0 6px 20px rgba(20, 23, 26, 0.12), 0 2px 6px rgba(20, 23, 26, 0.06);
+
+  --topbar-h: 48px;
+  --statusbar-h: 24px;
+  --left-w: 208px;
+  --right-w: 296px;
+}
+
+/* 深色主题：同一套语义，换值不换名 */
+:root[data-theme='dark'] {
+  --bg: #131619;
+  --panel: #1A1E22;
+  --surface: #1A1E22;
+  --surface-2: #20252A;
+  --canvas: #101316;
+  --border: #2A3036;
+  --border-strong: #363D45;
+  --text: #E7EAEE;
+  --text-2: #B7BEC7;
+  --text-3: #8B939D;
+  --text-inverse: #14171A;
+
+  --primary: #D9DEE4;
+  --primary-dark: #F1F3F5;
+  --primary-soft: #262C33;
+  --on-primary: #14171A;
+  --accent: #D4A72C;
+  --accent-soft: #2B2417;
+  --select: #6BA0FF;
+  --select-soft: #1E2A3D;
+  --danger: #F97066;
+  --danger-soft: #35211F;
+  --success: #4ED19B;
+  --success-soft: #16281F;
+  --warning: #F0A44B;
+  --warning-soft: #2E2417;
+
+  --hover-bg: #22282E;
+  --active-bg: #262C33;
+  --active-border: #3B434C;
+  --input-bg: #20252A;
+  --card-active-bg: #2A2A22;
+  --hint-bg: rgba(26, 30, 34, 0.88);
+  --thumb-b: #333A42;
+  --thumb-f: #3F474F;
+  --preview-border: rgba(255, 255, 255, 0.1);
+  --focus-ring: #D4A72C;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+/* =============================================================
+ * 平板与触屏适配
+ * iPad 横屏（1024 / 1180）是现场量房的主要场景：
+ * 靠收窄两侧面板把画布让出来，而不是把面板藏起来。
+ * ============================================================= */
+@media (max-width: 1180px) {
+  :root {
+    --left-w: 176px;
+    --right-w: 252px;
+  }
+}
+@media (max-width: 980px) {
+  :root {
+    --left-w: 148px;
+    --right-w: 208px;
+    --topbar-h: 44px;
+  }
+}
+
+/* 触屏：画布区禁止浏览器手势抢事件 */
+@media (pointer: coarse) {
+  .canvas-stage,
+  .d3-container,
+  .d3-wrap {
+    touch-action: none;
+  }
+}
+
+/* 降低动效偏好：所有过渡与动画降到 1ms（无障碍要求） */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 1ms;
+    --dur-2: 1ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

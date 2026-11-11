@@ -1,0 +1,1887 @@
+<script setup>
+import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { useDesignStore, mountOf } from '../store/design.js';
+import { STYLES } from '../data/index.js';
+import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset } from '../core/cabinet.js';
+import { handleList } from '../core/handles.js';
+import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
+import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
+import { getDecorModelSync, requestDecorModel, hasDecorModel, prefetchDecorModels, progressState, onProgress } from '../core/assets3d.js';
+import { decorZOf, zFrameOf, dzOf, cabinetInnerZ } from '../core/decorPlace.js';
+
+const store = useDesignStore();
+const container = ref(null);
+const errorMsg = ref('');
+/* 3D 引擎加载中（切到 3D 后才发生） */
+const loadingEngine = ref(false);
+/* 模型加载进度：{ loading, ready, failed, total, queued } */
+const modelProgress = ref({ loading: 0, ready: 0, failed: 0, total: 0, queued: 0 });
+
+let THREE = null;
+let renderer = null;
+let scene = null;
+let camera = null;
+let group = null;
+let rafId = 0;
+let disposed = false;
+let rebuildQueued = false;
+let ro = null;
+let unsubProgress = null;
+
+const SCALE = 0.01;     // mm -> world unit（1 单位 = 100mm）
+const WALL_T = 1.5;     // 实体墙厚度 = 150mm
+const SCALE_TARGET = { x: 0, y: 0, z: 0 };
+const MAT = {};         // 复用材质（墙/地/块/线框），避免重建时泄漏显存
+
+/* 门板开合：门扇以合页为轴的 pivot，重建时清空、由 animate() 平滑驱动 */
+const doorPivots = [];
+const DOOR_MAX = 1.75;  // 最大开启角 ≈ 100°
+let doorCur = 0;        // 当前开合进度 0..1
+
+const view = { theta: 0.62, phi: 0.32, dist: 62 };
+let orbit = null;       // { x, y }
+let objDrag = null;     // { kind, id, start, orig, armed, px, py }
+let pointer = { x: 0, y: 0 };
+let _rc = null;
+const raycaster = () => {
+  if (!THREE) return null;
+  if (!_rc) _rc = new THREE.Raycaster();
+  return _rc;
+};
+
+/* ---------------- Three 加载 ---------------- */
+function loadThree() {
+  return new Promise((resolve) => {
+    if (window.THREE) { THREE = window.THREE; resolve(); return; }
+    /* 离线单文件版：three.js 以「惰性 JSON 文本」存在 HTML 里，
+       首屏不编译它；第一次切到 3D 时才取出执行（file:// 下同样可用）。 */
+    const boot = window.__GLF_BOOT;
+    if (boot && boot.hasVendor('three') && boot.runVendor('three') && window.THREE) {
+      THREE = window.THREE;
+      resolve();
+      return;
+    }
+    /* 开发 / 公网部署：从 public/vendors 动态加载 */
+    const url = import.meta.env.BASE_URL + 'vendors/three/three.min.js';
+    const script = document.createElement('script');
+    script.src = url;
+    script.onload = () => { THREE = window.THREE; resolve(); };
+    script.onerror = () => {
+      errorMsg.value = 'Three.js 本地库加载失败，请确认 public/vendors/three/three.min.js 存在（运行 npm install 后会自动复制）';
+      resolve();
+    };
+    document.head.appendChild(script);
+  });
+}
+
+/* ---------------- 几何辅助 ---------------- */
+function addBox(parent, w, h, d, cx, cy, cz, material, userData) {
+  const geo = new THREE.BoxGeometry(Math.max(0.001, w), Math.max(0.001, h), Math.max(0.001, d));
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.set(cx, cy, cz);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  if (userData) mesh.userData = userData;
+  parent.add(mesh);
+  return mesh;
+}
+
+function addCyl(parent, radius, height, material, userData) {
+  const geo = new THREE.CylinderGeometry(radius, radius, Math.max(0.001, height), 20);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  if (userData) mesh.userData = userData;
+  parent.add(mesh);
+  return mesh;
+}
+
+function clearGroup() {
+  const stack = [...group.children];
+  while (stack.length) {
+    const o = stack.pop();
+    if (o.children && o.children.length) stack.push(...o.children);
+    if (o.geometry) o.geometry.dispose();
+  }
+  group.clear();
+  doorPivots.length = 0;
+}
+
+/* 把开合进度写进每个门扇的 rotation.y（合页在左 → 负角，在右 → 正角） */
+function applyDoorAngle(v) {
+  const a = v * DOOR_MAX;
+  for (const d of doorPivots) d.pivot.rotation.y = d.sign * a;
+}
+
+/* 每帧向目标值缓动，得到「慢慢推开」而不是硬切 */
+function stepDoors() {
+  const target = Math.max(0, Math.min(1, Number(store.doorOpen) || 0));
+  if (Math.abs(doorCur - target) < 0.0005) return;
+  doorCur += (target - doorCur) * 0.16;
+  if (Math.abs(target - doorCur) < 0.002) doorCur = target;
+  applyDoorAngle(doorCur);
+}
+
+function bodyMaterialKey() {
+  const st = STYLES[store.styleIdx] || STYLES[0];
+  return st.body || 'cream';
+}
+
+/* 静态材质（只创建一次，主题变化时改色） */
+function ensureStaticMats() {
+  const dark = store.theme === 'dark';
+  if (!MAT.wall) {
+    MAT.wall = new THREE.MeshStandardMaterial({ color: 0xf7f6f3, roughness: 0.98, metalness: 0 });
+    MAT.floor = new THREE.MeshStandardMaterial({ color: 0xf2f3f6, roughness: 0.95 });
+    MAT.block = new THREE.MeshStandardMaterial({ color: 0x409eff, transparent: true, opacity: 0.18, roughness: 0.6 });
+    MAT.blockEdge = new THREE.LineBasicMaterial({ color: 0x409eff });
+    MAT.blockEdgeSel = new THREE.LineBasicMaterial({ color: 0xffd04a });
+    MAT.axis = new THREE.LineBasicMaterial({ color: 0xb9bec7 });
+    MAT.outline = new THREE.LineBasicMaterial({ color: 0x2563eb });
+    MAT.outlineHover = new THREE.LineBasicMaterial({ color: 0x7ea6dc, transparent: true, opacity: 0.85 });
+    MAT.outlineDiv = new THREE.LineBasicMaterial({ color: 0xa16207 });
+    MAT.handle = new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.3, metalness: 0.78 });
+    MAT.shadow = new THREE.MeshStandardMaterial({ color: 0x2b2d33, roughness: 0.95 });
+  }
+  // 墙面：浅色主题接近纯白，深色主题改成浅灰（否则一片黑看不出体量）
+  MAT.wall.color.set(dark ? 0x44474e : 0xefede8);
+  MAT.floor.color.set(dark ? 0x232428 : 0xe6e8ec);
+  MAT.axis.color.set(dark ? 0x6b6e76 : 0xb9bec7);
+}
+
+/* ---------------- 把手（真实五金尺寸） ----------------
+ * 门板会绕合页轴开合，所以门板上的把手要挂进同一块「门扇 pivot」，
+ * 传入 off 给出 pivot 的世界坐标（mm→world 已换算）与扇号，坐标就写成相对值。
+ */
+function addHandles(g, cell, yTop, D, udCell, off) {
+  const list = handleList(cell);
+  if (!list.length) return;
+  const hm = MAT.handle;
+  const ox = off ? off.px : 0;
+  const oy = off ? off.py : 0;
+  const oz = off ? off.pz : 0;
+  const only = off && off.leaf != null ? off.leaf : null;
+  list.forEach((hg) => {
+    if (only != null && hg.leaf !== only) return;
+    const len = Math.max(0.04, hg.len * SCALE);
+    const r = (hg.dia / 2) * SCALE;
+    const standoff = hg.standoff * SCALE;
+    const hx = (cell.x + hg.x) * SCALE - ox;
+    const hy = yTop - (cell.y + hg.y) * SCALE - oy;
+    const face = D - oz;
+
+    if (hg.kind === 'dot') {
+      // 圆点拉手：底座 + 球头
+      const base = addCyl(g, r * 0.62, standoff * 0.55, hm, udCell);
+      base.rotation.x = Math.PI / 2;
+      base.position.set(hx, hy, face + standoff * 0.275);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 12), hm);
+      knob.position.set(hx, hy, face + standoff);
+      knob.castShadow = true;
+      knob.userData = udCell;
+      g.add(knob);
+      return;
+    }
+
+    // 条形拉手：杆 + 两端支座（离门面 standoff）
+    const bar = addCyl(g, r, len, hm, udCell);
+    if (hg.vertical) {
+      bar.position.set(hx, hy, face + standoff);
+    } else {
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(hx, hy, face + standoff);
+    }
+    const postLen = standoff;
+    const posts = hg.vertical ? [hy - len * 0.38, hy + len * 0.38] : [hy, hy];
+    const px = hg.vertical ? [hx, hx] : [hx - len * 0.38, hx + len * 0.38];
+    for (let i = 0; i < 2; i++) {
+      const p = addCyl(g, r * 0.62, postLen, hm, udCell);
+      p.rotation.x = Math.PI / 2;
+      p.position.set(px[i], posts[i], face + postLen / 2);
+    }
+  });
+}
+
+/* =============================================================
+ * 回转体轮廓（Lathe）：花瓶、水壶、灯罩这类东西用圆柱 = 一个桶。
+ *
+ * 这里按真实器型写归一化剖面（radius 0–1，height 0–1），用 LatheGeometry 旋成
+ * 有收腰、有口沿、有圈足的实体 —— 顶点数只有几百，比引 glTF 模型省得多。
+ * 需要更高精度时再换 GLB（见文档「3D 物品模型方案」）。
+ * ============================================================= */
+const LATHE = {
+  vase: [[0, 0], [0.34, 0], [0.40, 0.05], [0.46, 0.34], [0.30, 0.68], [0.36, 0.88], [0.32, 0.96], [0.36, 1], [0, 1]],
+  driedFlower: [[0, 0], [0.30, 0], [0.26, 0.10], [0.20, 0.55], [0.26, 0.9], [0.30, 1], [0, 1]],
+  kettle: [[0, 0], [0.40, 0], [0.44, 0.06], [0.46, 0.55], [0.40, 0.86], [0.44, 1], [0, 1]],
+  riceCooker: [[0, 0], [0.42, 0], [0.46, 0.10], [0.46, 0.72], [0.40, 0.92], [0.30, 1], [0, 1]],
+  potSet: [[0, 0], [0.40, 0], [0.44, 0.08], [0.44, 0.82], [0.40, 1], [0, 1]],
+  cutlery: [[0, 0], [0.36, 0], [0.38, 0.06], [0.38, 0.94], [0.34, 1], [0, 1]],
+  laundryBin: [[0, 0], [0.36, 0], [0.46, 0.12], [0.50, 0.55], [0.46, 0.94], [0.42, 1], [0, 1]],
+  tableLamp: [[0, 0], [0.30, 0], [0.34, 0.05], [0.32, 0.55], [0.20, 0.62], [0.50, 0.72], [0.52, 0.86], [0.30, 1], [0, 1]],
+  candle: [[0, 0], [0.40, 0], [0.42, 0.05], [0.42, 0.92], [0.36, 1], [0, 1]],
+  fruitBowl: [[0, 0], [0.22, 0], [0.30, 0.12], [0.50, 0.62], [0.54, 0.78], [0.48, 0.8], [0.40, 0.6], [0.24, 0.16], [0, 0.14]],
+  clock: [[0, 0], [0.48, 0], [0.5, 0.12], [0.5, 0.88], [0.46, 1], [0, 1]],
+  sculpture: [[0, 0], [0.36, 0], [0.30, 0.12], [0.44, 0.4], [0.34, 0.7], [0.42, 0.92], [0.20, 1], [0, 1]],
+  spotLight: [[0, 0], [0.30, 0], [0.46, 0.35], [0.46, 1], [0, 1]],
+  pot: [[0, 0], [0.34, 0], [0.44, 0.75], [0.48, 1], [0.44, 1], [0, 1]],
+};
+
+/* 归一化剖面 → 旋转体网格（底面在 y = 0，尺寸按 dw/dh/dd 缩放） */
+function addLathe(g, id, dw, dh, dd, mat, ud) {
+  const pts = LATHE[id];
+  if (!pts || !THREE) return null;
+  const geo = new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), 30);
+  const m = new THREE.Mesh(geo, mat);
+  m.scale.set(dw / 2, dh, dd / 2);
+  m.castShadow = true;
+  m.receiveShadow = true;
+  m.userData = ud;
+  g.add(m);
+  return m;
+}
+
+/* =============================================================
+ * 真实模型 → 实例
+ * 模型几何顶点不以中心为原点：渲染位置 = position + scale × 原始基准。
+ * 目标是「底面中心落在 (px, py−dh/2, pz)」——与占位盒的定位口径一致，
+ * screenOfDecor 投影点与 raycast 命中才能对上。
+ * ============================================================= */
+function cloneRealModel(realModel, dw, dh, dd, px, py, pz, udDec) {
+  const inst = realModel.scene.clone(true);
+  const s = realModel.size || { x: 0.2, y: 0.2, z: 0.2 };
+  const raw = realModel.raw || { cx: 0, bottom: 0, cz: 0 };
+  const sx = dw / s.x, sy = dh / s.y, sz = dd / s.z;
+  inst.scale.set(sx, sy, sz);
+  inst.position.set(
+    px - sx * raw.cx,
+    (py - dh / 2) - sy * raw.bottom,
+    pz - sz * raw.cz,
+  );
+  inst.traverse((o) => {
+    if (o.isMesh) {
+      o.userData = udDec;
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  return inst;
+}
+
+/* 待替换的占位件：kind → [{ dg, placeholders, dw, dh, dd, px, py, pz, udDec }]
+   dg 是该陈设旋转枢轴下的内层容器，替换真模型时必须挂回去，否则朝向会丢。 */
+const decorPending = new Map();
+
+/**
+ * 某个品类的真模型到位 → 把该品类所有占位件换成真模型。
+ * 只动这一批对象，不重建整个场景。
+ */
+function upgradeDecorModels(kind) {
+  const list = decorPending.get(kind);
+  if (!list || !list.length) return;
+  const realModel = getDecorModelSync(THREE, kind);
+  if (!realModel) return;
+  decorPending.delete(kind);
+  list.forEach((it) => {
+    /* 占位件可能已经被移除（柜体被删 / 场景重建），跳过 */
+    if (!it.dg || !it.dg.parent) return;
+    it.placeholders.forEach((ph) => {
+      if (!ph || !ph.parent) return;
+      ph.parent.remove(ph);
+      if (ph.geometry) ph.geometry.dispose();
+    });
+    const inst = cloneRealModel(realModel, it.dw, it.dh, it.dd, it.px, it.py, it.pz, it.udDec);
+    it.dg.add(inst);
+  });
+}
+
+/* ---------------- 柜体 ---------------- */
+function buildCabinet(cb) {
+  const g = new THREE.Group();
+  const spec = cb.specs || {};
+  const t = ((spec.thick) || 18) * SCALE;
+  const W = cb.w * SCALE;
+  const H = cb.h * SCALE;
+  const D = cb.d * SCALE;
+  const body = bodyOf(cb);
+  const topGap = body.top * SCALE;
+  const botGap = body.bottom * SCALE;
+  const bH = body.oh * SCALE;
+  const bTop = H - topGap;      // 柜身顶（局部 y）
+  const backName = spec.back || '9mm 背板';
+  const tb = (backName === '无背板' ? 0 : backName === '5mm 背板' ? 5 : 9) * SCALE;
+  const bodyKey = spec.bodyMat || bodyMaterialKey();
+  const ud = { kind: 'cabinet', id: cb.id, cellIndex: -1 };
+  const hp = spec.hideParts || {};
+
+  // 柜身板件：背板贴墙，向 +Z 方向延伸柜深
+  // topStyle：side=侧盖顶（侧板通到顶，顶板夹中间）| top=顶盖侧（顶板通长，侧板压在顶板下）
+  const topOver = (spec.topStyle || 'side') === 'top';
+  const sideH = topOver ? Math.max(0.001, bH - t) : bH;
+  const sideY = botGap + sideH / 2;
+
+  /* 背板安装方式（v1.6）：
+   *   overlay 外盖贴背 → 背板在最后 [0, tb]，柜身板从 tb 起，深 D − tb
+   *   groove  四边进槽 → 柜身板通深，背板嵌在距背 8mm 的槽内，四周各入槽 6mm
+   */
+  const backMode = spec.backMode === 'groove' ? 'groove' : 'overlay';
+  const GROOVE = 8 * SCALE;
+  const bodyZ0 = backMode === 'overlay' ? tb : 0;
+  const bodyD = Math.max(0.02, D - bodyZ0);
+  const bodyZc = bodyZ0 + bodyD / 2;
+  const innerZ0 = backMode === 'overlay' ? tb : GROOVE + tb;
+
+  if (!hp.bottom) addBox(g, W - 2 * t, t, bodyD, W / 2, botGap + t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.top) addBox(g, topOver ? W : W - 2 * t, t, bodyD, W / 2, bTop - t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.left) addBox(g, t, sideH, bodyD, t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
+  if (!hp.right) addBox(g, t, sideH, bodyD, W - t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
+  if (!hp.back && tb > 0) {
+    const inG = backMode === 'groove' ? 2 * 6 * SCALE : 0;
+    const backZ = backMode === 'groove' ? GROOVE + tb / 2 : tb / 2;
+    addBox(g, W - 2 * t + inG, bH - 2 * t + inG, tb, W / 2, botGap + bH / 2, backZ,
+      getInteriorMat(THREE, bodyKey, W, bH), ud);
+  }
+
+  // 层板 / 中竖板（按实际线段，局部层板也正确；深度减前缩让位，与开料单一致）
+  const inset = Math.max(0, Number(spec.inset) || 0) * SCALE;
+  const innerD = Math.max(0.05, D - inset - innerZ0);
+  const innerZ = innerZ0 + innerD / 2;
+  const seg = cabinetDividerSegments(cb);
+  /* 层板 / 竖板必须让位给柜身板：贴外框的一端让一个板厚，接层板的一端让半个板厚 ——
+   * 和开料单（parts.js 里的 lf/rt/up/dn）同一套口径。
+   * 早先这里直接用线段全长，3D 里层板会顶穿侧板、竖板会顶穿顶底板。 */
+  seg.h.forEach((s) => {
+    const sp = spanInset(cb, 'h', s.a, s.b);
+    const len = Math.max(10, sp.len);
+    addBox(g, len * SCALE, t, innerD, (sp.from + len / 2) * SCALE,
+      bTop - s.pos * SCALE, innerZ, getInteriorMat(THREE, bodyKey, len * SCALE, D), ud);
+  });
+  seg.v.forEach((s) => {
+    const sp = spanInset(cb, 'v', s.a, s.b);
+    const len = Math.max(10, sp.len);
+    addBox(g, t, len * SCALE, innerD, s.pos * SCALE,
+      bTop - (sp.from + len / 2) * SCALE, innerZ, getInteriorMat(THREE, bodyKey, D, len * SCALE), ud);
+  });
+
+  /* 拉条：贴前部内侧的结构加强条，断面 railW(宽) × t(厚)，与开料单同一口径 */
+  if (!hp.rails) {
+    railsOf(cb).forEach((r) => {
+      if (r.dir === 'h') {
+        addBox(g, r.span * SCALE, r.width * SCALE, t,
+          (t + r.span / 2) * SCALE, bTop - (r.pos + r.width / 2) * SCALE, D - inset - t / 2,
+          getInteriorMat(THREE, bodyKey, r.span * SCALE, r.width * SCALE), ud);
+      } else {
+        addBox(g, r.width * SCALE, r.span * SCALE, t,
+          (r.pos + r.width / 2) * SCALE, bTop - (t + r.span / 2) * SCALE, D - inset - t / 2,
+          getInteriorMat(THREE, bodyKey, r.width * SCALE, r.span * SCALE), ud);
+      }
+    });
+  }
+
+  /* 底部底座：底部侧板 ×2 + 踢脚板（内退 plinthBack）+ 支撑板（中竖板向下延伸） */
+  const plinth = plinthOf(cb, body.bottom);
+  if (botGap > 0.02 && plinth.hasBase) {
+    const pH = Math.min(body.bottom, plinth.plinthH) * SCALE;
+    const back = plinth.plinthBack * SCALE;
+    if (!hp.left) addBox(g, t, botGap, bodyD, t / 2, botGap / 2, bodyZc, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+    if (!hp.right) addBox(g, t, botGap, bodyD, W - t / 2, botGap / 2, bodyZc, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+    if (pH > 0.005) {
+      addBox(g, Math.max(0.01, W - 2 * t), pH, t, W / 2, pH / 2, D - back - t / 2,
+        getMatSized(THREE, bodyKey, W, pH), ud);
+    }
+    const sd = Math.max(0.02, D - innerZ0 - back - t);
+    cabinetDividerSegments(cb).v.forEach((s) => {
+      addBox(g, t, botGap, sd, s.pos * SCALE, botGap / 2, innerZ0 + sd / 2,
+        getInteriorMat(THREE, bodyKey, sd, botGap), ud);
+    });
+  }
+
+  // 顶封板 / 暗影线（填住顶部留空，吸收天花误差）
+  const topFill = spec.topFill || 'none';
+  if (topGap > 0.02 && topFill !== 'none') {
+    if (topFill === 'board') {
+      addBox(g, W, topGap - 0.002, bodyD, W / 2, bTop + topGap / 2, bodyZc,
+        getMatSized(THREE, bodyKey, W, topGap), ud);
+    } else {
+      const hh = Math.min(18, body.top) * SCALE;
+      addBox(g, W - 0.06, hh, bodyD * 0.82, W / 2, bTop + hh / 2 + 0.004, bodyZ0 + bodyD * 0.46, MAT.shadow, ud);
+    }
+  }
+
+  // 侧封板：贴在柜体左右外沿，填与墙 / 相邻柜之间的竖缝
+  const fillL = Math.max(0, Number(spec.fillL) || 0) * SCALE;
+  const fillR = Math.max(0, Number(spec.fillR) || 0) * SCALE;
+  if (fillL > 0.002) {
+    addBox(g, fillL, H, D, fillL / 2, H / 2, D / 2, getMatSized(THREE, bodyKey, fillL, H), ud);
+  }
+  if (fillR > 0.002) {
+    addBox(g, fillR, H, D, W - fillR / 2, H / 2, D / 2, getMatSized(THREE, bodyKey, fillR, H), ud);
+  }
+
+  // 门板 / 抽屉面 / 翻门
+  const GAP = 0.006; // 6mm 门缝
+  cb.cells.forEach((c, i) => {
+    if (c.hidden) return;
+    const cw = c.w * SCALE;
+    const ch = c.h * SCALE;
+    const cx = (c.x + c.w / 2) * SCALE;
+    const cy = bTop - (c.y + c.h / 2) * SCALE;
+    const udCell = { kind: 'cell', id: cb.id, cellIndex: i };
+    /* 登记单元格世界包围盒：选中面板 / 悬停时画外轮廓 */
+    registerCellBounds(cb, c, i);
+
+    if (c.type === 'open' || !store.showDoors) {
+      // 开放格（或顶栏关掉门板）：内空背板贴一层同材质饰面，露出木纹 / 格栅
+      addBox(g, cw - GAP, ch - GAP, 0.008, cx, cy, innerZ0 + 0.004,
+        getMatSized(THREE, c.mat, cw, ch), udCell);
+      return;
+    }
+
+    const mat = getMatSized(THREE, c.mat, cw, ch);
+    /* 门板厚度 = 柜体板厚（原来硬编码 18mm，换 25mm 板时门看起来是「薄皮」）。
+     * 门面仍贴齐柜体前平面 z = D，所以门体占 [D − t, D]，把手离面距离从 D 起算。 */
+    const face = t;
+    const zc = D - face / 2;
+    const leaves = c.type === 'door' ? (c.leaves === 2 ? 2 : 1) : 1;
+    const leafW = leaves === 2 ? (cw - GAP * 2) / 2 : cw - GAP;
+
+    for (let k = 0; k < leaves; k++) {
+      const offX = leaves === 2 ? (k === 0 ? -(cw / 4 + GAP / 4) : cw / 4 + GAP / 4) : 0;
+      const leafCx = cx + offX;
+      const leafLeft = leafCx - leafW / 2;
+
+      if (c.type !== 'door') {
+        /* 抽屉面 / 翻门不做开合，直接贴在柜体前脸 */
+        addBox(g, leafW, ch - GAP, face, leafCx, cy, zc, mat, udCell);
+        continue;
+      }
+
+      /* 门板绕合页轴开合：pivot 放在门扇的合页边、柜体前平面，
+       * 把手挂进同一个 pivot，开门时随手一起转。 */
+      const hinge = leaves === 2 ? (k === 0 ? 'left' : 'right') : (c.hinge === 'right' ? 'right' : 'left');
+      const pivotX = hinge === 'left' ? leafLeft : leafLeft + leafW;
+      const pivot = new THREE.Group();
+      pivot.position.set(pivotX, cy, D);
+      const mesh = addBox(pivot, leafW, ch - GAP, face,
+        hinge === 'left' ? leafW / 2 : -leafW / 2, 0, -face / 2, mat, udCell);
+      mesh.userData = udCell;
+      pivot.userData = udCell;
+      g.add(pivot);
+      doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
+      addHandles(pivot, c, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
+    }
+    if (c.type !== 'door') addHandles(g, c, bTop, D, udCell);
+  });
+
+  /* 跨格门板：一块门板盖住两个相邻开放格（属性面板「合并门板」生成）。
+   * 开合逻辑与单元格门板同一套：pivot 挂在合页边、柜体前平面，把手进同一个 pivot。 */
+  if (!hp.spanPanels && store.showDoors) {
+    (cb.panels || []).forEach((p) => {
+      const synth = panelAsCell(p);
+      const pw = p.w * SCALE;
+      const ph = p.h * SCALE;
+      const px0 = p.x * SCALE;
+      const pyc = bTop - (p.y + p.h / 2) * SCALE;
+      const udP = { kind: 'panel', id: cb.id, pid: p.pid };
+      const pmat = getMatSized(THREE, p.mat, pw, ph);
+      const leaves = synth.leaves === 2 ? 2 : 1;
+      const leafW = leaves === 2 ? (pw - GAP * 2) / 2 : pw - GAP;
+
+      for (let k = 0; k < leaves; k++) {
+        const offX = leaves === 2 ? (k === 0 ? -(pw / 4 + GAP / 4) : pw / 4 + GAP / 4) : 0;
+        const leafCx = px0 + pw / 2 + offX;
+        const leafLeft = leafCx - leafW / 2;
+        const hinge = leaves === 2 ? (k === 0 ? 'left' : 'right') : (p.hinge === 'right' ? 'right' : 'left');
+        const pivotX = hinge === 'left' ? leafLeft : leafLeft + leafW;
+        const pivot = new THREE.Group();
+        pivot.position.set(pivotX, pyc, D);
+        const mesh = addBox(pivot, leafW, ph - GAP, t,
+          hinge === 'left' ? leafW / 2 : -leafW / 2, 0, -t / 2, pmat, udP);
+        mesh.userData = udP;
+        pivot.userData = udP;
+        g.add(pivot);
+        doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
+        addHandles(pivot, synth, bTop, D, udP, { px: pivotX, py: pyc, pz: D, leaf: k });
+      }
+    });
+  }
+
+  /* 柜内陈设：只在 3D 里做简化实体（装饰品不进开料单、不进报价）。
+   * 材质按物品主色缓存，重建柜体时不重复创建。 */
+  if (!hp.decor && Array.isArray(cb.decos) && cb.decos.length) {
+    const dMats = new Map();
+    /* 陈设材质按类别分级：全用同一个 MeshStandard 会让电视、陶瓷花瓶、绿植
+     * 看起来是同一种塑料。屏幕给一层自发光 + 清漆，家电烤漆给 clearcoat，
+     * 绿植/布艺给高粗糙度。 */
+    const dm = (hex, profile, texKey) => {
+      const key = hex + '|' + profile + '|' + (texKey || '');
+      if (dMats.has(key)) return dMats.get(key);
+      let m;
+      if (profile === 'screen') {
+        m = new THREE.MeshPhysicalMaterial({
+          color: hex, roughness: 0.12, metalness: 0.15,
+          clearcoat: 1, clearcoatRoughness: 0.06,
+          emissive: new THREE.Color(0x14304a), emissiveIntensity: 0.3,
+        });
+      } else if (profile === 'lamp') {
+        m = new THREE.MeshPhysicalMaterial({
+          color: hex, roughness: 0.42, metalness: 0.02,
+          clearcoat: 0.4, clearcoatRoughness: 0.3,
+          emissive: new THREE.Color(hex), emissiveIntensity: 0.42,
+        });
+      } else if (profile === 'gloss') {
+        m = new THREE.MeshPhysicalMaterial({
+          color: hex, roughness: 0.26, metalness: 0.1,
+          clearcoat: 0.75, clearcoatRoughness: 0.16,
+        });
+      } else if (profile === 'metal') {
+        m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.3, metalness: 0.78 });
+      } else if (profile === 'plant') {
+        m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.88, metalness: 0 });
+      } else {
+        m = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.64, metalness: 0.04 });
+      }
+      if ('envMapIntensity' in m) m.envMapIntensity = 1.05;
+      /* 程序化贴图：书脊 / 屏幕 / 编织 / 布纹，Canvas 现场画，不增包体 */
+      const tex = texKey ? getDecorTexture(THREE, texKey) : null;
+      if (tex) { m.map = tex; m.needsUpdate = true; }
+      dMats.set(key, m);
+      return m;
+    };
+    /* 哪一类该贴哪张图（只有「表面信息比造型更重要」的才贴） */
+    const texOf = (item, which) => {
+      if (!item) return '';
+      const id = item.id;
+      if (which === 'screen') {
+        return ['tv', 'monitor', 'microwave', 'oven'].includes(id) ? 'screen' : '';
+      }
+      if (id === 'bookRow') return 'bookRow';
+      if (id === 'bookStack') return 'bookStack';
+      if (id === 'basket' || id === 'laundryBin') return 'weave';
+      if (id === 'tray' || id === 'box' || id === 'shoeRow') return 'fabric';
+      return '';
+    };
+    /* 哪一类给哪种质感（c1 主体 / c2 面板或配件） */
+    const profileOf = (item, shape, which) => {
+      const g = item ? item.group : '';
+      if (shape === 'sphere') return which === 'c1' ? 'plant' : 'gloss';
+      if (g === 'floral') return 'plant';
+      if (g === 'light') return which === 'c1' ? 'lamp' : 'metal';
+      if (g === 'kitchen') return which === 'c1' ? 'metal' : 'gloss';
+      if (g === 'appliance') return which === 'c2' ? 'screen' : 'gloss';
+      if (g === 'outlet') return 'gloss';
+      if (g === 'game') return which === 'c1' ? 'gloss' : 'metal';
+      if (g === 'deco') return which === 'c1' ? 'gloss' : 'metal';
+      return 'matte';
+    };
+    cb.decos.forEach((d) => {
+      const item = DECOR_BY_ID[d.kind];
+      const dw = Math.max(0.005, d.w * SCALE);
+      const dh = Math.max(0.005, d.h * SCALE);
+      const dd = Math.max(0.004, (d.d || 200) * SCALE);
+      const px = (d.x + d.w / 2) * SCALE;
+      const py = bTop - (d.y + d.h / 2) * SCALE;
+      /* 按挂载方式决定进深：
+       *   柜内 → 贴内空后沿；门板正面 → 贴柜体前脸；柜顶 → 顶面居中；
+       *   地面 → 贴墙（或站在柜子前面时贴前脸）；墙面 → 贴墙。
+       * dz 是用户可调的额外偏移（mm），用来把物品沿深度轴推远 / 拉近，
+       * 并吸附到墙面 / 柜体表面。 */
+      const mount = mountOf(cb, d);
+      const zBack = decorZOf(cb, d, mount) * SCALE;   // 物品背面 Z
+      const pz = zBack + dd / 2;                       // 物品中心 Z
+      const udDec = { kind: 'decor', id: cb.id, decorId: d.did };
+      const rot = ((Number(d.rotY) || 0) * Math.PI) / 180;   // 绕 Y 轴朝向（弧度）
+
+      /* 旋转枢轴：pivot 放在**几何中心** (px,py,pz)，内层 inner 把坐标原点
+       * 平移回去，于是下面所有 add*() 仍可沿用原先的绝对坐标公式：
+       *   pivot × inner × v = R(rot) · (v − center) + center
+       * 中心点不变 → screenOfDecor 投影 / raycast 拾取 / decorBounds 中心都不用改。
+       * 真模型与程序化占位共用这一个枢轴，模型异步到位后旋转不会丢。 */
+      const pivot = new THREE.Group();
+      pivot.userData = { decorPivotId: d.did };
+      pivot.position.set(px, py, pz);
+      pivot.rotation.y = rot;
+      const inner = new THREE.Group();
+      inner.position.set(-px, -py, -pz);
+      pivot.add(inner);
+      g.add(pivot);
+      const dg = inner;   // 本陈设所有几何的父节点
+
+      /* 登记世界包围盒：选中 / 悬停时用它画外轮廓（带上旋转角） */
+      registerDecorBounds(cb, d, px, py, pz, dw, dh, dd, rot);
+
+      /* P1：真实 glTF 模型。已就绪 → 直接 clone 缩放复用；
+       * 未就绪 → 先走程序化占位，同时排队下载，就绪后**只替换这一件**
+       *（v2.3：以前每个模型就绪都 queueRebuild() 整场重建，
+       *   6 个模型就是 6 次全量重建，场景一大就卡）。 */
+      const realModel = getDecorModelSync(THREE, d.kind);
+      if (realModel) {
+        dg.add(cloneRealModel(realModel, dw, dh, dd, px, py, pz, udDec));
+        return;
+      }
+      /* 占位件列表：模型到位后逐个撤掉，换成真模型 */
+      const placeholders = [];
+      if (hasDecorModel(d.kind)) {
+        /* 记录待替换项，稍后模型到位时定点替换 */
+        decorPending.set(d.kind, (decorPending.get(d.kind) || []).concat([
+          { dg, placeholders, cb, d, dw, dh, dd, px, py, pz, udDec },
+        ]));
+        requestDecorModel(THREE, d.kind, (kind) => upgradeDecorModels(kind), { renderer });
+      }
+
+      const c1 = item ? item.c1 : 0xcfd6df;
+      const c2 = item ? item.c2 : 0x8f9aa6;
+      const shape = item ? item.shape : 'box';
+      const m1 = dm(c1, profileOf(item, shape, 'c1'), texOf(item, 'body'));
+      const m2 = dm(c2, profileOf(item, shape, 'c2'), texOf(item, 'screen'));
+
+      if (shape === 'cyl') {
+        /* 有真实器型就用回转体（花瓶收腰、水壶口沿、灯罩锥面），否则退回圆柱 */
+        const lm = addLathe(dg, d.kind, dw, dh, dd, m1, udDec);
+        if (lm) {
+          lm.position.set(px, py - dh / 2, pz);
+          placeholders.push(lm);
+        }
+        const m = addCyl(dg, Math.min(dw, dd) / 2, dh, m1, udDec);
+        m.position.set(px, py, pz);
+        m.castShadow = true;
+        m.receiveShadow = true;
+        placeholders.push(m);
+      }
+      if (shape === 'sphere') {
+        /* 花艺 / 绿植：球冠 + 花器。THREE 里 +Y 向上，所以「底部」是 py − dh/2。 */
+        const rad = Math.max(0.01, Math.min(dw, dh * 0.72, dd * 1.3) / 2);
+        const potH = Math.max(0.006, dh * 0.3);
+        const pot = addLathe(dg, 'pot', dw * 0.8, potH, dd * 0.8, m2, udDec);
+        if (pot) pot.position.set(px, py - dh / 2, pz);
+        else {
+          const potc = addCyl(dg, Math.min(dw, dd) / 2 * 0.72, potH, m2, udDec);
+          potc.position.set(px, py - dh / 2 + potH / 2, pz);
+        }
+        const m = new THREE.Mesh(new THREE.SphereGeometry(rad, 20, 14), m1);
+        m.position.set(px, py - dh / 2 + potH + rad * 0.92, pz);
+        m.castShadow = true;
+        m.userData = udDec;
+        dg.add(m);
+        placeholders.push(pot, m);
+      }
+      const box = addBox(dg, dw, dh, dd, px, py, pz, m1, udDec);
+      placeholders.push(box);
+      /* tv：正面压一块深色屏，别让电视看起来像块砖 */
+      if (shape === 'tv') {
+        const scr = addBox(dg, dw * 0.94, dh * 0.88, 0.003, px, py, pz + dd / 2 + 0.001, m2, udDec);
+        placeholders.push(scr);
+      /* 电器才有「操作面板」；书堆、收纳筐这类整块的东西加面板会看成两个物体 */
+      } else if (shape === 'box' && dd > 0.12 && dw > 0.12 && item && item.group === 'appliance') {
+        const pan = addBox(dg, dw * 0.86, dh * 0.86, 0.004, px, py, pz + dd / 2 + 0.001, m2, udDec);
+        placeholders.push(pan);
+      }
+    });
+  }
+
+  /* 接触阴影：落地柜在地面上压出一圈软影，视觉上才"坐得住" */
+  if (cb.y + cb.h >= store.wall.h - 2) {
+    const sh = new THREE.Mesh(
+      new THREE.PlaneGeometry(W * 1.55, Math.max(D * 2.4, 0.6)),
+      new THREE.MeshBasicMaterial({
+        map: contactShadowTexture(),
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
+    );
+    sh.rotation.x = -Math.PI / 2;
+    sh.position.set(W / 2, 0.008, D * 1.05);
+    sh.renderOrder = 1;
+    g.add(sh);
+  }
+
+  return g;
+}
+
+/* ---------------- 选中高亮 ---------------- */
+function addOutline(cb) {
+  const sel = store.selection;
+  if (!sel || !sel.id || sel.id !== cb.id) return null;
+  const body = bodyOf(cb);
+  const W = cb.w * SCALE;
+  const D = cb.d * SCALE;
+  const topGap = body.top * SCALE;
+  const botGap = body.bottom * SCALE;
+  const bH = body.oh * SCALE;
+
+  if (sel.type === 'cabinet') {
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(W + 0.02, bH + 0.02, D + 0.02));
+    const line = new THREE.LineSegments(geo, MAT.outline);
+    line.position.set(W / 2, botGap + bH / 2, D / 2);
+    return line;
+  }
+  if (sel.type === 'divider') {
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(W + 0.02, bH + 0.02, D + 0.02));
+    const line = new THREE.LineSegments(geo, MAT.outlineDiv);
+    line.position.set(W / 2, botGap + bH / 2, D / 2);
+    return line;
+  }
+  if (sel.type === 'panel') {
+    const p = (cb.panels || []).find((k) => k.pid === sel.pid);
+    if (!p) return null;
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(p.w * SCALE + 0.02, p.h * SCALE + 0.02, D + 0.02));
+    const line = new THREE.LineSegments(geo, MAT.outline);
+    line.position.set((p.x + p.w / 2) * SCALE, (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE, D / 2);
+    return line;
+  }
+  if (sel.type === 'board') {
+    const c = cb.cells[sel.boardIndex];
+    if (!c || c.hidden) return null;
+    const cw = c.w * SCALE, ch = c.h * SCALE;
+    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(cw, ch, D));
+    const line = new THREE.LineSegments(geo, MAT.outline);
+    line.position.set((c.x + c.w / 2) * SCALE, (cb.h - topGap) * SCALE - (c.y + c.h / 2) * SCALE, D / 2);
+    return line;
+  }
+  return null;
+}
+
+/* =============================================================
+ * 轮廓 overlay（v2.3）
+ *
+ * 以前的做法是在 rebuild() 里给选中的柜体/面板画一圈蓝线，
+ * 代价是「每次选中都要整场重建」，而且装饰品根本没有轮廓。
+ *
+ * 现在把轮廓抽成独立的一层（overlay），只增删「线框」，
+ * 不触发场景重建：
+ *   - 选中：深蓝实线（和柜体选中一致）
+ *   - 悬停：浅蓝虚线（更浅的一档）
+ * 装饰品 / 面板 / 层板 / 柜体 / 预留块都能画。
+ * ============================================================= */
+/* 轮廓层独立于 group：重建场景时不会把它一起清掉。
+ * 注意：THREE 是异步加载的，这里不能在模块顶层 new —— 延迟到 initScene 里创建。 */
+let outlineRoot = null;
+
+/* 记录每个可选对象在 3D 世界里的包围盒（中心 + 尺寸，单位 = 世界单位） */
+const decorBounds = new Map();   // decorId -> {cx, cy, cz, w, h, d, rot}
+const cellBounds = new Map();    // `${cabId}:${cellIndex}` -> {...}
+
+/** 给装饰品登记世界包围盒（装饰品在 buildCabinet 里逐个建好时调用） */
+function registerDecorBounds(cb, d, px, py, pz, dw, dh, dd, rot = 0) {
+  const ww = store.wall.w * SCALE;
+  const wh = store.wall.h * SCALE;
+  const x0 = cb.x * SCALE - ww / 2;
+  const y0 = wh - (cb.y + cb.h) * SCALE;
+  /* 存原始 w/h/d + 旋转角：轮廓线框随之旋转（贴合物体），
+     快捷条锚点按旋转后的 8 个角点投影。中心点不变，拾取口径不变。 */
+  decorBounds.set(d.did, {
+    cx: x0 + px, cy: y0 + py, cz: pz,
+    w: dw, h: dh, d: dd, rot,
+  });
+}
+
+/** 单元格（面板）世界包围盒 */
+function registerCellBounds(cb, c, i) {
+  const body = bodyOf(cb);
+  const ww = store.wall.w * SCALE;
+  const wh = store.wall.h * SCALE;
+  const D = cb.d * SCALE;
+  const x0 = cb.x * SCALE - ww / 2;
+  const y0 = wh - (cb.y + cb.h) * SCALE;
+  cellBounds.set(`${cb.id}:${i}`, {
+    cx: x0 + (c.x + c.w / 2) * SCALE,
+    cy: y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE,
+    cz: D / 2,
+    w: c.w * SCALE, h: c.h * SCALE, d: D,
+  });
+}
+
+/** 取得某个可选对象的世界包围盒（中心 + 尺寸） */
+function boundsOf(kind, id, extra) {
+  if (kind === 'decor') return decorBounds.get(extra && extra.decorId) || null;
+  if (kind === 'board') return cellBounds.get(`${id}:${extra && extra.boardIndex}`) || null;
+  const cb = store.cabinetById(id);
+  const body = cb ? bodyOf(cb) : null;
+  if (!cb || !body) return null;
+  const ww = store.wall.w * SCALE;
+  const wh = store.wall.h * SCALE;
+  const W = cb.w * SCALE, D = cb.d * SCALE, bH = body.oh * SCALE;
+  const x0 = cb.x * SCALE - ww / 2;
+  const y0 = wh - (cb.y + cb.h) * SCALE;
+  if (kind === 'cabinet' || kind === 'divider') {
+    return {
+      cx: x0 + W / 2,
+      cy: y0 + body.bottom * SCALE + bH / 2,
+      cz: D / 2,
+      w: W + 0.02, h: bH + 0.02, d: D + 0.02,
+    };
+  }
+  if (kind === 'panel') {
+    const p = (cb.panels || []).find((k) => k.pid === (extra && extra.pid));
+    if (!p) return null;
+    return {
+      cx: x0 + (p.x + p.w / 2) * SCALE,
+      cy: y0 + (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE,
+      cz: D / 2,
+      w: p.w * SCALE + 0.02, h: p.h * SCALE + 0.02, d: D + 0.02,
+    };
+  }
+  if (kind === 'block') {
+    const b = store.blockById(id);
+    if (!b) return null;
+    return {
+      cx: x0 + (b.w * SCALE) / 2,
+      cy: y0 + (b.h * SCALE) / 2,
+      cz: (b.d || 600) * SCALE / 2,
+      w: b.w * SCALE, h: b.h * SCALE, d: (b.d || 600) * SCALE,
+    };
+  }
+  return null;
+}
+
+/* 画一个包围盒线框 */
+function makeOutlineBox(b, material, dashed) {
+  if (!b) return null;
+  const geo = new THREE.BoxGeometry(Math.max(0.01, b.w), Math.max(0.01, b.h), Math.max(0.01, b.d));
+  const edges = new THREE.EdgesGeometry(geo);
+  geo.dispose();
+  const line = new THREE.LineSegments(edges, material);
+  line.position.set(b.cx, b.cy, b.cz);
+  line.rotation.y = b.rot || 0;   // 陈设朝向：选中 / 悬停框跟着模型一起转
+  if (dashed) line.computeLineDistances();
+  line.renderOrder = 999;
+  return line;
+}
+
+/* 重建 overlay：选中（深）+ 悬停（浅） */
+let outlineSel = null;
+let outlineHover = null;
+let hoverKey = '';
+
+function refreshOutline() {
+  if (!THREE || !outlineRoot) return;
+  /* 清掉旧的 */
+  [outlineSel, outlineHover].forEach((l) => {
+    if (!l) return;
+    outlineRoot.remove(l);
+    if (l.geometry) l.geometry.dispose();
+  });  outlineSel = null;
+  outlineHover = null;
+
+  const sel = store.selection;
+  if (sel && sel.type !== 'wall' && sel.id) {
+    const b = boundsOf(sel.type, sel.id, sel);
+    if (b) {
+      outlineSel = makeOutlineBox(b, sel.type === 'divider' ? MAT.outlineDiv : MAT.outline, false);
+      if (outlineSel) outlineRoot.add(outlineSel);
+    }
+  }
+
+  const hv = store.hover;
+  const hk = hv ? `${hv.type}:${hv.id}:${hv.decorId || ''}:${hv.pid || ''}:${hv.boardIndex == null ? '' : hv.boardIndex}` : '';
+  if (hk !== hoverKey) hoverKey = hk;
+  /* 悬停对象与选中对象相同时不重复画 */
+  const sameAsSel = hv && sel && hv.type === sel.type && hv.id === sel.id
+    && (hv.decorId || null) === (sel.decorId || null)
+    && (hv.pid || null) === (sel.pid || null)
+    && (hv.boardIndex == null) === (sel.boardIndex == null);
+  if (hv && !sameAsSel) {
+    const b = boundsOf(hv.type, hv.id, hv);
+    if (b) {
+      outlineHover = makeOutlineBox(b, MAT.outlineHover, true);
+      if (outlineHover) outlineRoot.add(outlineHover);
+    }
+  }
+  updateAnchor();
+}
+
+/* =============================================================
+ * 把「当前选中的对象」的世界包围盒投影到屏幕坐标，
+ * 给快捷操作条用（3D 模式下工具条要贴着对象，而不是贴在画布右上角）。
+ *
+ * 输出是画布容器内的相对像素坐标：{ left, top, right, bottom }。
+ * ============================================================= */
+const _projBox = { l: 0, t: 0, r: 0, b: 0 };
+function updateAnchor() {
+  if (!renderer || !camera || !container.value) return;
+  const sel = store.selection;
+  let b = null;
+  if (sel && sel.type !== 'wall' && sel.id) b = boundsOf(sel.type, sel.id, sel);
+  if (!b) { setThreeAnchor(null); return; }
+
+  const el = renderer.domElement;
+  const W = el.clientWidth || 1, H = el.clientHeight || 1;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const v = new THREE.Vector3();
+  /* 陈设旋转后，包围盒 8 个角点要按同一个 Y 轴旋转矩阵变换再投影，
+     否则 3D 快捷条会停在物件「没转之前」的位置上。 */
+  const r = b.rot || 0, cs = Math.cos(r), sn = Math.sin(r);
+  for (let i = 0; i < 8; i++) {
+    const ox = (i & 1 ? b.w / 2 : -b.w / 2);
+    const oz = (i & 4 ? b.d / 2 : -b.d / 2);
+    v.set(
+      b.cx + ox * cs + oz * sn,
+      b.cy + (i & 2 ? b.h / 2 : -b.h / 2),
+      b.cz - ox * sn + oz * cs,
+    );
+    v.project(camera);
+    const sx = (v.x + 1) / 2 * W;
+    const sy = (1 - v.y) / 2 * H;
+    if (sx < minX) minX = sx;
+    if (sx > maxX) maxX = sx;
+    if (sy < minY) minY = sy;
+    if (sy > maxY) maxY = sy;
+  }
+  /* 相机在对象背后时 project 会翻转，这里做个合理性裁剪 */
+  if (!isFinite(minX) || !isFinite(maxX) || maxX < minX || maxY < minY) {
+    setThreeAnchor(null);
+    return;
+  }
+  _projBox.l = minX; _projBox.t = minY; _projBox.r = maxX; _projBox.b = maxY;
+  setThreeAnchor({
+    left: minX, top: minY, right: maxX, bottom: maxY,
+    width: maxX - minX, height: maxY - minY,
+    /* 容器坐标 → 页面坐标（CtxToolbar 用 page 坐标更稳） */
+    pageLeft: el.getBoundingClientRect().left + minX,
+    pageTop: el.getBoundingClientRect().top + minY,
+    pageRight: el.getBoundingClientRect().left + maxX,
+    pageBottom: el.getBoundingClientRect().top + maxY,
+  });
+}
+
+/* ---------------- 场景重建 ---------------- */
+function rebuild() {
+  if (!THREE || !group) return;
+  rebuildQueued = false;
+  clearGroup();
+  ensureStaticMats();
+  /* 旧占位项指向的是上一帧已被 clearGroup 摘掉的对象；
+     不清空会随每次重建累积（旋转拖动时尤其明显）。 */
+  decorPending.clear();
+  /* 包围盒登记表每次重建都清空（装饰品 / 单元格尺寸可能变了） */
+  decorBounds.clear();
+  cellBounds.clear();
+
+  const wall = store.wall;
+  const ww = wall.w * SCALE;
+  const wh = wall.h * SCALE;
+
+  /* 实体墙面：背面在 z<0，正面贴 z=0，柜体背板紧贴墙面。
+   * 可以在 3D 工具条里关掉，方便看柜体背面与靠墙一侧的结构。 */
+  if (store.showWall3d) {
+    addBox(group, ww + WALL_T * 2, wh, WALL_T, 0, wh / 2, -WALL_T / 2, MAT.wall, { kind: 'wall' });
+    // 墙顶 / 墙脚收边线，让 150mm 厚度看得出来
+    const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(ww + WALL_T * 2, wh, WALL_T));
+    const wallEdge = new THREE.LineSegments(edgeGeo, MAT.axis);
+    wallEdge.position.set(0, wh / 2, -WALL_T / 2);
+    wallEdge.userData = { kind: 'wall' };
+    group.add(wallEdge);
+  }
+
+  /* 地面 */
+  const floorSize = Math.max(ww, wh) * 2.2;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(floorSize, floorSize), MAT.floor);
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0, 0, floorSize / 2 - WALL_T);
+  floor.userData = { kind: 'floor' };
+  floor.receiveShadow = true;
+  group.add(floor);
+
+  /* 预留块（按 2D 位置换算，落在墙面所在的地面之上） */
+  wall.blocks.forEach((b) => {
+    if (b.hidden) return;
+    const bw = b.w * SCALE, bh = b.h * SCALE, bd = (b.d || 600) * SCALE;
+    const x0 = b.x * SCALE - ww / 2;
+    const y0 = wh - (b.y + b.h) * SCALE;
+    const mesh = addBox(group, bw, bh, bd, x0 + bw / 2, y0 + bh / 2, bd / 2, MAT.block, { kind: 'block', id: b.id });
+    const isSel = store.selection && store.selection.type === 'block' && store.selection.id === b.id;
+    const edge = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(bw, bh, bd)),
+      isSel ? MAT.blockEdgeSel : MAT.blockEdge,
+    );
+    edge.position.copy(mesh.position);
+    edge.userData = { kind: 'block', id: b.id };
+    group.add(edge);
+  });
+
+  /* 柜体：背板贴墙（z=0），向 +Z 延伸深度 */
+  let maxDepth = 0;
+  wall.cabinets.forEach((cb) => {
+    if (cb.hidden) return;
+    const g = buildCabinet(cb);
+    const x0 = cb.x * SCALE - ww / 2;
+    const y0 = wh - (cb.y + cb.h) * SCALE;
+    g.position.set(x0, y0, 0);
+    g.userData = { kind: 'cabinet', id: cb.id };
+    group.add(g);
+    maxDepth = Math.max(maxDepth, cb.d * SCALE);
+  });
+
+  /* 墙脚基准线 */
+  const axisLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-ww / 2, 0.002, 0.002),
+      new THREE.Vector3(ww / 2, 0.002, 0.002),
+    ]),
+    MAT.axis,
+  );
+  group.add(axisLine);
+
+  /* 主光跟随场景中心，保证阴影范围罩住柜体 */
+  if (scene && scene.children) {
+    scene.children.forEach((o) => {
+      if (o.isDirectionalLight && o.target) {
+        o.target.position.set(0, wh / 2, Math.min(maxDepth, 8) / 2);
+        o.target.updateMatrixWorld();
+      }
+    });
+  }
+  maxDepthRef = Math.max(maxDepth, 0.6);
+  /* 重建后门扇是新的 pivot，把当前开合角度补上 */
+  applyDoorAngle(doorCur);
+  /* 重建后包围盒变了，轮廓要重画 */
+  refreshOutline();
+}
+
+let maxDepthRef = 0.6;
+
+/* 把相机对准内容（只在初始化 / 切换画布 / 重置视角时调用） */
+function frameScene() {
+  if (!camera) return;
+  const wall = store.wall;
+  const ww = wall.w * SCALE, wh = wall.h * SCALE;
+  SCALE_TARGET.x = 0;
+  SCALE_TARGET.y = wh / 2;
+  SCALE_TARGET.z = Math.min(maxDepthRef, 8) / 2;
+  view.dist = fitDistance(ww, wh, maxDepthRef);
+  updateCamera();
+}
+
+/* 按内容尺寸 + 当前画布比例计算合适的观察距离 */
+function fitDistance(ww, wh, maxDepth) {
+  const aspect = camera && camera.aspect ? camera.aspect : 1.6;
+  const fovV = ((camera ? camera.fov : 42) * Math.PI) / 180;
+  const needH = Math.max(wh, ww / aspect) * 0.5 + Math.min(maxDepth, 8) * 0.35;
+  return Math.max(12, (needH / Math.tan(fovV / 2)) * 1.18);
+}
+
+function queueRebuild() {
+  if (rebuildQueued) return;
+  rebuildQueued = true;
+  requestAnimationFrame(() => { if (!disposed) rebuild(); });
+}
+
+/* ---------------- 相机 ---------------- */
+function updateCamera() {
+  if (!camera) return;
+  const r = view.dist;
+  const phi = Math.max(-0.2, Math.min(Math.PI / 2 - 0.02, view.phi));
+  camera.position.set(
+    SCALE_TARGET.x + r * Math.cos(phi) * Math.sin(view.theta),
+    SCALE_TARGET.y + r * Math.sin(phi),
+    SCALE_TARGET.z + r * Math.cos(phi) * Math.cos(view.theta),
+  );
+  camera.lookAt(SCALE_TARGET.x, SCALE_TARGET.y, SCALE_TARGET.z);
+}
+
+/* ---------------- 接触阴影（落地感的来源） ---------------- */
+let _contactTex = null;
+function contactShadowTexture() {
+  if (_contactTex) return _contactTex;
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 3, 64, 64, 63);
+  g.addColorStop(0, 'rgba(0,0,0,0.62)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.30)');
+  g.addColorStop(0.78, 'rgba(0,0,0,0.09)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  _contactTex = new THREE.CanvasTexture(c);
+  return _contactTex;
+}
+
+/* ---------------- 环境光照：程序化室内盒子（烘焙成 PMREM） ---------------- */
+function buildEnvScene() {
+  const env = new THREE.Scene();
+  const geo = new THREE.BoxGeometry(26, 16, 26);
+  geo.deleteAttribute('uv');
+  const room = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    side: THREE.BackSide, color: 0x8b8b8b, roughness: 1, metalness: 0,
+  }));
+  env.add(room);
+
+  const panel = (w, h, color, intensity, pos, rot) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }),
+    );
+    /* 乘到 1 以上 → HDR 亮度，PMREM 会保留，材质上才看得到真实高光 */
+    m.material.color.multiplyScalar(intensity);
+    m.position.set(pos[0], pos[1], pos[2]);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    env.add(m);
+    return m;
+  };
+
+  panel(16, 16, 0xffffff, 1.0, [0, 7.9, 0], [Math.PI / 2, 0, 0]);      // 顶部天光
+  panel(10, 7, 0xfff2e0, 0.95, [-12.9, 0.5, 0], [0, Math.PI / 2, 0]); // 左窗（暖）
+  panel(10, 7, 0xdfe9ff, 0.6, [12.9, 0.5, 0], [0, -Math.PI / 2, 0]);  // 右补光（冷）
+  panel(20, 20, 0x9a9a9a, 0.45, [0, -7.9, 0], [-Math.PI / 2, 0, 0]); // 地面反射
+  panel(16, 8, 0xf2f2f2, 0.45, [0, 1, 12.9], [0, Math.PI, 0]);       // 前方柔光
+
+  return env;
+}
+
+/* ---------------- 初始化 ---------------- */
+function initScene() {
+  const el = container.value;
+  if (!el) return;
+  const w = el.clientWidth || 900;
+  const h = el.clientHeight || 600;
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(w, h, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.style.display = 'block';
+  if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+  if ('toneMapping' in renderer) {
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+  }
+  el.appendChild(renderer.domElement);
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(store.theme === 'dark' ? 0x1c1d21 : 0xe9ebef);
+
+  camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 2000);
+
+  /* 环境光照（IBL）：这是"照片感"最关键的一步。
+   * 纯直射灯打出来的木纹是死板的，有了环境贴图，木纹才会反射周围的光。
+   * 用一个程序化的"室内盒子"烘焙成 PMREM，不需要任何 HDR 文件。 */
+  let envRT = null;
+  try {
+    const envScene = buildEnvScene();
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+  } catch (e) {
+    /* 老设备/极端情况下失败就退回纯灯光 */
+  }
+
+  const hemi = new THREE.HemisphereLight(0xffffff, store.theme === 'dark' ? 0x33353c : 0xc6cad2, 0.3);
+  scene.add(hemi);
+  const amb = new THREE.AmbientLight(0xffffff, 0.06);
+  scene.add(amb);
+  const key = new THREE.DirectionalLight(0xfff6ea, 1.95);
+  key.position.set(34, 58, 46);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 220;
+  key.shadow.camera.left = -40;
+  key.shadow.camera.right = 40;
+  key.shadow.camera.top = 40;
+  key.shadow.camera.bottom = -40;
+  key.shadow.bias = -0.0005;
+  key.shadow.normalBias = 0.03;
+  key.shadow.radius = 2.2;
+  /* 改完 frustum 必须手动更新投影矩阵，否则仍然用默认 ±5 的范围 */
+  key.shadow.camera.updateProjectionMatrix();
+  key.target.position.set(0, 1.2, 0);
+  scene.add(key);
+  scene.add(key.target);
+  const fill = new THREE.DirectionalLight(0xdfe9ff, 0.26);
+  fill.position.set(-40, 22, 26);
+  scene.add(fill);
+  const rim = new THREE.DirectionalLight(0xffffff, 0.3);
+  rim.position.set(-10, 30, -30);
+  scene.add(rim);
+
+  group = new THREE.Group();
+  scene.add(group);
+  /* 轮廓层独立于 group：重建场景时不会把它一起清掉 */
+  if (!outlineRoot) {
+    outlineRoot = new THREE.Group();
+    outlineRoot.name = 'outline-overlay';
+  }
+  scene.add(outlineRoot);
+
+  rebuild();
+  frameScene();
+  animate();
+
+  const api = {
+    capture: (scale = 2) => {
+      if (!renderer) return null;
+      const old = renderer.getPixelRatio();
+      renderer.setPixelRatio(Math.min(3, Math.max(1, scale)));
+      renderer.render(scene, camera);
+      const url = renderer.domElement.toDataURL('image/png');
+      renderer.setPixelRatio(old);
+      renderer.render(scene, camera);
+      return url;
+    },
+    isReady: () => !!renderer,
+    /* 陈设在画布上的屏幕坐标（自动化测试 / 定位用） */
+    screenOfDecor: (cbId, did) => {
+      if (!renderer) return null;
+      const cb = store.cabinetById(cbId);
+      const d = cb && (cb.decos || []).find((k) => k.did === did);
+      if (!cb || !d) return null;
+      const body = bodyOf(cb);
+      const ww = store.wall.w * SCALE;
+      const wh = store.wall.h * SCALE;
+      const dd = Math.max(0.004, (d.d || 200) * SCALE);
+      /* Z 用统一的挂载 + dz 口径（和渲染完全一致），
+       * 否则投影点会偏，自动化按坐标点击就打不中 */
+      const mount = mountOf(cb, d);
+      const zBack = decorZOf(cb, d, mount) * SCALE;
+      const v = new THREE.Vector3(
+        (cb.x + d.x + d.w / 2) * SCALE - ww / 2,
+        wh - (cb.y + body.top + d.y + d.h / 2) * SCALE,
+        zBack + dd / 2,
+      );
+      v.project(camera);
+      const el = renderer.domElement;
+      const r = el.getBoundingClientRect();
+      return {
+        x: (v.x + 1) / 2 * el.clientWidth,
+        y: (1 - v.y) / 2 * el.clientHeight,
+        /* 页面坐标（自动化直接用这个点鼠标） */
+        pageX: r.left + (v.x + 1) / 2 * el.clientWidth,
+        pageY: r.top + (1 - v.y) / 2 * el.clientHeight,
+      };
+    },
+    /* 调试：从屏幕点投射，返回命中列表（kind / 距离 / 是否陈设）——自动化定位排障用 */
+    pickAt: (px, py) => {
+      if (!renderer || !THREE) return null;
+      const rc = raycaster();
+      const p = ndcFromEvent({ clientX: px, clientY: py });
+      rc.setFromCamera(new THREE.Vector2(p.x, p.y), camera);
+      return rc.intersectObjects(group.children, true).slice(0, 8).map((h) => ({
+        kind: h.object.userData && h.object.userData.kind,
+        dist: +h.distance.toFixed(3),
+        type: h.object.type,
+      }));
+    },
+    /* 调试：轮廓层状态（选中 / 悬停各一条线框） */
+    debugOutline: () => ({
+      total: outlineRoot ? outlineRoot.children.length : 0,
+      sel: !!outlineSel,
+      hover: !!outlineHover,
+      hoverKey,
+      decorBounds: decorBounds.size,
+      cellBounds: cellBounds.size,
+      /* 选中框是否跟着陈设朝向一起转（回归用） */
+      selRot: outlineSel ? +outlineSel.rotation.y.toFixed(4) : null,
+    }),
+    /* 各陈设旋转枢轴的实际角度：验证「数据改了、3D 模型真的转了」 */
+    decorRotations: () => {
+      const out = {};
+      group.traverse((o) => {
+        if (o.userData && o.userData.decorPivotId) {
+          out[o.userData.decorPivotId] = {
+            rad: +o.rotation.y.toFixed(4),
+            deg: Math.round(o.rotation.y * 180 / Math.PI),
+          };
+        }
+      });
+      return out;
+    },
+    debug: () => ({
+      cam: camera.position.toArray().map((v) => +v.toFixed(2)),
+      target: [SCALE_TARGET.x, SCALE_TARGET.y, SCALE_TARGET.z].map((v) => +v.toFixed(2)),
+      dist: +view.dist.toFixed(2),
+      aspect: +camera.aspect.toFixed(2),
+      env: !!scene.environment,
+      contactPlanes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry') n++; }); return n; })(),
+      shadowCaster: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.castShadow) n++; }); return n; })(),
+      toneMapping: renderer.toneMapping,
+      exposure: renderer.toneMappingExposure,
+      size: [renderer.domElement.clientWidth, renderer.domElement.clientHeight],
+      children: group.children.length,
+      mesh: (() => { let n = 0; group.traverse((o) => { if (o.isMesh) n++; }); return n; })(),
+      decorMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'decor') n++; }); return n; })(),
+      /* 回转体数量：花瓶/水壶/台灯/果盘/花盆这些不该再是圆柱 */
+      latheMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.geometry && o.geometry.type === 'LatheGeometry') n++; }); return n; })(),
+      panelMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'panel') n++; }); return n; })(),
+      cabs: group.children.filter((g) => g.userData && g.userData.kind === 'cabinet')
+        .map((g) => [+g.position.x.toFixed(2), +g.position.y.toFixed(2)]),
+      doors: doorPivots.length,
+      doorAngle: +(doorCur * DOOR_MAX).toFixed(3),
+      doorTarget: +(Number(store.doorOpen) || 0).toFixed(3),
+      wallVisible: !!store.showWall3d,
+      wallT: WALL_T,
+      wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
+      bg: scene && scene.background ? '#' + scene.background.getHexString() : null,
+    }),
+  };
+  registerThree(api);
+  /* 便于自动化回归检查场景状态 */
+  if (typeof window !== 'undefined') {
+    window.__three = api;
+    /* 快捷条定位用的屏幕包围盒（自动化测试要能读到） */
+    window.__threeAnchor = () => getThreeAnchor();
+  }
+}
+
+function animate() {
+  if (disposed) return;
+  rafId = requestAnimationFrame(animate);
+  stepDoors();
+  if (renderer && scene && camera) renderer.render(scene, camera);
+  /* 相机移动后选中对象的屏幕位置会变 → 快捷操作条要跟着走 */
+  if (anchorTick++ % 3 === 0) updateAnchor();
+}
+let anchorTick = 0;
+
+function onResize() {
+  if (!renderer || !container.value) return;
+  const w = container.value.clientWidth;
+  const h = container.value.clientHeight;
+  if (!w || !h) return;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+}
+
+/* 陈设当前的世界坐标（中心），用于 Z 轴拖动时反算深度增量 */
+function decorWorldPos(cb, d) {
+  const body = bodyOf(cb);
+  const ww = store.wall.w * SCALE;
+  const wh = store.wall.h * SCALE;
+  const dd = Math.max(0.004, (d.d || 200) * SCALE);
+  const mount = mountOf(cb, d);
+  const zBack = decorZOf(cb, d, mount) * SCALE;
+  return new THREE.Vector3(
+    cb.x * SCALE - ww / 2 + (d.x + d.w / 2) * SCALE,
+    wh - (cb.y + body.top + d.y + d.h / 2) * SCALE,
+    zBack + dd / 2,
+  );
+}
+
+/* ---------------- 拾取与编辑 ---------------- */
+function ndcFromEvent(e) {
+  const el = renderer.domElement;
+  const r = el.getBoundingClientRect();
+  pointer.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+  pointer.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+  return { x: pointer.x, y: pointer.y };
+}
+
+function pick(e) {
+  const rc = raycaster();
+  if (!rc) return null;
+  const p = ndcFromEvent(e);
+  rc.setFromCamera(new THREE.Vector2(p.x, p.y), camera);
+  const hits = rc.intersectObjects(group.children, true);
+  for (const hit of hits) {
+    const u = hit.object.userData;
+    if (u && u.kind) return { ...u, point: hit.point, object: hit.object };
+  }
+  return null;
+}
+
+/* 屏幕点 → 墙面（z=0）上的毫米坐标 */
+function pointOnWall(e) {
+  const rc = raycaster();
+  if (!rc) return null;
+  const p = ndcFromEvent(e);
+  rc.setFromCamera(new THREE.Vector2(p.x, p.y), camera);
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const out = new THREE.Vector3();
+  const ok = rc.ray.intersectPlane(plane, out);
+  if (!ok) return null;
+  const ww = store.wall.w * SCALE, wh = store.wall.h * SCALE;
+  return { x: (out.x + ww / 2) / SCALE, y: (wh - out.y) / SCALE };
+}
+
+function onPointerDown(e) {
+  if (e.button === 2) { orbit = { x: e.clientX, y: e.clientY }; return; }
+  if (e.button !== 0) return;
+  const hit = pick(e);
+
+  if (!hit || hit.kind === 'wall' || hit.kind === 'floor') {
+    if (hit && (hit.kind === 'wall' || hit.kind === 'floor')) store.setSelection({ type: 'wall' });
+    orbit = { x: e.clientX, y: e.clientY };
+    return;
+  }
+
+  /* 陈设：3D 里也要能拖动（原来点到摆件会走下面的 cabinet 分支，把整个柜子拖走） */
+  if (hit.kind === 'decor') {
+    const cb = store.cabinetById(hit.id);
+    const dec = cb && (cb.decos || []).find((k) => k.did === hit.decorId);
+    if (cb && dec) {
+      store.setSelection({ type: 'decor', id: cb.id, decorId: dec.did });
+      const body3 = bodyOf(cb);
+      /* 比例要在「物品实际所在的深度」上量，否则斜视角下跟手度会偏 */
+      const decMount = mountOf(cb, dec);
+      const decZ = (decorZOf(cb, dec, decMount) + (dec.d || 200) / 2) * SCALE;
+      const sc = dragScaleAt({ x: cb.x + dec.x, y: cb.y + body3.top + dec.y, w: dec.w, h: dec.h, d: dec.d }, decZ);
+      objDrag = {
+        kind: 'decor', id: cb.id, decorId: dec.did,
+        orig: { x: dec.x, y: dec.y },
+        origRot: Number(dec.rotY) || 0,
+        armed: false, px: e.clientX, py: e.clientY,
+        mmPerPxX: sc.x, mmPerPxY: sc.y,
+        /* Alt + 拖动 = 绕 Y 轴转朝向；Shift + 拖动 = 沿深度轴（Z）移动 */
+        axis: e.altKey ? 'rot' : (e.shiftKey ? 'z' : 'xy'),
+        worldPos: decorWorldPos(cb, dec),
+      };
+      renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
+  }
+
+  if (hit.kind === 'cell') {
+    store.setSelection({ type: 'board', id: hit.id, boardIndex: hit.cellIndex });
+  } else if (hit.kind === 'cabinet') {
+    store.setSelection({ type: 'cabinet', id: hit.id });
+  } else if (hit.kind === 'block') {
+    store.setSelection({ type: 'block', id: hit.id });
+  }
+
+  const obj = hit.kind === 'block' ? store.blockById(hit.id) : store.cabinetById(hit.id);
+  if (obj) {
+    /* 拖拽用「屏幕位移 × 抓取点处的 mm/px 比例」。
+     * 早先是把光标反投影到墙平面（z=0）再和起点相减：斜视角下屏幕上的水平移动
+     * 会同时改变 x 和 y，柜子一边往墙边拖一边往上飘，永远贴不到墙脚。 */
+    const scale = dragScaleAt(obj);
+    objDrag = {
+      kind: hit.kind === 'block' ? 'block' : 'cabinet',
+      id: obj.id,
+      orig: { x: obj.x, y: obj.y },
+      armed: false,
+      px: e.clientX,
+      py: e.clientY,
+      mmPerPxX: scale.x,
+      mmPerPxY: scale.y,
+    };
+    renderer.domElement.style.cursor = 'grabbing';
+  }
+}
+
+/* 抓取点处「1px = 多少 mm」。
+ *
+ * 做法：把物体中心沿世界 X / Y 各挪 0.1 个单位，投影到屏幕，
+ * 看挪了多少像素 —— 反推 1px 等于多少 mm。
+ *
+ * 关键：**必须在物体实际所在的深度上量**（worldZ）。
+ * 以前固定用 d/2，物品被挂到墙上（z=0）时，量的是 z=0.25 处的比例，
+ * 与物品真实深度不符，斜视角下比例会偏 30% 以上，表现为拖拽「跑偏」。
+ */
+function dragScaleAt(obj, worldZ) {
+  const ww = store.wall.w * SCALE;
+  const wh = store.wall.h * SCALE;
+  const cz = worldZ != null ? worldZ : Math.min((obj.d || 600) * SCALE * 0.5, 0.8);
+  const base = new THREE.Vector3(
+    (obj.x + obj.w / 2) * SCALE - ww / 2,
+    wh - (obj.y + obj.h / 2) * SCALE,
+    cz,
+  );
+  const W = renderer.domElement.clientWidth || 1;
+  const H = renderer.domElement.clientHeight || 1;
+  const a = base.clone().project(camera);
+  const bx = base.clone().add(new THREE.Vector3(0.1, 0, 0)).project(camera);
+  const by = base.clone().add(new THREE.Vector3(0, 0.1, 0)).project(camera);
+  const pxX = Math.abs(bx.x - a.x) * W * 0.5;   // 0.1 世界单位对应多少像素
+  const pxY = Math.abs(by.y - a.y) * H * 0.5;
+  /* 0.1 世界单位 = 0.1 / SCALE 毫米（SCALE=0.01 时是 10mm）。
+   * 早先按 100mm 换算（把 SCALE 当 0.001），mm/px 放大了 10 倍 ——
+   * 表现为「指针挪一点、物件飞出去」。 */
+  const MM = 0.1 / SCALE;
+  return {
+    x: pxX > 0.001 ? MM / pxX : 1,
+    y: pxY > 0.001 ? MM / pxY : 1,
+  };
+}
+
+function onPointerMove(e) {
+  if (orbit) {
+    const dx = e.clientX - orbit.x;
+    const dy = e.clientY - orbit.y;
+    orbit.x = e.clientX;
+    orbit.y = e.clientY;
+    view.theta -= dx * 0.008;
+    view.phi += dy * 0.006;
+    updateCamera();
+    return;
+  }
+  if (objDrag) {
+    if (!objDrag.armed) {
+      if (Math.abs(e.clientX - objDrag.px) + Math.abs(e.clientY - objDrag.py) < 4) return;
+      objDrag.armed = true;
+      store.commit();
+    }
+    /* 拖动过程中随时可以按下 / 松开修饰键切换「平移 ↔ 深度 ↔ 旋转」 */
+    const wantRot = objDrag.kind === 'decor' && (e.altKey || objDrag.axis === 'rot');
+    const wantZ = objDrag.kind === 'decor' && !wantRot && (e.shiftKey || objDrag.axis === 'z');
+    const dx = (e.clientX - objDrag.px) * (objDrag.mmPerPxX || 1);
+    const dy = (e.clientY - objDrag.py) * (objDrag.mmPerPxY || 1);
+    if (objDrag.kind === 'decor') {
+      const cb = store.cabinetById(objDrag.id);
+      if (!cb) return;
+      if (wantRot) {
+        /* 横向拖动 → 绕 Y 轴旋转：0.6°/px，100px 约 60°，松手不吸附角度。
+         * armed 时已经 commit 过，这里用 noCommit 免得逐帧塞满 undo 栈。 */
+        const deg = objDrag.origRot + (e.clientX - objDrag.px) * 0.6;
+        store.setDecorRotation(cb, objDrag.decorId, deg, { noCommit: true });
+      } else if (wantZ) {
+        /* 深度移动：屏幕纵向位移 → Z 增量（1 世界单位 = 100mm）。
+         * 斜视角下 Z 轴在屏幕上是斜的，用垂直位移近似（够用且好上手）。 */
+        const mmPerPxZ = (objDrag.mmPerPxY || 1) * 0.85;
+        store.nudgeDecorDepth(cb, objDrag.decorId, -dy * mmPerPxZ);
+      } else {
+        store.moveDecor(cb, objDrag.decorId, objDrag.orig.x + dx, objDrag.orig.y + dy);
+      }
+      return;
+    }
+    store.moveObject(objDrag.kind, objDrag.id, objDrag.orig.x + dx, objDrag.orig.y + dy);
+    return;
+  }
+  const hit = pick(e);
+  const el = renderer.domElement;
+  let tip = '';
+  if (hit && hit.kind !== 'wall' && hit.kind !== 'floor') {
+    el.style.cursor = hit.kind === 'decor' && e.altKey ? 'ew-resize'
+      : (e.shiftKey && hit.kind === 'decor' ? 'ns-resize' : 'move');
+    tip = hit.kind === 'decor'
+      ? '拖拽移动 · Shift 拖拽改离墙距离 · Alt 拖拽改朝向'
+      : hit.kind === 'cell' ? '点击选中面板 · 拖拽移动柜体'
+        : hit.kind === 'cabinet' ? '点击选中柜体 · 拖拽移动' : '拖拽移动预留块';
+  } else {
+    el.style.cursor = 'grab';
+  }
+  /* 悬停：浅色外轮廓（只在对象变化时写 state，不引起无谓重绘） */
+  store.setHover(hit && hit.kind !== 'wall' && hit.kind !== 'floor'
+    ? { type: hit.kind === 'cell' ? 'board' : hit.kind, id: hit.id, decorId: hit.decorId, boardIndex: hit.cellIndex, pid: hit.pid }
+    : null);
+}
+
+function onPointerUp() {
+  orbit = null;
+  /* 深度拖动结束 → 吸附到墙面 / 柜体表面 */
+  if (objDrag && objDrag.kind === 'decor' && objDrag.axis === 'z') {
+    const cb = store.cabinetById(objDrag.id);
+    if (cb) store.setDecorDepth(cb, objDrag.decorId, store.decorDepthOf(cb, objDrag.decorId).dz, { snap: true });
+  }
+  objDrag = null;
+  if (renderer) renderer.domElement.style.cursor = 'grab';
+}
+
+/* 滚轮：以光标位置为中心缩放（先算光标在墙面的落点，再把观察中心朝它靠拢） */
+function onWheel(e) {
+  if (!THREE) return;
+  e.preventDefault();
+  const oldDist = view.dist;
+  const factor = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+  const nd = Math.max(3, Math.min(500, oldDist * factor));
+  if (Math.abs(nd - oldDist) < 0.001) return;
+
+  const p = pointOnWall(e);
+  if (p) {
+    const ww = store.wall.w * SCALE;
+    const wh = store.wall.h * SCALE;
+    const wx = p.x * SCALE - ww / 2;
+    const wy = wh - p.y * SCALE;
+    const k = 1 - nd / oldDist;   // 放大为正、缩小为负
+    SCALE_TARGET.x += (wx - SCALE_TARGET.x) * k * 0.9;
+    SCALE_TARGET.y += (wy - SCALE_TARGET.y) * k * 0.9;
+    // 限制观察中心，避免跑到墙外太远
+    SCALE_TARGET.x = Math.max(-ww, Math.min(ww, SCALE_TARGET.x));
+    SCALE_TARGET.y = Math.max(-wh * 0.5, Math.min(wh * 1.5, SCALE_TARGET.y));
+  }
+  view.dist = nd;
+  updateCamera();
+}
+
+function resetView() {
+  view.theta = 0.62;
+  view.phi = 0.32;
+  frameScene();
+}
+
+function onDoorSlide(e) {
+  store.setDoorOpen(Number(e.target.value) / 100);
+}
+
+/* ---------------- 生命周期 ---------------- */
+watch(() => store.theme, () => {
+  if (scene) scene.background = new THREE.Color(store.theme === 'dark' ? 0x1c1d21 : 0xe9ebef);
+  queueRebuild();
+});
+watch(() => store.wall, () => queueRebuild(), { deep: true });
+/* 墙体显隐是 store 顶层状态，不在 wall 里 —— 不单独监听就得切视图才刷新 */
+watch(() => store.showWall3d, () => queueRebuild());
+/* 门板 / 抽面 / 翻门显隐：showDoors 也是 store 顶层状态，
+ * 不单独 watch 的话切到 3D 里看内部结构要等下次重建才生效 */
+watch(() => store.showDoors, () => queueRebuild());
+/* 选中 / 悬停变化：只刷新轮廓层，不再整场重建
+ * （以前选中一次要重建全部几何体，装饰品更是一片空白） */
+watch(() => store.selection, () => refreshOutline(), { deep: true });
+watch(() => store.hover, () => refreshOutline(), { deep: true });
+watch(() => store.currentCanvas, () => {
+  nextTick(() => { rebuild(); frameScene(); });
+});
+watch(() => store.viewMode, (v) => {
+  if (v === '3d') {
+    nextTick(() => {
+      onResize();
+      rebuild();
+      frameScene();
+    });
+  }
+});
+
+onMounted(async () => {
+  /* 加载 3D 引擎：这是首屏之后才发生的事（Canvas3D 只在切到 3D 时才挂载） */
+  loadingEngine.value = true;
+  await loadThree();
+  loadingEngine.value = false;
+  if (!THREE) return;
+  initScene();
+  if (!container.value || !renderer) return;
+  window.addEventListener('resize', onResize);
+  const el = container.value;
+  el.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+  el.addEventListener('wheel', onWheel, { passive: false });
+  el.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  if (window.ResizeObserver) {
+    ro = new ResizeObserver(() => onResize());
+    ro.observe(el);
+  }
+  nextTick(onResize);
+
+  /* 订阅模型加载进度（状态条显示「模型加载中 2/6」） */
+  unsubProgress = onProgress((st) => { modelProgress.value = st; });
+
+  /* 空闲时预取常用品类：
+   * 等首屏渲染完、用户手上的活干完了，再慢慢把常用模型拉下来。
+   * 这样「先出操作页面，再逐步加载模型」是自动发生的，用户不用管。 */
+  schedulePrefetch();
+});
+
+/* 空闲时预取。
+ *
+ * 场景里已经用到的品类，在 buildCabinet 时就已自动排队（默认优先级 100），
+ * 这里做的是**同组补齐**：用户放了花瓶，大概率也要放台灯 / 果盘 ——
+ * 把同组的其它品类排到低优先级（80），用户往面板里拖新摆件时
+ * 就不用等网络往返。
+ *
+ * 刻意不做「全量预取」：用户只放了一个花瓶却要下 6 个模型（2.7MB），
+ * 与按需加载的原则相悖。并发由 assets3d 的队列限死（最多 2 个同时下载）。 */
+function schedulePrefetch() {
+  const run = () => {
+    if (disposed || !THREE) return;
+    /* 找出场景里已用到的品类 → 取它们的分组 → 同组其它品类一并预取 */
+    const groups = new Set();
+    (store.wall.cabinets || []).forEach((cb) => {
+      (cb.decos || []).forEach((d) => {
+        const it = DECOR_BY_ID[d.kind];
+        if (it && it.group) groups.add(it.group);
+      });
+    });
+    if (!groups.size) return;
+    const kinds = [];
+    groups.forEach((g) => {
+      (DECOR_ITEMS[g] || []).forEach((it) => {
+        if (hasDecorModel(it.id)) kinds.push(it.id);
+      });
+    });
+    if (!kinds.length) return;
+    prefetchDecorModels(THREE, kinds, 80, renderer);
+  };
+  if (typeof window !== 'undefined' && window.requestIdleCallback) {
+    window.requestIdleCallback(run, { timeout: 3000 });
+  } else {
+    setTimeout(run, 1500);
+  }
+}
+
+onBeforeUnmount(() => {
+  disposed = true;
+  cancelAnimationFrame(rafId);
+  if (unsubProgress) { unsubProgress(); unsubProgress = null; }
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener('pointermove', onPointerMove);
+  window.removeEventListener('pointerup', onPointerUp);
+  if (container.value) {
+    container.value.removeEventListener('pointerdown', onPointerDown);
+    container.value.removeEventListener('wheel', onWheel);
+  }
+  registerThree(null);
+  if (ro) { ro.disconnect(); ro = null; }
+  if (renderer) {
+    renderer.dispose();
+    if (renderer.domElement && renderer.domElement.parentNode) {
+      renderer.domElement.parentNode.removeChild(renderer.domElement);
+    }
+  }
+});
+</script>
+
+<template>
+  <div class="d3-wrap">
+    <div ref="container" class="d3-container"></div>
+    <div v-if="errorMsg" class="d3-error">{{ errorMsg }}</div>
+    <div v-else-if="loadingEngine" class="d3-loading">
+      <span class="spin" /> 正在载入 3D 引擎…
+    </div>
+    <div v-if="!errorMsg && store.wall.cabinets.length === 0 && store.wall.blocks.length === 0" class="d3-empty">
+      暂无柜体 · 点右上角「＋ 添加柜体块」或从右侧选预置柜子
+    </div>
+    <!-- 模型加载进度：占位件已经在画面上了，这里只告诉用户「真模型正在来」 -->
+    <div v-if="modelProgress.loading + modelProgress.queued > 0" class="d3-models">
+      模型加载中 {{ modelProgress.ready }}/{{ modelProgress.total }}
+      <span v-if="modelProgress.queued" class="q">· 排队 {{ modelProgress.queued }}</span>
+    </div>
+    <div class="d3-doors" :class="{ open: store.doorOpen > 0.02 }">
+      <button class="d3-door-btn" :title="store.doorOpen > 0.5 ? '把所有门板关回去' : '打开所有门板，看清内部格局'" @click="store.toggleDoors()">
+        {{ store.doorOpen > 0.5 ? '关门' : '开门' }}
+      </button>
+      <input
+        class="d3-door-range"
+        type="range"
+        min="0"
+        max="100"
+        step="1"
+        :value="Math.round(store.doorOpen * 100)"
+        @input="onDoorSlide"
+      />
+      <span class="d3-door-val">{{ Math.round(store.doorOpen * 100) }}%</span>
+    </div>
+    <button class="d3-reset" @click="resetView">重置视角</button>
+
+  </div>
+</template>
+
+<style scoped>
+.d3-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.d3-container {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.d3-empty,
+.d3-error {
+  position: absolute;
+  pointer-events: none;
+  color: var(--text-3);
+  font-size: 13px;
+  text-align: center;
+  padding: 0 20px;
+}
+/* 3D 引擎加载中（首屏不加载，切到 3D 才出现） */
+.d3-loading {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-2);
+  color: var(--text-2);
+  font-size: 12px;
+  pointer-events: none;
+}
+.d3-loading .spin {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--primary);
+  animation: d3-spin 0.8s linear infinite;
+}
+@keyframes d3-spin { to { transform: rotate(360deg); } }
+/* 模型加载进度：贴在左下角，不挡画面 */
+.d3-models {
+  position: absolute;
+  left: 14px;
+  bottom: 84px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--hint-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(6px);
+  color: var(--text-2);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+}
+.d3-models .q { color: var(--text-3); }
+.d3-reset {
+  position: absolute;
+  right: 14px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  box-shadow: var(--shadow-1);
+}
+.d3-reset { bottom: 56px; }
+.d3-reset:hover { border-color: var(--ink-300); color: var(--text); }
+.d3-reset:hover { border-color: var(--primary); color: var(--primary); }
+
+/* 门板开合控件：3D 里唯一「看内部」的入口，放在左下角不挡视线 */
+.d3-doors {
+  position: absolute;
+  bottom: 44px;
+  left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px 0 4px;
+  border-radius: 16px;
+  background: var(--hint-bg);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+.d3-door-btn {
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: none;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.d3-door-btn:hover { background: var(--primary-dark); }
+.d3-door-range {
+  width: 96px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+.d3-door-val {
+  min-width: 30px;
+  font-size: 11px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.d3-doors.open .d3-door-val { color: var(--primary); }
+</style>

@@ -1,0 +1,27 @@
+{
+  "name": "guilifang",
+  "version": "1.0.0",
+  "description": "柜立方 · 定制柜效果设计（Vue3 正式工程）",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:offline": "node scripts/vendor-glb.mjs && node scripts/clean-dist.mjs && vite build && node scripts/build-standalone.mjs",
+    "models:pack": "python scripts/pack-models.py",
+    "models:optimize": "python scripts/optimize-models.py",
+    "preview": "vite preview",
+    "copy-vendors": "node scripts/copy-vendors.mjs",
+    "postinstall": "node scripts/copy-vendors.mjs"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "element-plus": "^2.7.0",
+    "pinia": "^2.1.7",
+    "three": "^0.160.1",
+    "vue": "^3.4.21"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.0.4",
+    "vite": "^5.2.0"
+  }
+}

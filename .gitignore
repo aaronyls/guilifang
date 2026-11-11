@@ -1,0 +1,20 @@
+# ---- 依赖：npm install 按 package-lock.json 重装 ----
+node_modules/
+
+# ---- 构建产物：npm run build:offline 重新生成 ----
+dist/
+
+# ---- QA 临时产物：截图 / 运行日志 / 调试中间件 ----
+qa/*.png
+qa/*.jpg
+qa/*.txt
+qa/tmp/
+qa/dl/
+qa/ref/
+
+# ---- 日志 ----
+*.log
+
+# ---- 系统 / 编辑器 ----
+.DS_Store
+Thumbs.db

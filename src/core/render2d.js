@@ -1,0 +1,735 @@
+import { S, PAD } from './constants.js';
+import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell } from './cabinet.js';
+import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
+import { MATERIALS, STYLES } from '../data/index.js';
+import { DECOR_BY_ID } from '../data/decor.js';
+
+const r2 = (v) => Math.round(v * 100) / 100;
+
+/* ---------- 命中区域 ---------- */
+
+/* 块手柄坐标 */
+export function blockHandles(b) {
+  const bx = PAD + b.x * S, by = PAD + b.y * S, W = b.w * S, H = b.h * S;
+  return [
+    ['nw', bx, by], ['n', bx + W / 2, by], ['ne', bx + W, by],
+    ['w', bx, by + H / 2], ['e', bx + W, by + H / 2],
+    ['sw', bx, by + H], ['s', bx + W / 2, by + H], ['se', bx + W, by + H],
+  ];
+}
+
+/* 块「生成柜子」按钮区域 */
+export function genBtnRect(b) {
+  const bx = PAD + b.x * S, by = PAD + b.y * S, W = b.w * S;
+  return { x: bx + W / 2 - 52, y: by - 30, w: 104, h: 24 };
+}
+
+/* 柜子移动把手区域（位于柜体顶部上方 bbox 之外） */
+export function cabMoveHandle(cb) {
+  const bx = PAD + cb.x * S, by = PAD + cb.y * S, W = cb.w * S;
+  return { x: bx + W / 2 - 18, y: by - 17, w: 36, h: 17 };
+}
+
+/* 柜体安装轮廓 → 画布坐标 */
+export function cabOrigin(cb) {
+  return { bx: PAD + cb.x * S, by: PAD + cb.y * S, W: cb.w * S, H: cb.h * S };
+}
+
+/* 柜身（去掉顶底留空）→ 画布坐标；单元格坐标以此为原点 */
+export function bodyOrigin(cb) {
+  const body = bodyOf(cb);
+  const { bx, by, W } = cabOrigin(cb);
+  return { x: bx, y: by + body.top * S, w: W, h: body.oh * S, top: body.top, bottom: body.bottom, oh: body.oh };
+}
+
+/* 单元格四条边的中点手柄 */
+export function cellEdgeHandles(cb, cell) {
+  const bo = bodyOrigin(cb);
+  const x = bo.x + cell.x * S, y = bo.y + cell.y * S, w = cell.w * S, h = cell.h * S;
+  return [
+    ['n', x + w / 2, y],
+    ['s', x + w / 2, y + h],
+    ['w', x, y + h / 2],
+    ['e', x + w, y + h / 2],
+  ];
+}
+
+/* 分格线是否被用户在图层里隐藏 */
+function divHidden(cb, dir, pos) {
+  const list = (cb.specs && cb.specs.hideDividers) || [];
+  return list.includes(dir + ':' + Math.round(pos));
+}
+
+/* 命中层板 / 中竖板（按线段，支持局部层板；已隐藏的不参与命中） */
+export function hitDivider(cb, mx, my, tol = 4.5) {
+  const bo = bodyOrigin(cb);
+  const seg = cabinetDividerSegments(cb);
+  const TH = tol;
+  for (const s of seg.h) {
+    if (divHidden(cb, 'h', s.pos)) continue;
+    const py = bo.y + s.pos * S;
+    if (Math.abs(my - py) <= TH && mx >= bo.x + s.a * S - 3 && mx <= bo.x + s.b * S + 3) {
+      return { type: 'divider', id: cb.id, dir: 'h', pos: s.pos };
+    }
+  }
+  for (const s of seg.v) {
+    if (divHidden(cb, 'v', s.pos)) continue;
+    const px = bo.x + s.pos * S;
+    if (Math.abs(mx - px) <= TH && my >= bo.y + s.a * S - 3 && my <= bo.y + s.b * S + 3) {
+      return { type: 'divider', id: cb.id, dir: 'v', pos: s.pos };
+    }
+  }
+  return null;
+}
+
+/* 命中单元格边缘手柄 */
+export function hitCellHandle(cb, cell, mx, my) {
+  const R = 7;
+  for (const [edge, hx, hy] of cellEdgeHandles(cb, cell)) {
+    if (Math.abs(mx - hx) <= R && Math.abs(my - hy) <= R) return edge;
+  }
+  return null;
+}
+
+/* ---------- 柜内陈设 ---------- */
+
+/* 装饰品 → 画布矩形（px） */
+export function decorRect(cb, d) {
+  const bo = bodyOrigin(cb);
+  return { x: bo.x + d.x * S, y: bo.y + d.y * S, w: d.w * S, h: d.h * S };
+}
+
+/* 陈设是否在 2D 立面里绘制。
+ * v2.1 起陈设可以挂在门板正面、柜顶、柜侧、地面与墙面，这些位置现实里都看得见，
+ * 所以一律绘制；「柜内」也只在开放格里成立（有门板覆盖的位置会被判定成 face）。
+ */
+export function decorVisibleIn2D() {
+  return true;
+}
+
+/* 命中装饰品（从上往下找，后放的在上层） */
+export function hitDecor(cb, mx, my) {
+  if (!cb || !Array.isArray(cb.decos)) return null;
+  for (let k = cb.decos.length - 1; k >= 0; k--) {
+    const d = cb.decos[k];
+    if (!decorVisibleIn2D(cb, d)) continue;
+    const r = decorRect(cb, d);
+    /* 容差 6px：插座这类 86mm 的小件在画布上只有 3–4px 宽，
+     * 3px 容差基本点不中，用户会觉得「拖不动」 */
+    const T = 6;
+    if (mx >= r.x - T && mx <= r.x + r.w + T && my >= r.y - T && my <= r.y + r.h + T) {
+      return d;
+    }
+  }
+  return null;
+}
+
+/**
+ * 全局命中装饰品 —— 不限定在某个柜体的轮廓内。
+ *
+ * 修复（v2.3）：以前 hitDecor 只在「点击点落在柜体安装轮廓内」时才会被调用，
+ * 于是挂在墙面、地面、柜顶、柜侧的物品（正好在柜体 bbox 之外或跨越边界）
+ * 永远点不中 —— 用户反馈「2D 模式下有些物品无法被选中」就是这个。
+ * 现在改成遍历全部柜体、全部物品，按「后画的在上面」的顺序找。
+ *
+ * @returns {{cb:object,d:object}|null}
+ */
+export function hitDecorAnywhere(wall, mx, my) {
+  if (!wall) return null;
+  const list = wall.cabinets || [];
+  for (let k = list.length - 1; k >= 0; k--) {
+    const cb = list[k];
+    if (cb.hidden) continue;
+    const d = hitDecor(cb, mx, my);
+    if (d) return { cb, d };
+  }
+  return null;
+}
+
+/**
+ * 按「实际绘制层级」做一次全局拾取（2D 模式专用）。
+ *
+ * 绘制顺序（后画的压在上面）：
+ *   预留块 → 柜体 → 单元格 → 拉条 → 分格线 → 跨格门板 → 陈设
+ * 所以拾取要反着来：先找陈设，再找跨格门板，再找分格线，再找单元格，
+ * 最后才是柜体与预留块。
+ *
+ * 另外要考虑遮挡：靠后的柜体会盖住靠前柜体的陈设 —— 这时应该命中柜体，
+ * 而不是「穿墙」选中被挡住的东西。
+ *
+ * @returns {{type:string,id?:string,decorId?:string,boardIndex?:number,pid?:string,dir?:string,pos?:number}|null}
+ */
+export function pickAt2D(wall, mx, my) {
+  if (!wall) return null;
+  const cabs = wall.cabinets || [];
+
+  /* ---- 1. 陈设（最上层） ---- */
+  for (let k = cabs.length - 1; k >= 0; k--) {
+    const cb = cabs[k];
+    if (cb.hidden) continue;
+    /* 被更靠后的柜体挡住就不算命中（那一层柜体才是用户看到的） */
+    let covered = false;
+    for (let j = k + 1; j < cabs.length; j++) {
+      const c2 = cabs[j];
+      if (c2.hidden) continue;
+      const bo2 = bodyOrigin(c2);
+      if (mx >= bo2.x && mx <= bo2.x + bo2.w && my >= bo2.y && my <= bo2.y + bo2.h) { covered = true; break; }
+    }
+    if (covered) continue;
+    const d = hitDecor(cb, mx, my);
+    if (d) {
+      /* 摆件与层板线重叠时，层板优先（用户想拖层板）——
+       * 但只有当点击点确实压在层板线上、且该柜体是当前选中的柜体时才让层板赢，
+       * 否则摆在层板上的花瓶就永远选不中。 */
+      const dv = hitDivider(cb, mx, my, 2.5);
+      if (dv) return dv;
+      return { type: 'decor', id: cb.id, decorId: d.did };
+    }
+  }
+
+  /* ---- 2. 柜体层：跨格门板 → 分格线 → 单元格 ---- */
+  for (let k = cabs.length - 1; k >= 0; k--) {
+    const cb = cabs[k];
+    if (cb.hidden) continue;
+    const bo = bodyOrigin(cb);
+    if (mx < bo.x || mx > bo.x + bo.w || my < bo.y || my > bo.y + bo.h) continue;
+
+    const pn = panelAt(cb, (mx - bo.x) / S, (my - bo.y) / S);
+    if (pn) return { type: 'panel', id: cb.id, pid: pn.pid };
+
+    const dv = hitDivider(cb, mx, my);
+    if (dv) return dv;
+
+    const ci = cellIndexAt(cb, (mx - bo.x) / S, (my - bo.y) / S);
+    if (ci >= 0) return { type: 'board', id: cb.id, boardIndex: ci };
+  }
+
+  /* ---- 3. 柜体轮廓 ---- */
+  for (let k = cabs.length - 1; k >= 0; k--) {
+    const cb = cabs[k];
+    if (cb.hidden) continue;
+    const { bx, by, W, H } = cabOrigin(cb);
+    if (mx < bx || mx > bx + W || my < by || my > by + H) continue;
+    return { type: 'cabinet', id: cb.id };
+  }
+
+  /* ---- 4. 预留块 ---- */
+  const blocks = wall.blocks || [];
+  for (let k = blocks.length - 1; k >= 0; k--) {
+    const b = blocks[k];
+    if (b.hidden) continue;
+    const bx = PAD + b.x * S, by = PAD + b.y * S, W = b.w * S, H = b.h * S;
+    if (mx >= bx && mx <= bx + W && my >= by && my <= by + H) return { type: 'block', id: b.id };
+  }
+  return null;
+}
+
+/* 单个装饰品：按真实包围盒把 100×100 的剪影图标拉满 */
+function drawDecor(cb, d, selection, hover) {
+  const item = DECOR_BY_ID[d.kind];
+  const r = decorRect(cb, d);
+  const sel = selection && selection.type === 'decor' && selection.decorId === d.did;
+  const hov = hover && hover.type === 'decor' && hover.decorId === d.did;
+  let s = '';
+  /* 落在柜面上的淡阴影，让陈设有「坐着」的感觉 */
+  s += `<ellipse cx="${r2(r.x + r.w / 2)}" cy="${r2(r.y + r.h)}" rx="${r2(r.w * 0.42)}" ry="${r2(Math.max(1.2, r.h * 0.06))}" fill="rgba(0,0,0,.13)"/>`;
+  if (item) {
+    s += `<g data-decor="${d.did}" transform="translate(${r2(r.x)} ${r2(r.y)}) scale(${r2(r.w / 100)} ${r2(r.h / 100)})">${item.icon}</g>`;
+  } else {
+    s += `<rect x="${r2(r.x)}" y="${r2(r.y)}" width="${r2(r.w)}" height="${r2(r.h)}" rx="2" fill="#cfd6df" stroke="#a9b3bf" stroke-width="1"/>`;
+  }
+  /* 悬停：浅色外轮廓（比选中浅一档，先画，选中态压在上面） */
+  if (hov && !sel) {
+    s += `<rect x="${r2(r.x - 2)}" y="${r2(r.y - 2)}" width="${r2(r.w + 4)}" height="${r2(r.h + 4)}" rx="3" fill="none" stroke="${HOVER_COLOR}" stroke-width="1.4" stroke-dasharray="3 2"/>`;
+  }
+  if (sel) {
+    s += `<rect x="${r2(r.x - 2)}" y="${r2(r.y - 2)}" width="${r2(r.w + 4)}" height="${r2(r.h + 4)}" rx="3" fill="none" stroke="${SELECT_COLOR}" stroke-width="1.6" stroke-dasharray="4 2"/>`;
+    s += `<text x="${r2(r.x + r.w / 2)}" y="${r2(r.y - 6)}" text-anchor="middle" font-size="10" fill="${SELECT_COLOR}">${d.name || ''} ${d.w}×${d.h}</text>`;
+  }
+  /* 朝向角标：2D 是立面图，不表现绕 Y 轴的透视变化，用一个小徽标告知角度。
+     bbox / 拾取 / data-decor 一律不动，避免影响快捷条定位与导出三视图。 */
+  const rot = ((Math.round(Number(d.rotY) || 0) % 360) + 360) % 360;
+  if (rot) {
+    const bw = 30, bh = 13;
+    const bx = r.x + Math.max(0, r.w - bw - 2);
+    const by = r.y + 2;
+    s += `<g data-rot="${d.did}" pointer-events="none">`;
+    s += `<rect x="${r2(bx)}" y="${r2(by)}" width="${bw}" height="${bh}" rx="6.5" fill="${ACCENT_COLOR}" opacity="0.92"/>`;
+    s += `<text x="${r2(bx + bw / 2)}" y="${r2(by + 9.5)}" text-anchor="middle" font-size="9" fill="#fff">${rot}°</text>`;
+    s += `</g>`;
+  }
+  return s;
+}
+
+/* ---------- 绘制 ---------- */
+
+/* 把手：按真实五金尺寸换算，长度 128–1200mm、杆径 12mm、圆点 30mm */
+function drawHandle2d(cell, x, y, color) {
+  let s = '';
+  handleList(cell).forEach((g) => {
+    const px = x + g.x * S;
+    const py = y + g.y * S;
+    if (g.kind === 'dot') {
+      const r = Math.max(2.8, (g.dia * S) / 2);
+      s += `<circle cx="${r2(px)}" cy="${r2(py)}" r="${r2(r)}" fill="${color}" stroke="rgba(0,0,0,.42)" stroke-width="0.7"/>`;
+      s += `<circle cx="${r2(px - r * 0.25)}" cy="${r2(py - r * 0.25)}" r="${r2(r * 0.3)}" fill="rgba(255,255,255,.5)"/>`;
+      return;
+    }
+    const th = Math.max(3.6, g.dia * S);
+    const L = Math.max(12, g.len * S);
+    if (g.vertical) {
+      s += `<rect x="${r2(px - th / 2)}" y="${r2(py - L / 2)}" width="${r2(th)}" height="${r2(L)}" rx="${r2(th / 2)}" fill="${color}" stroke="rgba(0,0,0,.42)" stroke-width="0.7"/>`;
+      s += `<rect x="${r2(px - th / 2 + th * 0.22)}" y="${r2(py - L / 2 + th * 0.6)}" width="${r2(th * 0.22)}" height="${r2(L - th * 1.2)}" rx="1" fill="rgba(255,255,255,.45)"/>`;
+    } else {
+      s += `<rect x="${r2(px - L / 2)}" y="${r2(py - th / 2)}" width="${r2(L)}" height="${r2(th)}" rx="${r2(th / 2)}" fill="${color}" stroke="rgba(0,0,0,.42)" stroke-width="0.7"/>`;
+      s += `<rect x="${r2(px - L / 2 + th * 0.6)}" y="${r2(py - th / 2 + th * 0.22)}" width="${r2(L - th * 1.2)}" height="${r2(th * 0.22)}" rx="1" fill="rgba(255,255,255,.45)"/>`;
+    }
+  });
+  return s;
+}
+
+/* 合页侧标记：在门扇的合页边画两段短刻度 */
+function drawHinge(x, y, w, h, side, color) {
+  const len = Math.min(10, h * 0.14);
+  const top = y + h * 0.22;
+  const bot = y + h * 0.78 - len;
+  const px = side === 'left' ? x + 2 : x + w - 2;
+  const dir = side === 'left' ? 1 : -1;
+  let s = '';
+  [top, bot].forEach((yy) => {
+    s += `<path d="M${r2(px)} ${r2(yy)} L${r2(px + dir * 7)} ${r2(yy)} M${r2(px)} ${r2(yy + len)} L${r2(px + dir * 7)} ${r2(yy + len)}" stroke="${color}" stroke-width="1.1" opacity="0.75" fill="none"/>`;
+  });
+  return s;
+}
+
+function drawBlock(b, cText, selection, hover) {
+  if (b.hidden) return '';
+  const bx = PAD + b.x * S, by = PAD + b.y * S, W = b.w * S, H = b.h * S;
+  const inMulti = selection && selection.type === 'multi' && Array.isArray(selection.ids) && selection.ids.includes(b.id);
+  const sel = inMulti || (selection && selection.type === 'block' && selection.id === b.id);
+  const hov = !sel && hover && hover.type === 'block' && hover.id === b.id;
+  let s = `<rect x="${bx}" y="${by}" width="${W}" height="${H}" rx="2" fill="${sel ? 'rgba(37,99,235,0.08)' : 'rgba(37,99,235,0.04)'}" stroke="${sel ? SELECT_COLOR : (hov ? HOVER_COLOR : SELECT_SOFT)}" stroke-width="${sel ? 2.5 : (hov ? 2 : 1.5)}" stroke-dasharray="6 4"/>`;
+  s += `<text x="${bx + W / 2}" y="${by + H / 2 - 2}" text-anchor="middle" font-size="13" fill="${SELECT_COLOR}">预留位</text>`;
+  s += `<text x="${bx + W / 2}" y="${by + H / 2 + 16}" text-anchor="middle" font-size="11" fill="${cText}">${b.w} × ${b.h} mm</text>`;
+  if (sel) {
+    blockHandles(b).forEach(([, hx, hy]) => {
+      s += `<rect x="${hx - 5}" y="${hy - 5}" width="10" height="10" rx="1.5" fill="#fff" stroke="${SELECT_COLOR}" stroke-width="1.5"/>`;
+    });
+    const gb = genBtnRect(b);
+    s += `<rect x="${gb.x}" y="${gb.y}" width="${gb.w}" height="${gb.h}" rx="12" fill="${SELECT_COLOR}"/>`;
+    s += `<text x="${gb.x + gb.w / 2}" y="${gb.y + 16}" text-anchor="middle" font-size="12" fill="#fff">＋ 生成柜子</text>`;
+  }
+  return s;
+}
+
+/* 留空带（顶部留空 / 底板离地）：斜纹填充 + 虚线边 + 标注 */
+function drawGapBand(x, y, w, h, label, colors) {
+  if (h < 1) return '';
+  const { cGap, cText, cGapLine } = colors;
+  let s = `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" fill="url(#p-hatch)" stroke="${cGapLine}" stroke-width="0.8" stroke-dasharray="4 3" opacity="0.95"/>`;
+  s += `<line x1="${r2(x)}" y1="${r2(y + h)}" x2="${r2(x + w)}" y2="${r2(y + h)}" stroke="${cGapLine}" stroke-width="1" stroke-dasharray="5 3"/>`;
+  if (h >= 13) {
+    s += `<text x="${r2(x + w / 2)}" y="${r2(y + h / 2 + 3.5)}" text-anchor="middle" font-size="${Math.min(11, Math.max(8, h * 0.62))}" fill="${cGap}">${label}</text>`;
+  } else if (w > 90) {
+    s += `<text x="${r2(x + 6)}" y="${r2(y - 4)}" text-anchor="start" font-size="9" fill="${cGap}">${label}</text>`;
+  }
+  return s;
+}
+
+/* 收口件（顶封板 / 踢脚板 / 侧封板）：实板，替代该段留空的斜纹 */
+function drawSealBoard(x, y, w, h, label, colors, opts = {}) {
+  if (h < 1 || w < 1) return '';
+  const { cFrame, cBody, cText } = colors;
+  const fill = opts.shadow ? 'rgba(0,0,0,0.28)' : (colors.cSeal || shade(cBody, -26));
+  const stroke = opts.shadow ? 'none' : cFrame;
+  let s = `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`;
+  if (!opts.shadow) {
+    // 板材断面感：上下各一道细线
+    s += `<line x1="${r2(x)}" y1="${r2(y) + 0.5}" x2="${r2(x + w)}" y2="${r2(y) + 0.5}" stroke="rgba(255,255,255,.55)" stroke-width="0.8"/>`;
+  }
+  const fs = Math.min(10.5, Math.max(8, h * 0.6));
+  if (h >= 13) {
+    s += `<text x="${r2(x + w / 2)}" y="${r2(y + h / 2 + 3.5)}" text-anchor="middle" font-size="${fs}" fill="${opts.shadow ? '#fff' : cText}">${label}</text>`;
+  } else if (w > 78) {
+    s += `<text x="${r2(x + w + 5)}" y="${r2(y + h / 2 + 3)}" text-anchor="start" font-size="9" fill="${cText}">${label}</text>`;
+  }
+  return s;
+}
+
+function drawCell(c, i, cb, bo, colors, selection, styleIdx, opts = {}) {
+  const { cFrame, cText } = colors;
+  /* 顶栏「门板」关掉时，门/抽屉/翻门按开放格画（虚线示意有面板），
+   * 让用户直接看到内部格局 —— 与 3D 同一个开关 */
+  const asOpen = opts.doors === false && c.type !== 'open';
+  const st = STYLES[styleIdx] || STYLES[0];
+  const x = bo.x + c.x * S, y = bo.y + c.y * S, w = c.w * S, h = c.h * S;
+  const sel = selection && selection.type === 'board' && selection.id === cb.id && selection.boardIndex === i;
+  const hov = !sel && opts.hover && opts.hover.type === 'board'
+    && opts.hover.id === cb.id && opts.hover.boardIndex === i;
+  let s = '';
+  let fill = matFill(c.mat);
+  const stroke = matStroke(c.mat);
+  const t = ((cb.specs && cb.specs.thick) || 18) * S;
+
+  if (c.type === 'open' || asOpen) {
+    const mm = MATERIALS[c.mat] || MATERIALS.cream;
+    fill = shade(mm.base || mm.color || '#cccccc', -10);
+    s += `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`;
+    // 柜内板厚线（侧板 / 顶底板断面）
+    s += `<rect x="${r2(x + t)}" y="${r2(y + t)}" width="${r2(Math.max(1, w - t * 2))}" height="${r2(Math.max(1, h - t * 2))}" fill="none" stroke="${shade(mm.base || mm.color || '#cccccc', -30)}" stroke-width="0.9" opacity="0.75"/>`;
+    // 上部投影，表现进深感
+    s += `<rect x="${r2(x + 1)}" y="${r2(y + 1)}" width="${r2(w - 2)}" height="${r2(Math.min(h * 0.16, 16))}" fill="rgba(0,0,0,0.10)"/>`;
+    if (asOpen) {
+      s += `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" fill="none" stroke="${cFrame}" stroke-width="1" stroke-dasharray="5 3"/>`;
+    }
+  } else {
+    s += `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" rx="1.2" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`;
+    if (c.mat === 'glass' || c.mat === 'mirror') {
+      s += `<path d="M${r2(x + 5)} ${r2(y + h - 7)} L${r2(x + w - 7)} ${r2(y + 5)}" stroke="rgba(255,255,255,0.75)" stroke-width="2.5"/>`;
+    } else if (c.mat === 'grille') {
+      let gx = x + 9;
+      while (gx < x + w - 7) {
+        s += `<line x1="${r2(gx)}" y1="${r2(y + 4)}" x2="${r2(gx)}" y2="${r2(y + Math.max(6, h - 4))}" stroke="${shade(MATERIALS.grille.base, -24)}" stroke-width="3" stroke-linecap="round"/>`;
+        gx += 13;
+      }
+    }
+
+    if (c.type === 'door') {
+      const leaves = doorLeaves(c);
+      if (leaves.length === 2) {
+        // 中缝
+        const seam = x + leaves[0].w * S - (DOOR_GAP_MM / 2) * S;
+        s += `<line x1="${r2(seam)}" y1="${r2(y + 2)}" x2="${r2(seam)}" y2="${r2(y + h - 2)}" stroke="${stroke}" stroke-width="1.4"/>`;
+      }
+      leaves.forEach((lf) => {
+        const lx = x + lf.x * S, lw = lf.w * S;
+        if (lf.hinge !== 'center') s += drawHinge(lx, y, lw, h, lf.hinge, st.handle);
+      });
+    } else if (c.type === 'drawer') {
+      s += `<line x1="${r2(x + 7)}" y1="${r2(y + 9)}" x2="${r2(x + w - 7)}" y2="${r2(y + 9)}" stroke="${stroke}" stroke-width="1" opacity="0.55"/>`;
+    } else if (c.type === 'flapUp') {
+      s += `<line x1="${r2(x + 7)}" y1="${r2(y + h - 10)}" x2="${r2(x + w - 7)}" y2="${r2(y + h - 10)}" stroke="${stroke}" stroke-width="1" opacity="0.55"/>`;
+    } else if (c.type === 'flapDown') {
+      s += `<line x1="${r2(x + 7)}" y1="${r2(y + 10)}" x2="${r2(x + w - 7)}" y2="${r2(y + 10)}" stroke="${stroke}" stroke-width="1" opacity="0.55"/>`;
+    }
+    s += drawHandle2d(c, x, y, shade(st.handle, -32));
+  }
+
+  if (hov) {
+    s += `<rect x="${r2(x + 0.5)}" y="${r2(y + 0.5)}" width="${r2(w - 1)}" height="${r2(h - 1)}" fill="none" stroke="${HOVER_COLOR}" stroke-width="2" stroke-dasharray="5 3"/>`;
+  }
+  if (sel) {
+    s += `<rect x="${r2(x + 0.5)}" y="${r2(y + 0.5)}" width="${r2(w - 1)}" height="${r2(h - 1)}" fill="none" stroke="${SELECT_COLOR}" stroke-width="2.5"/>`;
+    if (c.type === 'door') {
+      const leaves = doorLeaves(c);
+      const txt = leaves.length === 2 ? '双开' : (c.hinge === 'right' ? '右开' : '左开');
+      if (w > 52 && h > 30) {
+        s += `<text x="${r2(x + w / 2)}" y="${r2(y + h - 8)}" text-anchor="middle" font-size="10" fill="${SELECT_COLOR}">${txt}</text>`;
+      }
+    }
+  }
+  return s;
+}
+
+/* 跨格门板：一块门板盖住两个开放格（上下或左右）。
+ * 画法与会话内的单元格门板一致（底色 + 中缝 + 合页 + 把手），
+ * 只是包围盒取自 cb.panels —— 门缝/把手算法复用同一套 handles.js。 */
+function drawSpanPanel(cb, p, bo, colors, selection, styleIdx, hover) {
+  const st = STYLES[styleIdx] || STYLES[0];
+  const synth = panelAsCell(p);
+  const x = bo.x + p.x * S, y = bo.y + p.y * S, w = p.w * S, h = p.h * S;
+  const fill = matFill(p.mat);
+  const stroke = matStroke(p.mat);
+  const sel = selection && selection.type === 'panel' && selection.id === cb.id && selection.pid === p.pid;
+  const hov = !sel && hover && hover.type === 'panel' && hover.id === cb.id && hover.pid === p.pid;
+
+  let s = `<rect data-panel="${cb.id}:${p.pid}" x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" rx="1.2" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`;
+  const leaves = doorLeaves(synth);
+  if (leaves.length === 2) {
+    const seam = x + leaves[0].w * S - (DOOR_GAP_MM / 2) * S;
+    s += `<line x1="${r2(seam)}" y1="${r2(y + 2)}" x2="${r2(seam)}" y2="${r2(y + h - 2)}" stroke="${stroke}" stroke-width="1.4"/>`;
+  }
+  leaves.forEach((lf) => {
+    const lx = x + lf.x * S, lw = lf.w * S;
+    if (lf.hinge !== 'center') s += drawHinge(lx, y, lw, h, lf.hinge, st.handle);
+  });
+  s += drawHandle2d(synth, x, y, shade(st.handle, -32));
+
+  if (hov) {
+    s += `<rect x="${r2(x + 0.5)}" y="${r2(y + 0.5)}" width="${r2(w - 1)}" height="${r2(h - 1)}" fill="none" stroke="${HOVER_COLOR}" stroke-width="2" stroke-dasharray="5 3"/>`;
+  }
+  if (sel) {
+    s += `<rect x="${r2(x + 0.5)}" y="${r2(y + 0.5)}" width="${r2(w - 1)}" height="${r2(h - 1)}" fill="none" stroke="${SELECT_COLOR}" stroke-width="2.5"/>`;
+    if (w > 62 && h > 30) {
+      const t = leaves.length === 2 ? '双开' : (p.hinge === 'right' ? '右开' : '左开');
+      s += `<text x="${r2(x + w / 2)}" y="${r2(y + h - 8)}" text-anchor="middle" font-size="10" fill="${SELECT_COLOR}">合并门板 · ${t}</text>`;
+    }
+  }
+  return s;
+}
+
+function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
+  if (cb.hidden) return '';
+  const { cFrame, cBody, cText } = colors;
+  const { bx, by, W, H } = cabOrigin(cb);
+  const bo = bodyOrigin(cb);
+  const spec = cb.specs || {};
+  const t = (spec.thick || 18) * S;
+  const hp = spec.hideParts || {};
+  const hover = opts.hover || null;
+  const inMulti = selection && selection.type === 'multi' && Array.isArray(selection.ids) && selection.ids.includes(cb.id);
+  const frameSel = inMulti || (selection && (selection.type === 'cabinet' || ((selection.type === 'board' || selection.type === 'divider') && selection.id === cb.id)));
+  /* 柜体悬停：只在「没选中任何东西」或「悬停的是柜体本身」时描浅色边 */
+  const cabHov = hover && hover.type === 'cabinet' && hover.id === cb.id && !frameSel;
+  const bodyFill = shade(cBody, -6);
+
+  let s = '';
+
+  /* 安装轮廓（有留空时才需要，用来表达「柜体占位」与柜身的关系） */
+  if (bo.top > 0 || bo.bottom > 0) {
+    s += `<rect x="${r2(bx)}" y="${r2(by)}" width="${r2(W)}" height="${r2(H)}" fill="none" stroke="${cFrame}" stroke-width="1" stroke-dasharray="5 4" opacity="0.7"/>`;
+  }
+
+  /* 侧封板：贴在安装轮廓左右外沿，填柜体与墙/相邻柜之间的缝 */
+  const fillL = Math.max(0, Number(spec.fillL) || 0);
+  const fillR = Math.max(0, Number(spec.fillR) || 0);
+  if (fillL > 0) s += drawSealBoard(bx, by, fillL * S, H, `左收口 ${fillL}`, colors);
+  if (fillR > 0) s += drawSealBoard(bx + W - fillR * S, by, fillR * S, H, `右收口 ${fillR}`, colors);
+
+  /* 顶部留空 → 空着（斜纹）或由顶封板 / 暗影线填实 */
+  const topFill = spec.topFill || 'none';
+  if (bo.top > 0) {
+    if (topFill === 'board') {
+      s += drawSealBoard(bx, by, W, bo.top * S, `顶封板 ${bo.top}`, colors);
+    } else if (topFill === 'shadow') {
+      const hh = Math.min(18, bo.top) * S;
+      s += drawSealBoard(bx + 3, by + (bo.top * S - hh) / 2, W - 6, hh, '', colors, { shadow: true });
+      if (W > 76) s += `<text x="${r2(bx + 8)}" y="${r2(by + bo.top * S / 2 + 3)}" font-size="9" fill="#fff">暗影线</text>`;
+    } else {
+      s += drawGapBand(bx, by, W, bo.top * S, `顶部留空 ${bo.top}`, colors);
+    }
+  }
+
+  /* 底板离地 → 底座结构（底部侧板 + 踢脚板 + 支撑板），或纯悬空（斜纹） */
+  const pl = plinthOf(cb, bo.bottom);
+  if (bo.bottom > 0) {
+    const gapY = bo.y + bo.h;          // 柜身底
+    const gapH = bo.bottom * S;
+    if (pl.hasBase) {
+      /* 底座空腔底色 */
+      s += `<rect x="${r2(bo.x)}" y="${r2(gapY)}" width="${r2(bo.w)}" height="${r2(gapH)}" fill="${shade(cBody, -30)}" stroke="none"/>`;
+      /* 底部侧板：左右各一块，托住柜身 */
+      if (!hp.left) s += drawSealBoard(bo.x, gapY, t, gapH, '', colors);
+      if (!hp.right) s += drawSealBoard(bo.x + bo.w - t, gapY, t, gapH, '', colors);
+      /* 踢脚板：夹在两块底部侧板之间，内退 plinthBack */
+      const ph = Math.min(bo.bottom, pl.plinthH) * S;
+      if (ph > 1) {
+        s += drawSealBoard(bo.x + t, gapY + gapH - ph, bo.w - 2 * t, ph,
+          `踢脚板 ${Math.round(pl.plinthH)}${pl.plinthBack ? ` · 退 ${Math.round(pl.plinthBack)}` : ''}`, colors);
+      }
+      /* 支撑板：中竖板向下延伸；被踢脚板挡住时用虚线示意「后方有板」 */
+      const segV = cabinetDividerSegments(cb).v;
+      segV.forEach((sg) => {
+        if (divHidden(cb, 'v', sg.pos)) return;
+        const px = bo.x + sg.pos * S;
+        const visH = gapH - ph;
+        if (visH > 3) {
+          s += `<rect x="${r2(px - t / 2)}" y="${r2(gapY)}" width="${r2(t)}" height="${r2(visH)}" fill="${shade(cBody, -20)}" stroke="${cFrame}" stroke-width="0.6"/>`;
+        } else if (ph > 3) {
+          s += `<line x1="${r2(px)}" y1="${r2(gapY + 1.5)}" x2="${r2(px)}" y2="${r2(gapY + gapH - 1.5)}" stroke="${cFrame}" stroke-width="0.8" stroke-dasharray="3 3" opacity="0.75"/>`;
+        }
+      });
+    } else {
+      s += drawGapBand(bo.x, gapY, bo.w, gapH, `底板离地 ${bo.bottom}`, colors);
+    }
+  }
+
+  /* 柜身外框 */
+  s += `<rect x="${r2(bo.x)}" y="${r2(bo.y)}" width="${r2(bo.w)}" height="${r2(bo.h)}" fill="${cBody}" stroke="${frameSel ? SELECT_COLOR : (cabHov ? HOVER_COLOR : cFrame)}" stroke-width="${frameSel ? 2.5 : (cabHov ? 2.2 : 2)}"/>`;
+
+  /* 板件断面：左右侧板 / 顶底板
+   * topStyle='side' 侧盖顶 → 侧板通到顶，顶板夹在两侧板之间
+   * topStyle='top'  顶盖侧 → 顶板通长，侧板高 = 柜身高 − 板厚
+   * 底板默认侧盖底（侧板到底，底板夹中间） */
+  const partFill = shade(cBody, -24);
+  const topOver = (spec.topStyle || 'side') === 'top';
+  const sideTop = topOver ? bo.y + t : bo.y;
+  const sideH = topOver ? Math.max(1, bo.h - t) : bo.h;
+  if (!hp.left) s += `<rect x="${r2(bo.x)}" y="${r2(sideTop)}" width="${r2(t)}" height="${r2(sideH)}" fill="${partFill}" stroke="${cFrame}" stroke-width="0.7"/>`;
+  if (!hp.right) s += `<rect x="${r2(bo.x + bo.w - t)}" y="${r2(sideTop)}" width="${r2(t)}" height="${r2(sideH)}" fill="${partFill}" stroke="${cFrame}" stroke-width="0.7"/>`;
+  if (!hp.top) s += `<rect x="${r2(topOver ? bo.x : bo.x + t)}" y="${r2(bo.y)}" width="${r2(topOver ? bo.w : bo.w - 2 * t)}" height="${r2(t)}" fill="${partFill}" stroke="${cFrame}" stroke-width="0.7"/>`;
+  if (!hp.bottom) s += `<rect x="${r2(bo.x + t)}" y="${r2(bo.y + bo.h - t)}" width="${r2(bo.w - 2 * t)}" height="${r2(t)}" fill="${partFill}" stroke="${cFrame}" stroke-width="0.7"/>`;
+
+  /* 单元格 */
+  cb.cells.forEach((c, i) => {
+    if (c.hidden) return;
+    s += `<g data-cell="${cb.id}:${i}">${drawCell(c, i, cb, bo, colors, selection, styleIdx, opts)}</g>`;
+  });
+
+  /* 拉条：结构加强件，只画「透过开放格能看见」的那一段。
+   * 门板/抽面是实体面，把拉条整条画在门板上会变成「门上有斜纹」，客户会误读；
+   * 画在单元格之下又会被开放格的内饰面盖住 —— 所以按开放格做矩形求交。 */
+  if (!hp.rails) {
+    const openCells = cb.cells.filter((c) => !c.hidden && c.type === 'open');
+    /* 单元格坐标是 mm，t 是 px —— 求交必须统一到 mm，否则边界会错到几十毫米 */
+    const tmm = Math.max(9, Math.round(Number(spec.thick) || 18));
+    const innerX1 = tmm, innerX2 = cb.w - tmm;
+    const innerY1 = tmm, innerY2 = bo.oh - tmm;
+    const railStyle = `fill="url(#p-rail)" stroke="${colors.cRail || '#8fa3bb'}" stroke-width="0.8" stroke-dasharray="3 2" opacity="0.95"`;
+    railsOf(cb).forEach((r) => {
+      openCells.forEach((c) => {
+        if (r.dir === 'h') {
+          const y1 = Math.max(r.pos, c.y);
+          const y2 = Math.min(r.pos + r.width, c.y + c.h);
+          if (y2 - y1 < 0.5) return;
+          const x1 = Math.max(c.x, innerX1);
+          const x2 = Math.min(c.x + c.w, innerX2);
+          if (x2 - x1 < 0.5) return;
+          s += `<rect x="${r2(bo.x + x1 * S)}" y="${r2(bo.y + y1 * S)}" width="${r2((x2 - x1) * S)}" height="${r2((y2 - y1) * S)}" ${railStyle}/>`;
+        } else {
+          const x1 = Math.max(r.pos, c.x);
+          const x2 = Math.min(r.pos + r.width, c.x + c.w);
+          if (x2 - x1 < 0.5) return;
+          const y1 = Math.max(c.y, innerY1);
+          const y2 = Math.min(c.y + c.h, innerY2);
+          if (y2 - y1 < 0.5) return;
+          s += `<rect x="${r2(bo.x + x1 * S)}" y="${r2(bo.y + y1 * S)}" width="${r2((x2 - x1) * S)}" height="${r2((y2 - y1) * S)}" ${railStyle}/>`;
+        }
+      });
+    });
+  }
+
+  /* 分格线（层板 / 中竖板，可选中、可拖拽）
+   * 固定层板 → 实线；活动层板 → 虚线（行业立面图习惯，一眼看出能不能挪） */
+  const seg = cabinetDividerSegments(cb);
+  seg.h.forEach((sg) => {
+    if (divHidden(cb, 'h', sg.pos)) return;
+    const py = bo.y + sg.pos * S;
+    const divSel = selection && selection.type === 'divider' && selection.id === cb.id && selection.dir === 'h' && Math.abs(selection.pos - sg.pos) < 0.5;
+    const divHov = !divSel && hover && hover.type === 'divider' && hover.id === cb.id && hover.dir === 'h' && Math.abs(hover.pos - sg.pos) < 0.5;
+    const fixed = shelfTypeOf(cb, sg.pos) === 'fixed';
+    s += `<line data-div="${cb.id}:h:${Math.round(sg.pos)}" x1="${r2(bo.x + sg.a * S)}" y1="${r2(py)}" x2="${r2(bo.x + sg.b * S)}" y2="${r2(py)}" stroke="${divSel ? SELECT_COLOR : (divHov ? HOVER_COLOR : (fixed ? '#8b9099' : '#b6bac2'))}" stroke-width="${divSel ? 4 : (divHov ? 3 : (fixed ? 2.4 : 2))}" stroke-dasharray="${!divSel && !divHov && !fixed ? '5 3' : ''}" stroke-linecap="round"/>`;
+    if (divSel) s += `<text x="${r2(bo.x + (sg.a + (sg.b - sg.a) / 2) * S)}" y="${r2(py - 6)}" text-anchor="middle" font-size="10" fill="${SELECT_COLOR}">${Math.round(sg.pos)} mm ↕ ${fixed ? '固定' : '活动'}</text>`;
+  });
+  seg.v.forEach((sg) => {
+    if (divHidden(cb, 'v', sg.pos)) return;
+    const px = bo.x + sg.pos * S;
+    const divSel = selection && selection.type === 'divider' && selection.id === cb.id && selection.dir === 'v' && Math.abs(selection.pos - sg.pos) < 0.5;
+    const divHov = !divSel && hover && hover.type === 'divider' && hover.id === cb.id && hover.dir === 'v' && Math.abs(hover.pos - sg.pos) < 0.5;
+    s += `<line data-div="${cb.id}:v:${Math.round(sg.pos)}" x1="${r2(px)}" y1="${r2(bo.y + sg.a * S)}" x2="${r2(px)}" y2="${r2(bo.y + sg.b * S)}" stroke="${divSel ? SELECT_COLOR : (divHov ? HOVER_COLOR : '#b6bac2')}" stroke-width="${divSel ? 4 : (divHov ? 3 : 2)}" stroke-dasharray="${divSel || divHov ? '' : '5 3'}" stroke-linecap="round"/>`;
+    if (divSel) s += `<text x="${r2(px + 4)}" y="${r2(bo.y + (sg.a + (sg.b - sg.a) / 2) * S)}" text-anchor="start" font-size="10" fill="${SELECT_COLOR}">${Math.round(sg.pos)} ↔</text>`;
+  });
+
+  /* 跨格门板：盖在两块开放格外侧，必须画在分格线之后、陈设之前
+   * （否则层板线会「透过」门板显示出来）。 */
+  if (!hp.spanPanels && Array.isArray(cb.panels)) {
+    cb.panels.forEach((p) => { s += drawSpanPanel(cb, p, bo, colors, selection, styleIdx, hover); });
+  }
+
+  /* 柜内陈设：只画开放格里的（门板/抽面后的不画，见 decorVisibleIn2D 注释）。
+   * opts.hideDecor：交付类导出（设计师方案包立面图等）置 true —— 工程沟通图里
+   * 不该出现墙面 / 地面 / 柜顶上的陈设，它们只在 3D 效果图里表达。 */
+  if (!hp.decor && !opts.hideDecor && Array.isArray(cb.decos)) {
+    cb.decos.forEach((d) => {
+      if (decorVisibleIn2D(cb, d)) s += drawDecor(cb, d, selection, hover);
+    });
+  }
+
+  /* 选中态装饰 */
+  if (selection && selection.type === 'cabinet' && selection.id === cb.id) {
+    const mh = cabMoveHandle(cb);
+    s += `<rect x="${mh.x}" y="${mh.y}" width="${mh.w}" height="${mh.h}" rx="8" fill="${SELECT_COLOR}"/>`;
+    s += `<text x="${mh.x + mh.w / 2}" y="${mh.y + 13}" text-anchor="middle" font-size="12" fill="#fff">✥</text>`;
+  }
+  if (selection && selection.type === 'board' && selection.id === cb.id) {
+    const c = cb.cells[selection.boardIndex];
+    if (c && !c.hidden) {
+      cellEdgeHandles(cb, c).forEach(([, hx, hy]) => {
+        s += `<rect x="${r2(hx - 5)}" y="${r2(hy - 5)}" width="10" height="10" rx="2" fill="#fff" stroke="${SELECT_COLOR}" stroke-width="1.5"/>`;
+      });
+      s += `<text x="${r2(bo.x + (c.x + c.w / 2) * S)}" y="${r2(bo.y + (c.y + c.h / 2) * S + 3)}" text-anchor="middle" font-size="10" fill="${SELECT_COLOR}" opacity="0.9">${Math.round(c.w)}×${Math.round(c.h)}</text>`;
+    }
+  }
+
+  /* 尺寸标注 */
+  s += `<line x1="${r2(bx)}" y1="${r2(by + H + 16)}" x2="${r2(bx + W)}" y2="${r2(by + H + 16)}" stroke="${cText}" stroke-width="1"/>`;
+  s += `<text x="${r2(bx + W / 2)}" y="${r2(by + H + 30)}" text-anchor="middle" font-size="11" fill="${cText}">${Math.round(cb.w)} mm</text>`;
+  if (bo.top || bo.bottom) {
+    s += `<text x="${r2(bx + W + 6)}" y="${r2(bo.y + bo.h / 2)}" text-anchor="start" font-size="10" fill="${cText}">柜身 ${Math.round(bo.oh)}</text>`;
+  }
+  return s;
+}
+
+/* 生成完整墙面 SVG */
+export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
+  const dark = theme === 'dark';
+  const cGrid = dark ? '#3a3d45' : '#d8dbe1';
+  const cWall = dark ? '#5a5f6a' : '#c2c7cf';
+  const cFrame = dark ? '#6b6e76' : '#909399';
+  const cBody = dark ? '#2a2c31' : '#ffffff';
+  const cText = dark ? '#8a8e96' : '#909399';
+  const cGap = dark ? '#7c8290' : '#8a8f98';
+  const cGapLine = dark ? '#4a4f58' : '#b9bec7';
+  const cHatch = dark ? '#33363c' : '#eef0f3';
+  const cSeal = dark ? '#3d404a' : '#d5dae2';
+
+  const wallW = wall.w * S, wallH = wall.h * S;
+  const vbW = wallW + PAD * 2, vbH = wallH + PAD * 2;
+  const ox = PAD, oy = PAD;
+
+  const colors = { cFrame, cBody, cText, cGap, cGapLine, cSeal, cRail: dark ? '#6f7d8f' : '#8fa3bb' };
+
+  let s = `<svg width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}" xmlns="http://www.w3.org/2000/svg">`;
+  s += buildDefs(cGrid);
+  s += `<defs><pattern id="p-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="${cHatch}"/><line x1="0" y1="0" x2="0" y2="8" stroke="${cGapLine}" stroke-width="1" opacity="0.55"/></pattern>`;
+  /* 拉条斜纹：与留空带的 45° 斜纹区分开，用反方向 + 更密，避免读错 */
+  s += `<pattern id="p-rail" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" fill="${dark ? '#2f3237' : '#eef2f7'}"/><line x1="0" y1="0" x2="0" y2="6" stroke="${dark ? '#5a626e' : '#b9c5d3'}" stroke-width="1.4" opacity="0.9"/></pattern></defs>`;
+  if (opts.grid !== false) {
+    s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="url(#p-grid)"/>`;
+  } else if (opts.background) {
+    s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="${opts.background}"/>`;
+  }
+  s += `<rect x="${ox}" y="${oy}" width="${wallW}" height="${wallH}" fill="none" stroke="${cWall}" stroke-width="1" stroke-dasharray="4 3"/>`;
+  s += `<line x1="${ox}" y1="${oy + wallH + 20}" x2="${ox + wallW}" y2="${oy + wallH + 20}" stroke="${cText}" stroke-width="1"/>`;
+  s += `<text x="${ox + wallW / 2}" y="${oy + wallH + 36}" text-anchor="middle" font-size="12" fill="${cText}">墙宽 ${wall.w} mm</text>`;
+  s += `<text x="${ox - 10}" y="${oy + wallH / 2}" text-anchor="middle" font-size="12" fill="${cText}" transform="rotate(-90 ${ox - 10} ${oy + wallH / 2})">墙高 ${wall.h} mm</text>`;
+
+  if (wall.blocks.length === 0 && wall.cabinets.length === 0) {
+    s += `<text x="${vbW / 2}" y="${vbH / 2 - 8}" text-anchor="middle" font-size="15" fill="${cText}">画布为空</text>`;
+    s += `<text x="${vbW / 2}" y="${vbH / 2 + 16}" text-anchor="middle" font-size="12" fill="${cText}">点右上角「＋ 添加柜体块」开始，或从右侧选一个预置柜子</text>`;
+  }
+
+  /* data-* 供画布上「选中对象右上角」的快捷工具条定位用：
+   * 直接量 DOM 的 bbox 比按 mm×缩放反算可靠（缩放/居中都不用管）。 */
+  wall.blocks.forEach((b) => { s += `<g data-block="${b.id}">${drawBlock(b, cText, selection, opts.hover)}</g>`; });
+  wall.cabinets.forEach((cb) => { s += `<g data-cab="${cb.id}">${drawCabinet(cb, colors, selection, styleIdx, opts)}</g>`; });
+
+  /* 拖动吸附参考线（画在最上层，贯穿整面墙） */
+  if (Array.isArray(opts.snapLines) && opts.snapLines.length) {
+    const cSnap = '#ff3d7f';
+    opts.snapLines.forEach((l) => {
+      if (l.axis === 'x') {
+        const px = ox + l.v * S;
+        s += `<line x1="${r2(px)}" y1="${r2(oy - 24)}" x2="${r2(px)}" y2="${r2(oy + wallH + 24)}" stroke="${cSnap}" stroke-width="1" stroke-dasharray="5 3" opacity="0.95"/>`;
+        s += `<circle cx="${r2(px)}" cy="${r2(oy - 24)}" r="2.6" fill="${cSnap}"/>`;
+      } else {
+        const py = oy + l.v * S;
+        s += `<line x1="${r2(ox - 24)}" y1="${r2(py)}" x2="${r2(ox + wallW + 24)}" y2="${r2(py)}" stroke="${cSnap}" stroke-width="1" stroke-dasharray="5 3" opacity="0.95"/>`;
+        s += `<circle cx="${r2(ox - 24)}" cy="${r2(py)}" r="2.6" fill="${cSnap}"/>`;
+      }
+    });
+  }
+  s += `</svg>`;
+  return s;
+}
+
+/* 只渲染柜体立面（导出三视图用） */
+export function renderCabinetSVG(cb, styleIdx) {
+  return drawCabinet(cb, { cFrame: '#909399', cBody: '#ffffff', cText: '#909399', cGap: '#8a8f98', cGapLine: '#b9bec7', cSeal: '#d5dae2', cRail: '#8fa3bb' }, null, styleIdx);
+}
+
+/* 导出：柜体立面（不含选中态与标注；opts.hideDecor=true 时连陈设一起隐掉） */
+export function drawCabinetPlain(cb, styleIdx, colors, opts = {}) {
+  return drawCabinet(cb, colors, null, styleIdx, opts);
+}

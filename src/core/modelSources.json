@@ -1,0 +1,647 @@
+{
+  "schema": 1,
+  "license": "Poly Haven CC0（可商用、可离线分发）",
+  "sourceApi": "https://api.polyhaven.com/files/<slug>",
+  "naming": "kind = DECOR_ITEMS 的 id（小驼峰、语义化）；产物文件名固定 <kind>.glb；slug 仅记录上游资产 ID，不参与运行时命名",
+  "normalization": {
+    "origin": "底面中心 y=0，包围盒中心 x/z = 0（导入期量测，运行期按 scale × 基准换算，不改模型 position）",
+    "facing": "+Z 为正面；非对称单品在 spec 里标注 facing 修正",
+    "units": "store 用 mm；3D 世界 1 单位 = 100mm（SCALE=0.01）",
+    "fit": "按 DECOR_ITEMS 的 w/h/d 等比铺满包围盒；target 三值必须与 DECOR_ITEMS 完全一致",
+    "anchor": "bottom-center 落到 (px, py-dh/2, pz)，与占位盒、screenOfDecor 投影、raycast 拾取同一口径"
+  },
+  "fallback": "glb 缺失 / 解码失败 / 体积超标 → 静默回落到程序化 Lathe / Box 几何，不允许空白或报错",
+  "budgetKB": 4096,
+  "phaseAccounting": {
+    "note": "方案文档 P2 的『厨电小件 12 + 绿植花器 10 = 22 件』说的是这两个品类的覆盖总数，含 P1 已交付的 3 件（kettle / vase / plant）。本清单 phase 标的是新增批次，因此 P2=19 新增 + 3 件 P1 复用 = 22 件覆盖，与文档口径一致。",
+    "P2Coverage": {
+      "appliance+kitchen": 12,
+      "floral": 10,
+      "total": 22,
+      "newInP2": 19,
+      "reusedFromP1": 3
+    },
+    "totalModels": 61,
+    "docsEstimate": 63,
+    "docsEstimateNote": "文档 63 件是体积预算的分品类估算；当前 DECOR_ITEMS 共 61 件，已 100% 覆盖。剩余 2 件差额来自文档把「灯具 8 / 布艺软装 8」按更细粒度拆分，本库未设对应独立条目。",
+    "P4": "v2.6 补齐此前无实体模型的 18 件（电器 / 游戏设备 / 插座 / 相框 / 镜子 / 雕塑 / 鞋履）"
+  },
+  "models": [
+    {
+      "kind": "tv",
+      "slug": "Television_01",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P4",
+      "w": 1200,
+      "h": 700,
+      "d": 70
+    },
+    {
+      "kind": "monitor",
+      "slug": "parametric:monitor",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "w": 600,
+      "h": 380,
+      "d": 180
+    },
+    {
+      "kind": "fridge",
+      "slug": "parametric:fridge",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "w": 600,
+      "h": 1800,
+      "d": 650
+    },
+    {
+      "kind": "microwave",
+      "slug": "vintage_microwave",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 500,
+      "h": 300,
+      "d": 350
+    },
+    {
+      "kind": "oven",
+      "slug": "parametric:oven",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "w": 600,
+      "h": 590,
+      "d": 550
+    },
+    {
+      "kind": "coffee",
+      "slug": "parametric:coffee",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 300,
+      "h": 380,
+      "d": 350
+    },
+    {
+      "kind": "speaker",
+      "slug": "boombox",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 180,
+      "h": 300,
+      "d": 200
+    },
+    {
+      "kind": "kettle",
+      "slug": "vintage_electric_kettle",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P1",
+      "w": 200,
+      "h": 250,
+      "d": 180
+    },
+    {
+      "kind": "riceCooker",
+      "slug": "parametric:riceCooker",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 280,
+      "h": 250,
+      "d": 280
+    },
+    {
+      "kind": "teapot",
+      "slug": "tea_set_01",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 240,
+      "h": 220,
+      "d": 180
+    },
+    {
+      "kind": "spiceJar",
+      "slug": "parametric:spiceJar",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "w": 260,
+      "h": 220,
+      "d": 140
+    },
+    {
+      "kind": "plant",
+      "slug": "potted_plant_04",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P1",
+      "w": 350,
+      "h": 600,
+      "d": 350
+    },
+    {
+      "kind": "bouquet",
+      "slug": "flower_gazania",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 250,
+      "h": 400,
+      "d": 250
+    },
+    {
+      "kind": "vase",
+      "slug": "ceramic_vase_02",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P1",
+      "w": 200,
+      "h": 350,
+      "d": 200
+    },
+    {
+      "kind": "driedFlower",
+      "slug": "flower_stinkkruid",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 200,
+      "h": 450,
+      "d": 200
+    },
+    {
+      "kind": "succulent",
+      "slug": "cheiridopsis_succulent",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 150,
+      "h": 180,
+      "d": 150
+    },
+    {
+      "kind": "plantSmall",
+      "slug": "potted_plant_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 200,
+      "h": 300,
+      "d": 200
+    },
+    {
+      "kind": "plantTall",
+      "slug": "potted_plant_02",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 400,
+      "h": 900,
+      "d": 400
+    },
+    {
+      "kind": "clayPot",
+      "slug": "planter_pot_clay",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 220,
+      "h": 240,
+      "d": 220
+    },
+    {
+      "kind": "brassVase",
+      "slug": "brass_vase_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 180,
+      "h": 320,
+      "d": 180
+    },
+    {
+      "kind": "ceramicJar",
+      "slug": "ceramic_vase_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "w": 200,
+      "h": 280,
+      "d": 200
+    },
+    {
+      "kind": "bookRow",
+      "slug": "book_encyclopedia_set_01",
+      "source": "polyhaven",
+      "group": "book",
+      "phase": "P3",
+      "w": 400,
+      "h": 280,
+      "d": 200
+    },
+    {
+      "kind": "bookStack",
+      "slug": "parametric:bookStack",
+      "source": "parametric",
+      "group": "book",
+      "phase": "P3",
+      "w": 260,
+      "h": 140,
+      "d": 200
+    },
+    {
+      "kind": "magazine",
+      "slug": "parametric:magazine",
+      "source": "parametric",
+      "group": "book",
+      "phase": "P3",
+      "w": 300,
+      "h": 350,
+      "d": 150
+    },
+    {
+      "kind": "photoFrame",
+      "slug": "standing_picture_frame_01",
+      "source": "polyhaven",
+      "group": "book",
+      "phase": "P4",
+      "w": 200,
+      "h": 250,
+      "d": 30
+    },
+    {
+      "kind": "console",
+      "slug": "gaming_console",
+      "source": "polyhaven",
+      "group": "game",
+      "phase": "P4",
+      "w": 350,
+      "h": 90,
+      "d": 250
+    },
+    {
+      "kind": "controller",
+      "slug": "gamepad",
+      "source": "polyhaven",
+      "group": "game",
+      "phase": "P4",
+      "w": 160,
+      "h": 110,
+      "d": 60
+    },
+    {
+      "kind": "handheld",
+      "slug": "parametric:handheld",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "w": 250,
+      "h": 100,
+      "d": 20
+    },
+    {
+      "kind": "vrHeadset",
+      "slug": "parametric:vrHeadset",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "w": 200,
+      "h": 120,
+      "d": 120
+    },
+    {
+      "kind": "arcade",
+      "slug": "parametric:arcade",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "w": 400,
+      "h": 500,
+      "d": 350
+    },
+    {
+      "kind": "socket5",
+      "slug": "parametric:socket5",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "w": 86,
+      "h": 86,
+      "d": 12
+    },
+    {
+      "kind": "socketMulti",
+      "slug": "parametric:socketMulti",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "w": 600,
+      "h": 86,
+      "d": 12
+    },
+    {
+      "kind": "switchPanel",
+      "slug": "parametric:switchPanel",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "w": 86,
+      "h": 86,
+      "d": 10
+    },
+    {
+      "kind": "usbSocket",
+      "slug": "parametric:usbSocket",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "w": 86,
+      "h": 86,
+      "d": 12
+    },
+    {
+      "kind": "floorSocket",
+      "slug": "parametric:floorSocket",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "w": 120,
+      "h": 120,
+      "d": 10
+    },
+    {
+      "kind": "potSet",
+      "slug": "parametric:potSet",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "w": 350,
+      "h": 250,
+      "d": 350
+    },
+    {
+      "kind": "dishRack",
+      "slug": "parametric:dishRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "w": 400,
+      "h": 200,
+      "d": 300
+    },
+    {
+      "kind": "cutlery",
+      "slug": "parametric:cutlery",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "w": 120,
+      "h": 180,
+      "d": 120
+    },
+    {
+      "kind": "spiceRack",
+      "slug": "parametric:spiceRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "w": 300,
+      "h": 250,
+      "d": 150
+    },
+    {
+      "kind": "wineRack",
+      "slug": "parametric:wineRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "w": 350,
+      "h": 300,
+      "d": 300
+    },
+    {
+      "kind": "basket",
+      "slug": "wicker_basket_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "w": 350,
+      "h": 250,
+      "d": 350
+    },
+    {
+      "kind": "box",
+      "slug": "cardboard_box_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "w": 300,
+      "h": 200,
+      "d": 300
+    },
+    {
+      "kind": "tray",
+      "slug": "parametric:tray",
+      "source": "parametric",
+      "group": "storage",
+      "phase": "P3",
+      "w": 300,
+      "h": 60,
+      "d": 200
+    },
+    {
+      "kind": "laundryBin",
+      "slug": "wicker_basket_02",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "w": 400,
+      "h": 600,
+      "d": 400
+    },
+    {
+      "kind": "shoeRow",
+      "slug": "parametric:shoeRow",
+      "source": "parametric",
+      "group": "storage",
+      "phase": "P4",
+      "w": 600,
+      "h": 150,
+      "d": 350
+    },
+    {
+      "kind": "throwPillow",
+      "slug": "throw_pillows_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "w": 400,
+      "h": 120,
+      "d": 400
+    },
+    {
+      "kind": "tableLamp",
+      "slug": "desk_lamp_arm_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P1",
+      "w": 250,
+      "h": 450,
+      "d": 250
+    },
+    {
+      "kind": "pendant",
+      "slug": "hanging_industrial_lamp",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 300,
+      "h": 400,
+      "d": 300
+    },
+    {
+      "kind": "stripLight",
+      "slug": "mounted_fluorescent_lights",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 800,
+      "h": 30,
+      "d": 20
+    },
+    {
+      "kind": "nightLight",
+      "slug": "lightbulb_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 100,
+      "h": 120,
+      "d": 80
+    },
+    {
+      "kind": "spotLight",
+      "slug": "security_light",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 90,
+      "h": 120,
+      "d": 90
+    },
+    {
+      "kind": "wallLamp",
+      "slug": "industrial_wall_lamp",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 180,
+      "h": 260,
+      "d": 160
+    },
+    {
+      "kind": "ceilingLamp",
+      "slug": "modern_ceiling_lamp_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 400,
+      "h": 180,
+      "d": 400
+    },
+    {
+      "kind": "cagedLight",
+      "slug": "caged_hanging_light",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "w": 260,
+      "h": 420,
+      "d": 260
+    },
+    {
+      "kind": "sculpture",
+      "slug": "horse_head",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P4",
+      "w": 200,
+      "h": 350,
+      "d": 200
+    },
+    {
+      "kind": "candle",
+      "slug": "parametric:candle",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P3",
+      "w": 120,
+      "h": 150,
+      "d": 120
+    },
+    {
+      "kind": "clock",
+      "slug": "mantel_clock_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P1",
+      "w": 200,
+      "h": 200,
+      "d": 80
+    },
+    {
+      "kind": "mirror",
+      "slug": "ornate_mirror_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P4",
+      "w": 500,
+      "h": 800,
+      "d": 30
+    },
+    {
+      "kind": "fruitBowl",
+      "slug": "parametric:fruitBowl",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P1",
+      "w": 300,
+      "h": 150,
+      "d": 300
+    },
+    {
+      "kind": "toyCar",
+      "slug": "parametric:toyCar",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P3",
+      "w": 250,
+      "h": 100,
+      "d": 100
+    },
+    {
+      "kind": "alarmClock",
+      "slug": "alarm_clock_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P3",
+      "w": 140,
+      "h": 160,
+      "d": 90
+    }
+  ],
+  "assetPolicy": {
+    "polyhaven": "Poly Haven CC0 摄影测量模型，spec.slug 为上游资产 ID，须与 kind 语义一致",
+    "parametric": "素材库无匹配资产 / 语义错配时，由 scripts/gen-parametric-models.py 组合基本体精确建模",
+    "audit": "v2.6 全量复核：车模原用 rubber_duck_toy（鸭子）已换成参数化真车；咖啡机/电饭煲/餐具筒/托盘/书堆/果盘等近似替代件一并改为参数化精确建模",
+    "coverage": "DECOR_ITEMS 61 件全部有实体模型（35 件 CC0 真模型 + 26 件参数化），无程序化占位兜底"
+  }
+}

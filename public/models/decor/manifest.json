@@ -1,0 +1,946 @@
+{
+  "schema": 1,
+  "total": 61,
+  "phases": {
+    "P1": 6,
+    "P2": 19,
+    "P3": 18,
+    "P4": 18
+  },
+  "groups": {
+    "appliance": 11,
+    "book": 4,
+    "deco": 7,
+    "floral": 10,
+    "game": 5,
+    "kitchen": 5,
+    "light": 8,
+    "outlet": 5,
+    "storage": 6
+  },
+  "sources": {
+    "parametric": 26,
+    "polyhaven": 35
+  },
+  "totalKB": 2334,
+  "models": [
+    {
+      "kind": "tv",
+      "slug": "Television_01",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P4",
+      "target": {
+        "w": 1200,
+        "h": 700,
+        "d": 70
+      },
+      "bytes": 12388,
+      "sha1": "5443d9d04db0"
+    },
+    {
+      "kind": "monitor",
+      "slug": "parametric:monitor",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "target": {
+        "w": 600,
+        "h": 380,
+        "d": 180
+      },
+      "bytes": 4068,
+      "sha1": "41f6afe6f49d"
+    },
+    {
+      "kind": "fridge",
+      "slug": "parametric:fridge",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "target": {
+        "w": 600,
+        "h": 1800,
+        "d": 650
+      },
+      "bytes": 5440,
+      "sha1": "69b6846bd37d"
+    },
+    {
+      "kind": "microwave",
+      "slug": "vintage_microwave",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 500,
+        "h": 300,
+        "d": 350
+      },
+      "bytes": 22240,
+      "sha1": "af863bf07741"
+    },
+    {
+      "kind": "oven",
+      "slug": "parametric:oven",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P4",
+      "target": {
+        "w": 600,
+        "h": 590,
+        "d": 550
+      },
+      "bytes": 8472,
+      "sha1": "1e8dd3765ad7"
+    },
+    {
+      "kind": "coffee",
+      "slug": "parametric:coffee",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 300,
+        "h": 380,
+        "d": 350
+      },
+      "bytes": 6568,
+      "sha1": "b7439d980284"
+    },
+    {
+      "kind": "speaker",
+      "slug": "boombox",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 180,
+        "h": 300,
+        "d": 200
+      },
+      "bytes": 47688,
+      "sha1": "cb184147c5ff"
+    },
+    {
+      "kind": "kettle",
+      "slug": "vintage_electric_kettle",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P1",
+      "target": {
+        "w": 200,
+        "h": 250,
+        "d": 180
+      },
+      "bytes": 37688,
+      "sha1": "e491cc1c002f"
+    },
+    {
+      "kind": "riceCooker",
+      "slug": "parametric:riceCooker",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 280,
+        "h": 250,
+        "d": 280
+      },
+      "bytes": 5840,
+      "sha1": "1323b00086d8"
+    },
+    {
+      "kind": "teapot",
+      "slug": "tea_set_01",
+      "source": "polyhaven",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 240,
+        "h": 220,
+        "d": 180
+      },
+      "bytes": 70880,
+      "sha1": "333f7e7095a5"
+    },
+    {
+      "kind": "spiceJar",
+      "slug": "parametric:spiceJar",
+      "source": "parametric",
+      "group": "appliance",
+      "phase": "P2",
+      "target": {
+        "w": 260,
+        "h": 220,
+        "d": 140
+      },
+      "bytes": 7040,
+      "sha1": "9a566eaf611d"
+    },
+    {
+      "kind": "plant",
+      "slug": "potted_plant_04",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P1",
+      "target": {
+        "w": 350,
+        "h": 600,
+        "d": 350
+      },
+      "bytes": 42276,
+      "sha1": "9f877a8b42c3"
+    },
+    {
+      "kind": "bouquet",
+      "slug": "flower_gazania",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 250,
+        "h": 400,
+        "d": 250
+      },
+      "bytes": 75372,
+      "sha1": "4bb068f37bb4"
+    },
+    {
+      "kind": "vase",
+      "slug": "ceramic_vase_02",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P1",
+      "target": {
+        "w": 200,
+        "h": 350,
+        "d": 200
+      },
+      "bytes": 19480,
+      "sha1": "8cb80e2251b0"
+    },
+    {
+      "kind": "driedFlower",
+      "slug": "flower_stinkkruid",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 200,
+        "h": 450,
+        "d": 200
+      },
+      "bytes": 273364,
+      "sha1": "a62182d4e2e8"
+    },
+    {
+      "kind": "succulent",
+      "slug": "cheiridopsis_succulent",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 150,
+        "h": 180,
+        "d": 150
+      },
+      "bytes": 220156,
+      "sha1": "23f0e79fe20f"
+    },
+    {
+      "kind": "plantSmall",
+      "slug": "potted_plant_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 200,
+        "h": 300,
+        "d": 200
+      },
+      "bytes": 313420,
+      "sha1": "d37af82982f1"
+    },
+    {
+      "kind": "plantTall",
+      "slug": "potted_plant_02",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 400,
+        "h": 900,
+        "d": 400
+      },
+      "bytes": 141528,
+      "sha1": "d9eeb258f2bc"
+    },
+    {
+      "kind": "clayPot",
+      "slug": "planter_pot_clay",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 220,
+        "h": 240,
+        "d": 220
+      },
+      "bytes": 11448,
+      "sha1": "ef2f124e24e4"
+    },
+    {
+      "kind": "brassVase",
+      "slug": "brass_vase_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 180,
+        "h": 320,
+        "d": 180
+      },
+      "bytes": 31380,
+      "sha1": "9cbba8346289"
+    },
+    {
+      "kind": "ceramicJar",
+      "slug": "ceramic_vase_01",
+      "source": "polyhaven",
+      "group": "floral",
+      "phase": "P2",
+      "target": {
+        "w": 200,
+        "h": 280,
+        "d": 200
+      },
+      "bytes": 16792,
+      "sha1": "e13a976ccce9"
+    },
+    {
+      "kind": "bookRow",
+      "slug": "book_encyclopedia_set_01",
+      "source": "polyhaven",
+      "group": "book",
+      "phase": "P3",
+      "target": {
+        "w": 400,
+        "h": 280,
+        "d": 200
+      },
+      "bytes": 162656,
+      "sha1": "e63f215cf6f9"
+    },
+    {
+      "kind": "bookStack",
+      "slug": "parametric:bookStack",
+      "source": "parametric",
+      "group": "book",
+      "phase": "P3",
+      "target": {
+        "w": 260,
+        "h": 140,
+        "d": 200
+      },
+      "bytes": 4236,
+      "sha1": "350252cacfed"
+    },
+    {
+      "kind": "magazine",
+      "slug": "parametric:magazine",
+      "source": "parametric",
+      "group": "book",
+      "phase": "P3",
+      "target": {
+        "w": 300,
+        "h": 350,
+        "d": 150
+      },
+      "bytes": 4360,
+      "sha1": "02c01368a800"
+    },
+    {
+      "kind": "photoFrame",
+      "slug": "standing_picture_frame_01",
+      "source": "polyhaven",
+      "group": "book",
+      "phase": "P4",
+      "target": {
+        "w": 200,
+        "h": 250,
+        "d": 30
+      },
+      "bytes": 15384,
+      "sha1": "aa3281ca5448"
+    },
+    {
+      "kind": "console",
+      "slug": "gaming_console",
+      "source": "polyhaven",
+      "group": "game",
+      "phase": "P4",
+      "target": {
+        "w": 350,
+        "h": 90,
+        "d": 250
+      },
+      "bytes": 96220,
+      "sha1": "fb14c5e23a4c"
+    },
+    {
+      "kind": "controller",
+      "slug": "gamepad",
+      "source": "polyhaven",
+      "group": "game",
+      "phase": "P4",
+      "target": {
+        "w": 160,
+        "h": 110,
+        "d": 60
+      },
+      "bytes": 19836,
+      "sha1": "0ddc4d5b2852"
+    },
+    {
+      "kind": "handheld",
+      "slug": "parametric:handheld",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "target": {
+        "w": 250,
+        "h": 100,
+        "d": 20
+      },
+      "bytes": 6876,
+      "sha1": "92076a661afd"
+    },
+    {
+      "kind": "vrHeadset",
+      "slug": "parametric:vrHeadset",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "target": {
+        "w": 200,
+        "h": 120,
+        "d": 120
+      },
+      "bytes": 5780,
+      "sha1": "44db37e6000d"
+    },
+    {
+      "kind": "arcade",
+      "slug": "parametric:arcade",
+      "source": "parametric",
+      "group": "game",
+      "phase": "P4",
+      "target": {
+        "w": 400,
+        "h": 500,
+        "d": 350
+      },
+      "bytes": 14020,
+      "sha1": "2860380f6a39"
+    },
+    {
+      "kind": "socket5",
+      "slug": "parametric:socket5",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "target": {
+        "w": 86,
+        "h": 86,
+        "d": 12
+      },
+      "bytes": 5068,
+      "sha1": "873d7b825860"
+    },
+    {
+      "kind": "socketMulti",
+      "slug": "parametric:socketMulti",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "target": {
+        "w": 600,
+        "h": 86,
+        "d": 12
+      },
+      "bytes": 7680,
+      "sha1": "3f9221797eed"
+    },
+    {
+      "kind": "switchPanel",
+      "slug": "parametric:switchPanel",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "target": {
+        "w": 86,
+        "h": 86,
+        "d": 10
+      },
+      "bytes": 3836,
+      "sha1": "e0673ddedf12"
+    },
+    {
+      "kind": "usbSocket",
+      "slug": "parametric:usbSocket",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "target": {
+        "w": 86,
+        "h": 86,
+        "d": 12
+      },
+      "bytes": 4632,
+      "sha1": "ba42979d252c"
+    },
+    {
+      "kind": "floorSocket",
+      "slug": "parametric:floorSocket",
+      "source": "parametric",
+      "group": "outlet",
+      "phase": "P4",
+      "target": {
+        "w": 120,
+        "h": 120,
+        "d": 10
+      },
+      "bytes": 4820,
+      "sha1": "0aadc6a9bb03"
+    },
+    {
+      "kind": "potSet",
+      "slug": "parametric:potSet",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "target": {
+        "w": 350,
+        "h": 250,
+        "d": 350
+      },
+      "bytes": 6676,
+      "sha1": "689b4d3f935c"
+    },
+    {
+      "kind": "dishRack",
+      "slug": "parametric:dishRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "target": {
+        "w": 400,
+        "h": 200,
+        "d": 300
+      },
+      "bytes": 10324,
+      "sha1": "7e696a820887"
+    },
+    {
+      "kind": "cutlery",
+      "slug": "parametric:cutlery",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "target": {
+        "w": 120,
+        "h": 180,
+        "d": 120
+      },
+      "bytes": 8336,
+      "sha1": "760876fbf228"
+    },
+    {
+      "kind": "spiceRack",
+      "slug": "parametric:spiceRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "target": {
+        "w": 300,
+        "h": 250,
+        "d": 150
+      },
+      "bytes": 15460,
+      "sha1": "6b1b0ea0d1ff"
+    },
+    {
+      "kind": "wineRack",
+      "slug": "parametric:wineRack",
+      "source": "parametric",
+      "group": "kitchen",
+      "phase": "P2",
+      "target": {
+        "w": 350,
+        "h": 300,
+        "d": 300
+      },
+      "bytes": 9544,
+      "sha1": "6ddb65b468d4"
+    },
+    {
+      "kind": "basket",
+      "slug": "wicker_basket_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "target": {
+        "w": 350,
+        "h": 250,
+        "d": 350
+      },
+      "bytes": 57756,
+      "sha1": "7507b8006458"
+    },
+    {
+      "kind": "box",
+      "slug": "cardboard_box_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "target": {
+        "w": 300,
+        "h": 200,
+        "d": 300
+      },
+      "bytes": 30128,
+      "sha1": "3d1fd1202b31"
+    },
+    {
+      "kind": "tray",
+      "slug": "parametric:tray",
+      "source": "parametric",
+      "group": "storage",
+      "phase": "P3",
+      "target": {
+        "w": 300,
+        "h": 60,
+        "d": 200
+      },
+      "bytes": 5092,
+      "sha1": "cf0dd4723a23"
+    },
+    {
+      "kind": "laundryBin",
+      "slug": "wicker_basket_02",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "target": {
+        "w": 400,
+        "h": 600,
+        "d": 400
+      },
+      "bytes": 43608,
+      "sha1": "bb6ffc5d62fb"
+    },
+    {
+      "kind": "shoeRow",
+      "slug": "parametric:shoeRow",
+      "source": "parametric",
+      "group": "storage",
+      "phase": "P4",
+      "target": {
+        "w": 600,
+        "h": 150,
+        "d": 350
+      },
+      "bytes": 10260,
+      "sha1": "a52575c04c4a"
+    },
+    {
+      "kind": "throwPillow",
+      "slug": "throw_pillows_01",
+      "source": "polyhaven",
+      "group": "storage",
+      "phase": "P3",
+      "target": {
+        "w": 400,
+        "h": 120,
+        "d": 400
+      },
+      "bytes": 36176,
+      "sha1": "84b16c511055"
+    },
+    {
+      "kind": "tableLamp",
+      "slug": "desk_lamp_arm_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P1",
+      "target": {
+        "w": 250,
+        "h": 450,
+        "d": 250
+      },
+      "bytes": 52568,
+      "sha1": "4518af350cdd"
+    },
+    {
+      "kind": "pendant",
+      "slug": "hanging_industrial_lamp",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 300,
+        "h": 400,
+        "d": 300
+      },
+      "bytes": 31348,
+      "sha1": "b554c5cc6bce"
+    },
+    {
+      "kind": "stripLight",
+      "slug": "mounted_fluorescent_lights",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 800,
+        "h": 30,
+        "d": 20
+      },
+      "bytes": 46524,
+      "sha1": "9d44327c04c9"
+    },
+    {
+      "kind": "nightLight",
+      "slug": "lightbulb_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 100,
+        "h": 120,
+        "d": 80
+      },
+      "bytes": 15624,
+      "sha1": "c4095e2a1fec"
+    },
+    {
+      "kind": "spotLight",
+      "slug": "security_light",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 90,
+        "h": 120,
+        "d": 90
+      },
+      "bytes": 26392,
+      "sha1": "7bdc26ba2290"
+    },
+    {
+      "kind": "wallLamp",
+      "slug": "industrial_wall_lamp",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 180,
+        "h": 260,
+        "d": 160
+      },
+      "bytes": 21924,
+      "sha1": "48c870390af6"
+    },
+    {
+      "kind": "ceilingLamp",
+      "slug": "modern_ceiling_lamp_01",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 400,
+        "h": 180,
+        "d": 400
+      },
+      "bytes": 19164,
+      "sha1": "50e2deb45340"
+    },
+    {
+      "kind": "cagedLight",
+      "slug": "caged_hanging_light",
+      "source": "polyhaven",
+      "group": "light",
+      "phase": "P3",
+      "target": {
+        "w": 260,
+        "h": 420,
+        "d": 260
+      },
+      "bytes": 49720,
+      "sha1": "80da518bdee5"
+    },
+    {
+      "kind": "sculpture",
+      "slug": "horse_head",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P4",
+      "target": {
+        "w": 200,
+        "h": 350,
+        "d": 200
+      },
+      "bytes": 26192,
+      "sha1": "63a8ddc3d784"
+    },
+    {
+      "kind": "candle",
+      "slug": "parametric:candle",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P3",
+      "target": {
+        "w": 120,
+        "h": 150,
+        "d": 120
+      },
+      "bytes": 5124,
+      "sha1": "85e88a632479"
+    },
+    {
+      "kind": "clock",
+      "slug": "mantel_clock_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P1",
+      "target": {
+        "w": 200,
+        "h": 200,
+        "d": 80
+      },
+      "bytes": 44912,
+      "sha1": "d296df5e19e2"
+    },
+    {
+      "kind": "mirror",
+      "slug": "ornate_mirror_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P4",
+      "target": {
+        "w": 500,
+        "h": 800,
+        "d": 30
+      },
+      "bytes": 28924,
+      "sha1": "780c168c78d8"
+    },
+    {
+      "kind": "fruitBowl",
+      "slug": "parametric:fruitBowl",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P1",
+      "target": {
+        "w": 300,
+        "h": 150,
+        "d": 300
+      },
+      "bytes": 12208,
+      "sha1": "10d2e7993c7e"
+    },
+    {
+      "kind": "toyCar",
+      "slug": "parametric:toyCar",
+      "source": "parametric",
+      "group": "deco",
+      "phase": "P3",
+      "target": {
+        "w": 250,
+        "h": 100,
+        "d": 100
+      },
+      "bytes": 14608,
+      "sha1": "f5043423cef6"
+    },
+    {
+      "kind": "alarmClock",
+      "slug": "alarm_clock_01",
+      "source": "polyhaven",
+      "group": "deco",
+      "phase": "P3",
+      "target": {
+        "w": 140,
+        "h": 160,
+        "d": 90
+      },
+      "bytes": 32840,
+      "sha1": "02c9c13242ef"
+    }
+  ],
+  "ktx2": [
+    "alarmClock",
+    "arcade",
+    "basket",
+    "bookRow",
+    "bookStack",
+    "bouquet",
+    "box",
+    "brassVase",
+    "cagedLight",
+    "candle",
+    "ceilingLamp",
+    "ceramicJar",
+    "clayPot",
+    "clock",
+    "coffee",
+    "console",
+    "controller",
+    "cutlery",
+    "dishRack",
+    "driedFlower",
+    "floorSocket",
+    "fridge",
+    "fruitBowl",
+    "handheld",
+    "kettle",
+    "laundryBin",
+    "magazine",
+    "microwave",
+    "mirror",
+    "monitor",
+    "nightLight",
+    "oven",
+    "pendant",
+    "photoFrame",
+    "plant",
+    "plantSmall",
+    "plantTall",
+    "potSet",
+    "riceCooker",
+    "sculpture",
+    "shoeRow",
+    "socket5",
+    "socketMulti",
+    "speaker",
+    "spiceJar",
+    "spiceRack",
+    "spotLight",
+    "stripLight",
+    "succulent",
+    "switchPanel",
+    "tableLamp",
+    "teapot",
+    "throwPillow",
+    "toyCar",
+    "tray",
+    "tv",
+    "usbSocket",
+    "vase",
+    "vrHeadset",
+    "wallLamp",
+    "wineRack"
+  ],
+  "ktx2KB": 2854
+}
