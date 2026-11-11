@@ -866,6 +866,9 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   const activeId = activeSeg ? activeSeg.id : null;
   const selWallId = selection && selection.type === 'wall' ? selection.wallId : null;
   const selCabId = selection && selection.type === 'cabinet' ? selection.id : null;
+  /* M2.3：手柄大小随缩放走（组件按 1/zoom 传入），保证不同缩放下屏幕尺寸一致 */
+  const handleR = Math.max(30, Math.min(170, Math.round(Number(opts.handleR) || 120)));
+  const handleStroke = Math.max(10, Math.round(handleR / 4.5));
 
   let s = `<svg width="${r2(vbW)}" height="${r2(vbH)}" viewBox="${r2(minX)} ${r2(minY)} ${r2(vbW)} ${r2(vbH)}" xmlns="http://www.w3.org/2000/svg">`;
   s += `<defs><pattern id="p-plan-grid" width="1000" height="1000" patternUnits="userSpaceOnUse" x="${r2(minX)}" y="${r2(minY)}"><path d="M 1000 0 L 0 0 0 1000" fill="none" stroke="${cGrid}" stroke-width="8"/></pattern></defs>`;
@@ -908,7 +911,7 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
       const cr = (cb.cornerR && typeof cb.cornerR === 'object') ? cb.cornerR : {};
       [['br', cw, cd], ['bl', 0, cd]].forEach(([id, u, v]) => {
         const cp = cornerWorld(u, v);
-        s += `<circle data-cab="${escXml(cb.id)}" data-cab-corner="${id}" cx="${r2(cp.x)}" cy="${r2(cp.y)}" r="130" fill="${cr[id] > 0 ? cSel : '#ffffff'}" stroke="${cSel}" stroke-width="34" style="cursor:grab"/>`;
+        s += `<circle data-cab="${escXml(cb.id)}" data-cab-corner="${id}" cx="${r2(cp.x)}" cy="${r2(cp.y)}" r="${Math.round(handleR * 0.85)}" fill="${cr[id] > 0 ? cSel : '#ffffff'}" stroke="${cSel}" stroke-width="${Math.max(8, Math.round(handleR / 5))}" style="cursor:grab"/>`;
       });
     }
     s += `</g>`;
@@ -937,8 +940,8 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     const my = (sg.y + sg.ey) / 2;
     s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90)}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
     if (isActive || isSel) {
-      s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="start" cx="${r2(sg.x)}" cy="${r2(sg.y)}" r="120" fill="${cSel}" stroke="#ffffff" stroke-width="26" style="cursor:grab"/>`;
-      s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="end" cx="${r2(sg.ex)}" cy="${r2(sg.ey)}" r="120" fill="${cSel}" stroke="#ffffff" stroke-width="26" style="cursor:grab"/>`;
+      s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="start" cx="${r2(sg.x)}" cy="${r2(sg.y)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
+      s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="end" cx="${r2(sg.ex)}" cy="${r2(sg.ey)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
     }
     s += `</g>`;
   });

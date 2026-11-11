@@ -1,4 +1,4 @@
-<script setup>
+﻿<script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import {
@@ -22,7 +22,11 @@ const cursor = ref('default');
  * 组件层只做「按模式取渲染结果 + 指针换算」，绘制细节全在 render2d。 */
 const svgString = computed(() => {
   if (store.canvasMode === 'floorplan') {
-    return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, { grid: store.showGrid });
+    /* M2.3：手柄按 1/zoom 传入 → 屏幕尺寸恒定，缩小画布时不再挡住柜体 */
+    return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, {
+      grid: store.showGrid,
+      handleR: Math.round(12 / Math.max(0.05, store.zoom || 0.2)),
+    });
   }
   return renderWallSVG(
     store.wall, store.theme, store.selection, store.styleIdx,

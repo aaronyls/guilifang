@@ -1,4 +1,4 @@
-<script setup>
+﻿<script setup>
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import { S, PAD } from '../core/constants.js';
@@ -13,6 +13,11 @@ const store = useDesignStore();
 const scrollEl = ref(null);
 
 const is2d = computed(() => store.viewMode === '2d');
+/* M2.3：顶部 Tab 直接切换「2D 立面 / 平面图 / 3D」，不再依赖双击墙或 Esc 退出平面图 */
+function switchViewTab(mode) {
+  store.viewMode = '2d';
+  if (store.canvasMode !== mode) store.setCanvasMode(mode);
+}
 
 /* ---------- 3D 画布按需挂载 ----------
  * 以前用 v-show：Canvas3D 组件一直挂着，onMounted 里就把 three.min.js
@@ -109,8 +114,12 @@ watch(
     <MiniPlan v-if="is2d && store.canvasMode !== 'floorplan'" />
 
     <div class="view-tabs">
-      <button :class="{ active: is2d }" @click="store.viewMode = '2d'">2D 立面</button>
-      <button :class="{ active: !is2d }" @click="store.viewMode = '3d'">3D 效果</button>
+      <button :class="{ active: is2d && store.canvasMode === 'elevation' }"
+        data-role="tab-elevation" @click="switchViewTab('elevation')">2D 立面</button>
+      <button :class="{ active: is2d && store.canvasMode === 'floorplan' }"
+        data-role="tab-floorplan" @click="switchViewTab('floorplan')">平面图</button>
+      <button :class="{ active: !is2d }" data-role="tab-3d"
+        @click="store.viewMode = '3d'">3D 效果</button>
     </div>
 
     <div ref="scrollEl" class="canvas-scroll" :class="{ 'is-3d': !is2d }" @wheel="onWheel">

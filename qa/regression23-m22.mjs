@@ -1,4 +1,4 @@
-/* =============================================================
+﻿/* =============================================================
  * R23 · 柜立方 M2.2 专项回归（去顶视图 / 墙体吸附闭合 / 平面图圆角 / 柜体贴墙）
  *
  * 覆盖 M2.2 口径变更（≥50 条断言）：
@@ -599,6 +599,48 @@ async (page) => {
       && g7.dbg1.extrudeMeshes > (g7.dbg0.extrudeMeshes || 0),
     gErr(g7) || show({ before: g7 && g7.dbg0, after: g7 && g7.dbg1 }));
 
+  /* ================= G9 M2.3：顶部 Tab 切换 + 角手柄尺寸自适应 ================= */
+  const g9 = await run(async () => {
+    const s = window.__design;
+    s.viewMode = '2d';
+    s.setCanvasMode('elevation');
+    const tabPlan = document.querySelector('[data-role="tab-floorplan"]');
+    const tabElev = document.querySelector('[data-role="tab-elevation"]');
+    let modeAfterTab = null;
+    let modeAfterBack = null;
+    if (tabPlan) {
+      tabPlan.click();
+      await new Promise((r) => setTimeout(r, 500));
+      modeAfterTab = s.canvasMode;
+    }
+    if (tabElev) {
+      tabElev.click();
+      await new Promise((r) => setTimeout(r, 500));
+      modeAfterBack = s.canvasMode;
+    }
+    s.setCanvasMode('floorplan');
+    const cb = s.room.cabinets.find((c) => c.wallId === s.activeWallId) || s.room.cabinets[0];
+    if (cb) s.setSelection({ type: 'cabinet', id: cb.id });
+    await new Promise((r) => setTimeout(r, 500));
+    const readR = () => {
+      const el = document.querySelector('[data-cab-corner]');
+      return el ? Number(el.getAttribute('r')) : -1;
+    };
+    s.zoom = 0.2;
+    await new Promise((r) => setTimeout(r, 450));
+    const rAt20 = readR();
+    s.zoom = 1;
+    await new Promise((r) => setTimeout(r, 450));
+    const rAt100 = readR();
+    s.setSelection({ type: 'wall' });
+    return { ok: true, tabExists: !!tabPlan && !!tabElev, modeAfterTab, modeAfterBack, rAt20, rAt100 };
+  });
+  ok('G9.1 顶部 Tab 有「平面图 / 2D 立面」且可双向切换（不再依赖双击/Esc 退出平面图）',
+    gOk(g9) && g9.tabExists && g9.modeAfterTab === 'floorplan' && g9.modeAfterBack === 'elevation',
+    gErr(g9) || show(g9));
+  ok('G9.2 柜体角手柄尺寸随缩放自适应（小缩放时 r 变大以保持屏幕尺寸，且 20% 时 r≤200）',
+    gOk(g9) && g9.rAt20 > 0 && g9.rAt20 <= 200 && g9.rAt100 > 0 && g9.rAt20 >= g9.rAt100,
+    gErr(g9) || show({ r20: g9 && g9.rAt20, r100: g9 && g9.rAt100 }));
   /* ================= G8 零 pageerror ================= */
   ok('G8.1 全程零 pageerror', errs.length === 0, errs.slice(0, 3).join(' / '));
 
