@@ -52,6 +52,8 @@ node scripts/build-offline.mjs
 node qa/_runner.mjs qa/verify-offline.mjs
 ```
 
+> **每轮编码结束的交付验收（强制）**：`node scripts/accept-offline.mjs`（构建 + 冒烟 + 浏览器打开），详见 §6.1。
+
 **构建链**：`vendor-glb.mjs`（打包模型）→ `clean-dist.mjs`（移旧产物到 `qa/tmp/dist-trash`，勿删）→ `vite build` → `build-standalone.mjs`（惰性内联 + **14 项自检**）。
 
 > ⚠️ **本机 esbuild 坑**：工程根/node_modules 下的 `esbuild.exe` 会被本机权限拒绝，`vite build`/`vendor-glb` 直接失败。绕过：把 `node_modules/@esbuild/win32-x64/esbuild.exe` 复制到 `qa/tmp/esbuild-bin/`，构建前设 `$env:ESBUILD_BINARY_PATH` 指向该副本，再跑上面四步。实测产物与旧构建**字节级一致**。
@@ -173,6 +175,19 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
 - 离线包校验：`node qa/_runner.mjs qa/verify-offline.mjs`（打开 `dist/*.html` 的 file://，不需要 dev server）。
+
+### 6.1 每轮编码后的交付验收（强制流程）
+
+> 规则（用户 2026-11-11 明确）：**每轮编码完成必须产出离线单文件，并直接在浏览器中打开供人工验收。**
+
+```powershell
+node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认浏览器打开
+```
+
+- 一条命令覆盖三件事：重建 `dist/柜立方-离线单文件版.html`、跑 `qa/verify-offline.mjs`、用系统默认浏览器以 `file://` 打开。
+- 脚本会打印**体积 + sha256 前 16 位 + 修改时间**，用于确认人眼看到的是本轮构建，而不是缓存/旧包。
+- 构建前必须停 dev server（脚本探测 5173/5183/5184 并提示）；`--no-build` 只冒烟+打开，`--no-open` 只构建+冒烟。
+- 冒烟有 FAIL 时脚本退出码非 0，但**仍会打开页面**便于排查；FAIL 必须当轮修掉，不留到下一轮。
 
 ### QA 坑（浓缩清单）
 
