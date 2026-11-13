@@ -52,6 +52,13 @@ const MAT = {};         // 复用材质（墙/地/块/线框），避免重建�
 const wallFrames = new Map();
 /* 正在构建的墙段：buildCabinet 里的包围盒登记靠它判断「在哪面墙上」 */
 let buildSeg = null;
+/* 空间内最大墙厚（世界单位）：墙面用各自的 thickness，取景/地面用最大值 */
+function maxWallTW() {
+  const list = roomWalls();
+  let t = 0;
+  list.forEach((w) => { t = Math.max(t, Number(w.thickness) || 120); });
+  return Math.max(0.2, (t || 120) * SCALE);
+}
 
 /* 门板开合：门扇以合页为轴的 pivot，重建时清空、由 animate() 平滑驱动 */
 const doorPivots = [];
@@ -1275,7 +1282,7 @@ function rebuild() {
   const wh0 = (Number(wall0.height) || 0) * SCALE;
 
   /* 地面：单墙按墙尺寸铺；多墙按整个空间包围盒铺 */
-  const sp = single ? null : spaceBounds(walls, { maxDepth: 6, wallT: WALL_T });
+  const sp = single ? null : spaceBounds(walls, { maxDepth: 6, wallT: maxWallTW() });
   const floorSize = single
     ? Math.max(ww0, wh0) * 2.2
     : Math.max(sp.size.x, sp.size.z, sp.size.y) * 1.8 + 4;
@@ -1304,14 +1311,17 @@ function rebuild() {
     group.add(wg);
     wallFrames.set(seg.id, { frame: fr, seg, ww, wh, group: wg });
 
-    /* 实体墙面：背面在 z<0，正面贴 z=0，柜体背板紧贴墙面。
-     * 可以在 3D 工具条里关掉，方便看柜体背面与靠墙一侧的结构。
-     * 两端各多出 WALL_T：L/U 型转角处两面墙自然叠合，不留缺口。 */
+    /* 实体墙面：**长度 = 墙段真实长度、厚度 = 墙厚**（M4 修正）。
+     * 背面在 z<0、正面贴 z=0：墙身整个在「室内面」之后，柜体背板贴 z=0。
+     * 因为墙身都在各自室内面之后，L 角两面墙在中心线处自然首尾贴合，
+     * 既不会互相穿插，也不用像 2D 那样做接头裁剪（2D 的墙带是以中心线对称的）。
+     * 早先两端各外扩 150mm，会让 3D 墙比 2D 长 300mm（用户实测反馈 #4）。 */
+    const wallTW = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
     if (store.showWall3d) {
-      addBox(wg, ww + WALL_T * 2, wh, WALL_T, 0, wh / 2, -WALL_T / 2, MAT.wall, { kind: 'wall', wallId: seg.id });
-      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(ww + WALL_T * 2, wh, WALL_T));
+      addBox(wg, ww, wh, wallTW, 0, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wall', wallId: seg.id });
+      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(ww, wh, wallTW));
       const wallEdge = new THREE.LineSegments(edgeGeo, MAT.axis);
-      wallEdge.position.set(0, wh / 2, -WALL_T / 2);
+      wallEdge.position.set(0, wh / 2, -wallTW / 2);
       wallEdge.userData = { kind: 'wall', wallId: seg.id };
       wg.add(wallEdge);
     }
@@ -1406,7 +1416,7 @@ function frameScene() {
     return;
   }
   /* 多墙：按整个空间的包围盒取景（L/U 型自动全景居中） */
-  const b = spaceBounds(walls, { maxDepth: Math.min(maxDepthRef, 8), wallT: WALL_T });
+  const b = spaceBounds(walls, { maxDepth: Math.min(maxDepthRef, 8), wallT: maxWallTW() });
   SCALE_TARGET.x = b.center.x;
   SCALE_TARGET.y = Math.max(b.size.y / 2, b.center.y);
   SCALE_TARGET.z = b.center.z;
@@ -1695,15 +1705,22 @@ function initScene() {
       roundShells: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.m22) n++; }); return n; })(),
       /* M3：每面墙一个 group（绕 Y 旋转 -angle + 平移到墙段中心） */
       wallGroups: wallFrames.size,
-      wallFrames: [...wallFrames.entries()].map(([id, m]) => ({
-        wallId: id,
-        angle: Number(m.seg.angle) || 0,
-        rotY: +m.frame.rad.toFixed(4),
-        pos: [+m.frame.tx.toFixed(3), +m.frame.tz.toFixed(3)],
-        wmm: Math.round(m.ww / SCALE),
-        hmm: Math.round(m.wh / SCALE),
-        children: m.group.children.length,
-      })),
+      wallFrames: [...wallFrames.entries()].map(([id, m]) => {
+        /* 直接量墙体网格：长度/厚度必须与 2D 的墙段一致（M4 反馈 #4 的守门断言） */
+        const wm = m.group.children.find((c) => c.isMesh && c.userData && c.userData.kind === 'wall');
+        const pr = wm && wm.geometry && wm.geometry.parameters ? wm.geometry.parameters : null;
+        return {
+          wallId: id,
+          angle: Number(m.seg.angle) || 0,
+          rotY: +m.frame.rad.toFixed(4),
+          pos: [+m.frame.tx.toFixed(3), +m.frame.tz.toFixed(3)],
+          wmm: Math.round(m.ww / SCALE),
+          hmm: Math.round(m.wh / SCALE),
+          len3d: pr ? Math.round(pr.width / SCALE) : null,
+          thick3d: pr ? Math.round(pr.depth / SCALE) : null,
+          children: m.group.children.length,
+        };
+      }),
       /* 柜体世界位置（分组后 position 是墙局部坐标 → 这里给世界坐标，回归口径不变）
        * 只取「柜体根 Group」，别把内部带 kind:'cabinet' 的网格也算进来 */
       cabs: (() => {
@@ -1722,7 +1739,7 @@ function initScene() {
       wallVisible: !!store.showWall3d,
       /* M3：实体墙面网格数（每面墙一块，墙体显隐开关的守门断言） */
       wallMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wall') n++; }); return n; })(),
-      wallT: WALL_T,
+      wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
       bg: scene && scene.background ? '#' + scene.background.getHexString() : null,
     }),
@@ -1959,7 +1976,9 @@ function dragScaleAt(obj, worldZ) {
     x: pxX > 0.001 ? MM / pxX : 1,
     y: pxY > 0.001 ? MM / pxY : 1,
     sx: bx.x - a.x >= 0 ? 1 : -1,
-    sy: by.y - a.y >= 0 ? 1 : -1,
+    /* 注意：project() 得到的是 NDC，y 轴朝上 —— 世界「向下」的向量在 NDC 里是 y 变小，
+     * 所以这里必须用 <= 0 判正向，否则竖向拖动会整体反向（用户实测反馈 #3）。 */
+    sy: by.y - a.y <= 0 ? 1 : -1,
   };
 }
 

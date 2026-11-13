@@ -5,7 +5,7 @@ import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints, findClosedLoops } from './geometry.js';
+import { outlinePoints, findClosedLoops, wallJointTrims } from './geometry.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -748,6 +748,9 @@ const escXml = (v) => String(v == null ? '' : v)
 
 export function floorplanSegments(room) {
   const walls = (room && room.walls) || [];
+  /* M4：端点相交的墙按「对方墙厚/2」缩回显示，让墙体首尾贴合而不是交叉重叠。
+   * 缩回只影响绘制（以及由此派生的可见长度 vs/ve），wall.length 仍是真实长度。 */
+  const trims = wallJointTrims(walls);
   return walls.map((w) => {
     const angle = Number(w.angle) || 0;
     const a = (angle * Math.PI) / 180;
@@ -757,7 +760,19 @@ export function floorplanSegments(room) {
     const t = Math.max(40, Number(w.thickness) || 120);
     const dx = Math.cos(a);
     const dy = Math.sin(a);
-    return { id: w.id, name: w.name || w.id, angle, x, y, len, t, dx, dy, ex: x + len * dx, ey: y + len * dy };
+    const ex = x + len * dx;
+    const ey = y + len * dy;
+    const tr = trims.get(w.id) || { s: 0, e: 0 };
+    const ts = Math.min(Math.max(0, tr.s), len);
+    const te = Math.min(Math.max(0, tr.e), Math.max(0, len - ts));
+    /* 可见段（裁掉接头之后的起止点）：sx/sy = 起点，vx/vy = 终点 */
+    const sx = x + dx * ts;
+    const sy = y + dy * ts;
+    const vLen = Math.max(0, len - ts - te);
+    return {
+      id: w.id, name: w.name || w.id, angle, x, y, len, t, dx, dy, ex, ey,
+      ts, te, vlen: vLen, sx, sy, vx: sx + dx * vLen, vy: sy + dy * vLen,
+    };
   });
 }
 
@@ -859,10 +874,13 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   const cText = dark ? '#9aa0a8' : '#6b7280';
   const cSel = SELECT_COLOR;
   const planRoom = room || {};
-  /* M3：opts.vp = 冻结的取景（拖墙/拖柜期间由 Canvas2D 传入）。
-   * 取景随几何实时重算会让画面在拖拽中不断「轻微重排」，冻结后拖动所见即所得。 */
-  const vp = opts.vp && opts.vp.vbW > 0 ? opts.vp : floorplanViewport(planRoom, opts);
-  const { minX, minY, vbW, vbH, segs } = vp;
+  /* M3/M4：opts.vp = 冻结的取景（拖墙/拖柜期间由 Canvas2D 传入）。
+   * 拖拽时**只冻结视口尺寸**（缩放不跳），几何/墙段永远取实时数据 ——
+   * 否则墙在拖拽中不会跟着变长（M3 首版把 segs 一起冻住，实测看不到伸缩）。 */
+  const live = floorplanViewport(planRoom, opts);
+  const view = opts.vp && opts.vp.vbW > 0 ? opts.vp : live;
+  const { minX, minY, vbW, vbH } = view;
+  const segs = live.segs;
   const byId = new Map(segs.map((sg) => [sg.id, sg]));
   const activeSeg = segs[planRoom.activeWallIdx || 0] || segs[0];
   const activeId = activeSeg ? activeSeg.id : null;
@@ -934,13 +952,18 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     const isSel = sg.id === selWallId;
     const stroke = isSel ? cSel : (isActive ? cWallActive : cWall);
     s += `<g data-wall="${escXml(sg.id)}">`;
-    s += `<line x1="${r2(sg.x)}" y1="${r2(sg.y)}" x2="${r2(sg.ex)}" y2="${r2(sg.ey)}" stroke="${stroke}" stroke-width="${r2(sg.t)}" stroke-linecap="butt" opacity="${isActive || isSel ? 1 : 0.85}"/>`;
-    /* 透明加宽命中层：让墙好点（视觉不失真） */
+    /* 可见墙带 = 中心线真长裁掉两端接头（对方墙厚/2）→ 首尾贴合、不交叉 */
+    s += `<line x1="${r2(sg.sx)}" y1="${r2(sg.sy)}" x2="${r2(sg.vx)}" y2="${r2(sg.vy)}" stroke="${stroke}" stroke-width="${r2(sg.t)}" stroke-linecap="butt" opacity="${isActive || isSel ? 1 : 0.85}"/>`;
+    /* 透明加宽命中层：让墙好点（视觉不失真；保持全长以便在角部附近抓墙） */
     s += `<line x1="${r2(sg.x)}" y1="${r2(sg.y)}" x2="${r2(sg.ex)}" y2="${r2(sg.ey)}" stroke="transparent" stroke-width="${r2(sg.t + 260)}" style="cursor:pointer"/>`;
-    /* 墙名 + 长度（沿墙方向排，放在墙外侧） */
-    const mx = (sg.x + sg.ex) / 2;
-    const my = (sg.y + sg.ey) / 2;
-    s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90)}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
+    /* 墙名 + 长度（沿墙方向排，放在墙外侧；位置取可见段中点）
+     * 正在拖拽的那面墙不画这条 —— 它有自己的实时尺寸线 + 气泡，两条叠在一起会打架 */
+    const draggingThis = opts.dragWall && opts.dragWall.id === sg.id;
+    if (!draggingThis) {
+      const mx = (sg.sx + sg.vx) / 2;
+      const my = (sg.sy + sg.vy) / 2;
+      s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90)}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
+    }
     if (isActive || isSel) {
       s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="start" cx="${r2(sg.x)}" cy="${r2(sg.y)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
       s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="end" cx="${r2(sg.ex)}" cy="${r2(sg.ey)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
@@ -948,15 +971,29 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     s += `</g>`;
   });
 
-  /* 转角补圆：两面墙端点重合处补一个 r=墙厚/2 的圆，避免 L 角出现缺口 */
-  segs.forEach((a) => {
-    segs.forEach((b) => {
-      if (a === b) return;
-      if (Math.hypot(a.ex - b.x, a.ey - b.y) <= 2) {
-        s += `<circle cx="${r2(a.ex)}" cy="${r2(a.ey)}" r="${r2(a.t / 2)}" fill="${a.id === activeId || b.id === activeId ? cWallActive : cWall}" style="pointer-events:none"/>`;
-      }
-    });
-  });
+  /* M4：转角不再补圆 —— 墙带已按「对方墙厚/2」缩回，L 角由先到的那段墙自然填满，
+   * 补圆反而会在角部鼓出一个半圆。 */
+
+  /* 拖拽中的墙体：实时尺寸线 + 长度气泡（让「伸缩」在拖动过程中就看得见） */
+  const dw = opts.dragWall;
+  if (dw && dw.id) {
+    const sg = segs.find((k) => k.id === dw.id);
+    if (sg && sg.vlen > 0) {
+      const h = sg.vlen / 2;
+      const my = -sg.t / 2 - 150;
+      const cx = (sg.sx + sg.vx) / 2;
+      const cy = (sg.sy + sg.vy) / 2;
+      const tx = String(Math.round(sg.len));
+      s += `<g transform="translate(${r2(cx)} ${r2(cy)}) rotate(${r2(sg.angle)})" style="pointer-events:none">`;
+      s += `<line x1="${r2(-h)}" y1="${r2(my)}" x2="${r2(h)}" y2="${r2(my)}" stroke="${cSel}" stroke-width="16" stroke-dasharray="70 50"/>`;
+      s += `<line x1="${r2(-h)}" y1="${r2(my - 70)}" x2="${r2(-h)}" y2="${r2(my + 70)}" stroke="${cSel}" stroke-width="16"/>`;
+      s += `<line x1="${r2(h)}" y1="${r2(my - 70)}" x2="${r2(h)}" y2="${r2(my + 70)}" stroke="${cSel}" stroke-width="16"/>`;
+      const bw = Math.max(360, tx.length * 78 + 90);
+      s += `<rect x="${r2(-bw / 2)}" y="${r2(my - 210)}" width="${r2(bw)}" height="170" rx="26" fill="${cSel}" opacity="0.96"/>`;
+      s += `<text x="0" y="${r2(my - 88)}" text-anchor="middle" font-size="128" fill="#ffffff" style="pointer-events:none">${tx}</text>`;
+      s += `</g>`;
+    }
+  }
 
   s += `</svg>`;
   return s;

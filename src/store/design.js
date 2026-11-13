@@ -762,8 +762,11 @@ export const useDesignStore = defineStore('design', {
       return seg;
     },
     /* M2.1：从某面墙的端点续接一面新墙（平面图「单击端点建墙」）。
-     * 新墙起点 = 被点端点，角度 = 原墙 ±90°（点终点 +90° / 点起点 -90°），
-     * 插入到原墙之后，保持 walls 数组的链式邻接关系（共享角点联动依赖它）。 */
+     * M4 修正：不再机械地用「终点 +90° / 起点 -90°」，而是在 4 个候选里选
+     * 「室内侧最朝向已有房间」的那个 —— 否则从起点续接出来的墙，室内侧会背对原有房间，
+     * 新墙上的柜子就跑到房间外面去了（用户实测反馈 #5）。
+     * 室内侧约定：内法线 = (-sinθ, cosθ)，即行进方向的右手侧。
+     * 插入位置仍在原墙之后，保持 walls 数组的链式邻接关系。 */
     addWallFromPoint(wallId, end = 'end') {
       const room = this.room;
       const walls = room.walls || [];
@@ -771,31 +774,88 @@ export const useDesignStore = defineStore('design', {
       if (idx < 0) return null;
       this.commit();
       const seg0 = walls[idx];
-      const a = ((Number(seg0.angle) || 0) * Math.PI) / 180;
-      const sign = end === 'start' ? -1 : 1;
+      const a0 = ((Number(seg0.angle) || 0) * Math.PI) / 180;
       const px = Number(seg0.x) || 0;
       const py = Number(seg0.y) || 0;
       const len0 = Number(seg0.length) || 0;
-      const start = end === 'start'
+      const clicked = end === 'start'
         ? { x: px, y: py }
-        : { x: px + len0 * Math.cos(a), y: py + len0 * Math.sin(a) };
+        : { x: px + len0 * Math.cos(a0), y: py + len0 * Math.sin(a0) };
       let maxN = 0;
       walls.forEach((s) => {
         const m = /^w(\d+)$/.exec(s.id || '');
         if (m) maxN = Math.max(maxN, Number(m[1]));
       });
-      const angle = (((Number(seg0.angle) || 0) + sign * 90) % 360 + 360) % 360;
+      const L = Math.max(300, Math.min(20000, Math.round(len0) || 3000));
+      const thickness = Number(seg0.thickness) || WALL_THICKNESS;
+      const norm = (d) => (((d % 360) + 360) % 360);
+
+      /* 房间参考点：优先用「已有柜子的重心」（用户视角里的房间就在柜子那一侧），
+       * 没有柜子时退化为活动墙中点朝室内偏移 —— 两者都只用来判方向。 */
+      const refPoint = () => {
+        const cabs = room.cabinets || [];
+        if (cabs.length) {
+          let sx = 0;
+          let sy = 0;
+          cabs.forEach((cb) => {
+            const w = walls.find((k) => k.id === cb.wallId) || walls[0];
+            if (!w) return;
+            const wa = ((Number(w.angle) || 0) * Math.PI) / 180;
+            const dx = Math.cos(wa);
+            const dy = Math.sin(wa);
+            const u = (Number(cb.x) || 0) + (Number(cb.w) || 0) / 2;
+            const v = (Number(w.thickness) || 120) / 2 + (Number(cb.d) || 600) / 2;
+            sx += Number(w.x || 0) + dx * u - dy * v;
+            sy += Number(w.y || 0) + dy * u + dx * v;
+          });
+          return { x: sx / cabs.length, y: sy / cabs.length };
+        }
+        const nx = -Math.sin(a0);
+        const ny = Math.cos(a0);
+        return {
+          x: px + Math.cos(a0) * len0 / 2 + nx * (thickness / 2 + 800),
+          y: py + Math.sin(a0) * len0 / 2 + ny * (thickness / 2 + 800),
+        };
+      };
+      const R = refPoint();
+
+      /* 只有两条几何线（±90°），每条可正走/反走，共 4 个候选 */
+      const cands = [];
+      [90, -90].forEach((d) => {
+        const angle = norm((Number(seg0.angle) || 0) + d);
+        const ar = (angle * Math.PI) / 180;
+        const dx = Math.cos(ar);
+        const dy = Math.sin(ar);
+        const legacyDir = end === 'start' ? -90 : 90;   // 旧口径
+        cands.push({ angle, x: clicked.x, y: clicked.y, dx, dy, legacy: d === legacyDir });
+        cands.push({ angle, x: clicked.x - dx * L, y: clicked.y - dy * L, dx, dy, legacy: false });
+      });
+      const scoreOf = (c) => {
+        const mx = c.x + c.dx * L / 2;
+        const my = c.y + c.dy * L / 2;
+        const nx = -c.dy;
+        const ny = c.dx;
+        const vx = R.x - mx;
+        const vy = R.y - my;
+        const vl = Math.hypot(vx, vy) || 1;
+        return (vx / vl) * nx + (vy / vl) * ny;
+      };
+      cands.forEach((c) => { c.score = scoreOf(c); });
+      let best = cands.reduce((p, c) => (c.score > p.score ? c : p), cands[0]);
+      /* 都不明显（比如两面墙近乎共线）→ 回到旧口径，避免奇怪的跳变 */
+      if (!best || best.score < 0.2) best = cands.find((c) => c.legacy) || best;
+
       const seg = {
         ...makeWall(
           'w' + (maxN + 1),
-          Math.max(300, Math.min(20000, Math.round(len0) || 3000)),
+          L,
           Number(seg0.height) || ROOM_H,
           `墙 ${walls.length + 1}`,
         ),
-        angle,
-        x: Math.round(start.x),
-        y: Math.round(start.y),
-        thickness: Number(seg0.thickness) || WALL_THICKNESS,
+        angle: best.angle,
+        x: Math.round(best.x),
+        y: Math.round(best.y),
+        thickness,
       };
       walls.splice(idx + 1, 0, seg);
       room.activeWallIdx = idx + 1;

@@ -15,8 +15,8 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.4 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M2.1/M2.2/M2.3 用户修正** + **M3 多墙 3D**（已完成；M4 交付闭环待做） |
-| 验证水位 | 在线 **721 PASS / 0 FAIL**（20 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ **45（r24 M3）** + 127（dim/geom/handle/outline 单测）+ **36（unit-frame3d）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
+| 当前版本 | v3.5 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M3 多墙 3D** + **M4 墙体几何修正（首尾贴合/实时尺寸/拖动方向/3D 墙长/新墙朝向）**（M4 交付闭环待做） |
+| 验证水位 | 在线 **764 PASS / 0 FAIL**（22 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ **30（r25 墙体几何修正）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ **13（unit-walljoint）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
 | 接手状态 | 2026-11-11 M1/M2 全系落地；**2026-11-13 完成 M3 多墙 3D**（本轮接手记录见 `docs/迭代准备-多墙体P0开工.md` §15） |
 
 ---
@@ -193,8 +193,8 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
 - **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
-- **门禁合计 721**（20 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ **45（r24 M3 多墙 3D）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ **36（`unit-frame3d` 3D 坐标）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
-- **专项清单**：`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
+- **门禁合计 764**（22 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3 多墙 3D）+ **30（r25 墙体几何：首尾贴合/实时尺寸/拖动方向/3D 墙长/新墙朝向）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ 36（`unit-frame3d`）+ **13（`unit-walljoint`）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
+- **专项清单**：`regression25-m4`（30：首尾贴合/共线不裁/拖拽实时伸缩与尺寸/3D 墙长墙厚/竖向拖动方向/新墙同空间）、`unit-walljoint`（13：接头裁剪量/共线/极短墙/脏数据）、`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
@@ -239,7 +239,10 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
 - **墙体拖拽与闭合区域**：平面图里可拖**墙体本体**平移（`moveWall`）或拖**端点**改长（`moveWallEndpoint`），端点会**吸附到其它墙端点**（容差 220mm），两端都吸附时按两点重定角度/长度；`geometry.findClosedLoops` 检测首尾相接的墙环，平面图用浅色 `data-loop` 多边形填充（可拼出密闭房间）。
 - **柜体贴墙**：平面图里柜体深度 0 = **墙内表面**（离墙中心线 `thickness/2`），拖柜改墙/改位置时贴墙边始终贴合；贴墙侧两角不允许圆角（`setCabinetCornerRadius('tl'|'tr')` 被拒绝）。
 - **多墙 3D 的相机朝向是「朝房间内侧」**（M3）：方位角由 `inwardNormal` 自动取，所以进入 3D 时看到的是柜子正面而不是另一面墙的背面。用户右键拖拽可任意绕行；绕到墙背后会看到墙体背面（墙是实体盒，不做单面剔除）。
-- **平面图拖拽期取景冻结**（M3）：`renderFloorplanSVG` 支持 `opts.vp`，拖墙端点/拖柜时用按下瞬间的 viewBox，画面不再随几何实时重排；被拖到冻结视野外的部分会暂时出画，松手后重新取景。
+- **平面图拖拽期只冻结「视口尺寸」**（M3/M4）：`opts.vp` 只提供 `minX/minY/vbW/vbH`，墙段几何永远用实时数据 —— 拖动时墙会**实时伸缩**；同时画一条虚线尺寸线 + 长度气泡（`opts.dragWall`），该墙的原标签自动隐藏。
+- **墙体首尾贴合**（M4）：平面图的墙是「以中心线为轴、宽=墙厚」的带子，转角处两条带子会交叉重叠。`geometry.wallJointTrims` 让非共线相接的两面墙各缩回「对方墙厚/2」，只影响**显示**：`wall.length` 永远是中心线真实长度（尺寸标注/报价不受影响），共线相接不裁剪。
+- **3D 墙体按真实尺寸**（M4）：墙盒长度 = `wall.length`、厚度 = `wall.thickness`（默认 120mm，不再是常量 150）。因为墙身整个在室内面之后，L 角两面墙在中心线处天然贴合，不需要 2D 那种裁剪。
+- **新增墙体的朝向**（M4）：`addWallFromPoint` 在 4 个候选（±90° × 从端点出发/终止于端点）里按「内法线最朝向已有柜子重心」择优，保证新墙上的柜子与已有柜子在同一空间（旧实现从起点续接会把室内侧翻到房间外）。
 
 ---
 
@@ -282,6 +285,13 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
   - 异形柜挤出在多墙下继续生效（`ExtrudeGeometry` 壳体 + 顶底板，`debug().extrudeMeshes/roundShells` 可验）；
   - 平面图拖拽冻结 viewBox（M2 遗留优化）；
   - 新增 `qa/regression24-m3.mjs`（45）+ `qa/unit-frame3d.mjs`（36）+ `qa/verify-offline-m3.mjs`（8）；离线包 6,943,620 B / 自检 14 项 ✓。
+- **M4 墙体几何 5 条修正**（2026-11-13，用户实测反馈）：
+  - **墙体首尾贴合**：新增 `geometry.wallJointTrims`（非共线相接各缩回对方墙厚/2，共线不裁），平面图按裁剪段绘制并取消转角补圆；`wall.length` 仍为真实长度；
+  - **拖拽实时伸缩 + 尺寸**：`renderFloorplanSVG` 只冻结视口尺寸（M3 曾把 segs 一起冻住导致拖动中画面不动），新增虚线尺寸线 + 长度气泡（`opts.dragWall`）；
+  - **3D 竖向拖动方向**：`dragScaleAt` 的符号判据从 NDC y 改回屏幕口径（`<= 0`），两轴都跟手；
+  - **3D 墙按真实尺寸**：墙盒长度 = `wall.length`、厚度 = `wall.thickness`（120），不再两端各外扩 150mm、不再固定 150 厚；
+  - **新墙朝向**：`addWallFromPoint` 4 候选按「内法线朝向已有柜子重心」择优，新墙柜子与已有柜子同处一个空间；
+  - 新增 `qa/regression25-m4.mjs`（30）+ `qa/unit-walljoint.mjs`（13）；离线包 6,946,728 B / 自检 14 项 ✓。
 
 ### 待实施（M4 + 后续批）
 
@@ -323,8 +333,8 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （721 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 127 单测 + 36 frame3d；
-      r21/r22/r23/r24 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
+   （764 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 30 r25 + 127 单测 + 36 frame3d + 13 walljoint；
+      r21~r25 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

@@ -26,8 +26,13 @@ const svgString = computed(() => {
     return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, {
       grid: store.showGrid,
       handleR: Math.round(12 / Math.max(0.05, store.zoom || 0.2)),
-      /* M3：拖拽期间用按下时冻结的取景，避免画面随几何实时重排 */
+      /* M3：拖拽期间用按下时冻结的取景，避免画面随几何实时重排
+       * M4：只冻结视口尺寸，墙段几何仍取实时数据 → 拖动时墙体实时伸缩 */
       vp: (store.drag && store.drag.vp) || null,
+      /* M4：拖墙端点时画实时尺寸线 + 长度气泡 */
+      dragWall: (store.drag && store.drag.type === 'wallEnd')
+        ? { id: store.drag.wallId, end: store.drag.end }
+        : null,
     });
   }
   return renderWallSVG(

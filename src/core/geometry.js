@@ -500,3 +500,63 @@ export function findClosedLoops(segments, tol = 2) {
   });
   return loops.sort((a, b) => b.area - a.area);
 }
+
+/* =============================================================
+ * 墙体接头裁剪（M4 修正）
+ *
+ * 平面图里墙是「以中心线为轴、宽度=墙厚」的带子；两面墙在端点相交时，
+ * 两条带子会在角部交叉重叠（叠成一个方块），看起来像两根墙戳在一起，
+ * 既挡住别人也让人没法按真实长度去摆柜子。
+ *
+ * 这里给每面墙算出两端应该缩回多少（mm），让墙「首尾贴合」：
+ *   - 两端重合（容差 2mm）且**不共线**（夹角 > ~9°）→ 缩回「对方墙厚 / 2」，
+ *     缩完正好停在对方墙的外表面，角部由对方那段墙填满；
+ *   - 共线（同一条线上的两段）→ 不裁，避免把一整面长墙切出缝。
+ *
+ * 只做「显示裁剪」：wall.length 仍是中心线真实长度（尺寸标注 / 报价口径不变）。
+ * @returns {Map<string, {s:number, e:number}>} wallId → 起点/终点缩回量（mm）
+ * ============================================================= */
+export function wallJointTrims(walls) {
+  const list = (walls || []).filter(Boolean);
+  const out = new Map();
+  list.forEach((w) => out.set(w.id, { s: 0, e: 0 }));
+  const endsOf = (w) => {
+    const a = ((Number(w.angle) || 0) * Math.PI) / 180;
+    const L = Math.max(0, Number(w.length) || 0);
+    const x = Number(w.x) || 0;
+    const y = Number(w.y) || 0;
+    const t = Math.max(0, Number(w.thickness) || 120);
+    return [
+      { x, y, a, t },
+      { x: x + L * Math.cos(a), y: y + L * Math.sin(a), a, t },
+    ];
+  };
+  list.forEach((A, i) => {
+    const ea = endsOf(A);
+    ea.forEach((pa, pi) => {
+      let trim = 0;
+      list.forEach((B, j) => {
+        if (i === j) return;
+        endsOf(B).forEach((pb) => {
+          if (Math.hypot(pa.x - pb.x, pa.y - pb.y) > 2) return;
+          /* 共线判定：方向夹角的正弦值（0 = 同一直线，1 = 垂直） */
+          const collinear = Math.abs(Math.sin(pa.a - pb.a)) < 0.15;
+          if (collinear) return;
+          trim = Math.max(trim, pb.t / 2);
+        });
+      });
+      const key = pi === 0 ? 's' : 'e';
+      out.get(A.id)[key] = trim;
+    });
+    /* 安全夹取：两端缩回之和不超过墙长八成（极短墙也不至于被裁没） */
+    const rec = out.get(A.id);
+    const L = Math.max(0, Number(A.length) || 0);
+    const sum = rec.s + rec.e;
+    if (sum > L * 0.8 && sum > 0) {
+      const k = (L * 0.8) / sum;
+      rec.s = Math.round(rec.s * k);
+      rec.e = Math.round(rec.e * k);
+    }
+  });
+  return out;
+}
