@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.3 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M2.1 用户反馈 7 条** + **M2.2 交互修正 5 条** + **M2.3 Tab 切换/手柄缩放**（已完成；M3 多墙 3D / M4 交付闭环待做） |
-| 验证水位 | 在线 **640 PASS / 0 FAIL** = 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 54（M1 单测）+ 86（outline 单测）；离线 **23 PASS / 0 FAIL**、构建自检 14 项 |
-| 接手状态 | 2026-11-11 已完成「环境恢复 + 基线复验 + M1/M2/M2.1/M2.2 落地」，详见 `docs/迭代准备-多墙体P0开工.md` |
+| 当前版本 | v3.4 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M2.1/M2.2/M2.3 用户修正** + **M3 多墙 3D**（已完成；M4 交付闭环待做） |
+| 验证水位 | 在线 **721 PASS / 0 FAIL**（20 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ **45（r24 M3）** + 127（dim/geom/handle/outline 单测）+ **36（unit-frame3d）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
+| 接手状态 | 2026-11-11 M1/M2 全系落地；**2026-11-13 完成 M3 多墙 3D**（本轮接手记录见 `docs/迭代准备-多墙体P0开工.md` §15） |
 
 ---
 
@@ -70,6 +70,7 @@ src/
     parts.js            BOM/开料/报价：buildBOM/summarizeParts/cabinetFootprintArea（顶封板出三块）
     render2d.js         2D 渲染：renderWallSVG / renderFloorplanSVG（含闭合区域）/ renderMiniPlanSVG / drawCabinet / pickAt2D
     geometry.js         几何：矩形运算 + outline 轮廓（path/命中/面积/并集/投影，二次贝塞尔近似）
+    frame3d.js          ★ M3 3D 空间坐标系：墙段中心/锚点/墙变换(绕Y -angle+平移)/局部↔世界/空间包围盒/内侧法线
     decorPlace.js       陈设挂载：mount(inside/top/face/floor/wall)+dz+rotY
     exporters.js        导出：三视图/标注立面/CSV/JSON
     designerPack.js     设计师方案包（自包含 HTML，含 3D 截图 captureShot）
@@ -157,6 +158,24 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 // 还要校验 size 有效（x>0 && y>0）
 ```
 
+### 4.7 多墙 3D（M3）
+
+3D 世界里**每面墙一个 `THREE.Group`**，墙 / 柜体 / 预留块 / 陈设全部挂在自己那面墙的 group 下：
+
+```
+世界 = Group(绕 Y 旋转 −angle, 平移到墙段中心) × 墙段局部坐标（M2 的单墙公式，一字未改）
+```
+
+- 换算唯一入口 `src/core/frame3d.js`：`wallCenter / roomAnchor / wallFrame / localToWorld / worldToLocal / spaceBounds / inwardNormal`。
+- **锚点规则**：单墙 → 锚点 = 该墙中心 ⇒ group 是单位变换（与 M2 单墙 3D 像素级等价，640 项回归零破坏）；多墙 → 锚点 = 所有墙段端点包围盒中心 ⇒ L/U 型居中。
+- **角度符号**：plan 的角度 θ（Y 向下、顺时针为正）→ `rotation.y = −θ`。plan 的 +y 映射世界 +Z（朝室内）。
+- 局部坐标口径不变：`lx = x*SCALE − 墙长/2`、`ly = 墙高 − (y+h)*SCALE`、`lz = 深度*SCALE`。需要世界坐标（包围盒 / 拾取 / 拖动比例）时统一过 `toWorld(wallId, ...)`。
+- **相机**：多墙按 `spaceBounds` 取景，方位角取 `inwardNormal`（各墙内侧法线平均）——否则实体墙会挡住另一面墙上的柜子。单墙仍走原 `fitDistance` 口径。
+- **跨墙查找**：`cabinetById / blockById` 查整个 room（不再只查活动墙）；拖动夹取与陈设夹取都走 `_wallViewOf(wallId)`，按**对象所在墙**的尺寸算。
+- **3D 点墙 = 切活动墙**：`userData.wallId` 带上墙 id，多墙时点墙调 `selectWall`。
+- 调试：`__three.debug().wallFrames`（每墙 rotY/pos/尺寸/子节点数）、`__three.debug().wallGroups / wallMeshes`、`__three.debug().cabs`（**世界坐标** + wallId）、`__three.screenOf(wallId, xmm, ymm, zmm)`（局部 mm → 页面坐标，自动化点击用）。
+- 已知取舍：相邻墙的柜体在**转角处会互相侵入**（真实转角柜也是重叠量，M4 做投影面积/干涉时统一处理）；墙盒两端各外扩 `WALL_T`（150mm），L/U 转角不留缺口。
+
 ---
 
 ## 5. 唯一交付物与构建守门
@@ -174,8 +193,8 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
 - **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
-- **门禁合计 640** = 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）；离线 `verify-offline` 23 另算。**任何一项红都不合并。**
-- **专项清单**：`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
+- **门禁合计 721**（20 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ **45（r24 M3 多墙 3D）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ **36（`unit-frame3d` 3D 坐标）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
+- **专项清单**：`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
@@ -219,12 +238,14 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
 - **平面图手柄尺寸随缩放自适应**（M2.3）：`renderFloorplanSVG` 接收 `opts.handleR`，Canvas2D 按 `12/zoom` 传入并夹在 30–170mm，保证不同缩放下屏幕尺寸一致、不遮挡柜体（柜体角手柄 = 0.85×墙端点手柄）。
 - **墙体拖拽与闭合区域**：平面图里可拖**墙体本体**平移（`moveWall`）或拖**端点**改长（`moveWallEndpoint`），端点会**吸附到其它墙端点**（容差 220mm），两端都吸附时按两点重定角度/长度；`geometry.findClosedLoops` 检测首尾相接的墙环，平面图用浅色 `data-loop` 多边形填充（可拼出密闭房间）。
 - **柜体贴墙**：平面图里柜体深度 0 = **墙内表面**（离墙中心线 `thickness/2`），拖柜改墙/改位置时贴墙边始终贴合；贴墙侧两角不允许圆角（`setCabinetCornerRadius('tl'|'tr')` 被拒绝）。
+- **多墙 3D 的相机朝向是「朝房间内侧」**（M3）：方位角由 `inwardNormal` 自动取，所以进入 3D 时看到的是柜子正面而不是另一面墙的背面。用户右键拖拽可任意绕行；绕到墙背后会看到墙体背面（墙是实体盒，不做单面剔除）。
+- **平面图拖拽期取景冻结**（M3）：`renderFloorplanSVG` 支持 `opts.vp`，拖墙端点/拖柜时用按下瞬间的 viewBox，画面不再随几何实时重排；被拖到冻结视野外的部分会暂时出画，松手后重新取景。
 
 ---
 
 ## 8. 当前进度与待办
 
-### 已完成（v3.0 R1 + R1+ + **M1 数据地基** + **M2 平面图/异形轮廓**）
+### 已完成（v3.0 R1 + R1+ + **M1 数据地基** + **M2 平面图/异形轮廓** + **M3 多墙 3D**）
 
 - **图纸交付闭环**：`buildDesignSheetSVG`（标注立面图）+ `designerPack.js`（设计师方案包，自包含可打印 HTML）。
 - **三视图双版本**（含柜门/无柜门 + 每格净宽×高）、**投影面积修正**（并集）、**板材类型计价**。
@@ -254,14 +275,20 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
   - #4 **柜体始终贴合墙体**：平面图柜体深度 0 = 墙内表面（离中心线 `thickness/2`）；贴墙侧 `tl/tr` 圆角被强制为 0；跨墙拖动时贴墙边保持贴合。
   - #5 **3D 显示圆弧结构**：Canvas3D 按平面轮廓 `ExtrudeGeometry` 挤出（外轮廓 + 内缩 t 的 U 形三面壳体 + 顶/底板），门板/层板按轮廓可用宽度收窄；无圆角柜完全走原 box 路径。
   - 新增 `regression23-m22`（56）；r21→79、r22→80（口径更新），r4/r10/r18/r20 零改动。门禁 **638**。
+- **M3 多墙 3D**（2026-11-13，本轮接手）：
+  - 新增 `src/core/frame3d.js`（墙段中心 / 空间锚点 / 墙变换 / 局部↔世界 / 空间包围盒 / 内侧法线），单墙走 identity 快路径 → 单墙 3D 与 M2 像素级不变；
+  - `Canvas3D.vue` 改为**逐墙 group** 构建（墙 / 预留块 / 柜体 / 陈设各归其墙），相机按空间包围盒 + 内侧法线取景，墙数变化时自动重新取景；
+  - 跨墙能力修正：`cabinetById/blockById` 查整个 room、拖动/陈设夹取走 `_wallViewOf(wallId)`、点墙切活动墙、包围盒与快捷条锚点按墙变换算；
+  - 异形柜挤出在多墙下继续生效（`ExtrudeGeometry` 壳体 + 顶底板，`debug().extrudeMeshes/roundShells` 可验）；
+  - 平面图拖拽冻结 viewBox（M2 遗留优化）；
+  - 新增 `qa/regression24-m3.mjs`（45）+ `qa/unit-frame3d.mjs`（36）+ `qa/verify-offline-m3.mjs`（8）；离线包 6,943,620 B / 自检 14 项 ✓。
 
-### 待实施（M3–M4）
+### 待实施（M4 + 后续批）
 
-1. **M3 多墙 3D + 异形柜挤出**：每个墙段一个 `THREE.Group`（绕 Y 旋转 -angle + 平移），柜体按 outline `ExtrudeGeometry`；相机按整空间包围盒取景；平面图拖拽时冻结 viewBox（M2 遗留小优化）。
-2. **M4 交付闭环**：三视图/方案包升级为「平面图 + 各墙面展开立面 + 3D」，转角柜标圆弧半径 `R`；投影面积改「全部柜体 outline 投影并集」（`outlineUnionArea` 已就绪）。
-3. 后续批：R2 场景预设/柜内布局生成、R3 门板样式库/视角预设、R4 方案体检。
+1. **M4 交付闭环**：三视图/方案包升级为「平面图 + 各墙面展开立面 + 3D」，转角柜标圆弧半径 `R`；投影面积改「全部柜体 outline 投影并集」（`outlineUnionArea` 已就绪）；多墙投影面积统一到平面坐标取并集（D5，转角柜跨墙只算一次）。
+2. 后续批：R2 场景预设/柜内布局生成、R3 门板样式库/视角预设、R4 方案体检。
 
-> 交接资料：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告 + M1/M2 完成记录）。M2 已按 D2/D4/D6 推荐值落地：单墙不提供平面图入口、端点编辑只做 0/45/90 吸附、转角柜先做「直角 L + 可选圆角」。3D 仍按矩形 box 渲染，异形柜的立体效果要等 M3。
+> 交接资料：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告 + M1/M2/M3 完成记录）。M2 按 D2/D4/D6 推荐值落地；**M3 已让 3D 完整支持 L/U 型多墙**，异形柜按平面轮廓挤出。转角处相邻柜体仍会互相侵入（尚未做干涉裁剪/吸附对齐），属 M4 一起解决的范围。
 
 ---
 
@@ -296,7 +323,8 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （640 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 127 单测；本机没有 playwright-cli）
+   （721 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 127 单测 + 36 frame3d；
+      r21/r22/r23/r24 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

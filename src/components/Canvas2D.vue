@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import {
-  renderWallSVG, renderFloorplanSVG, floorplanSegments, blockHandles, genBtnRect, cabMoveHandle,
+  renderWallSVG, renderFloorplanSVG, floorplanViewport, floorplanSegments, blockHandles, genBtnRect, cabMoveHandle,
   hitDivider, hitCellHandle, cabOrigin, bodyOrigin, hitDecor, hitDecorAnywhere, pickAt2D,
 } from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
@@ -26,6 +26,8 @@ const svgString = computed(() => {
     return renderFloorplanSVG(store.room, store.theme, store.selection, store.styleIdx, {
       grid: store.showGrid,
       handleR: Math.round(12 / Math.max(0.05, store.zoom || 0.2)),
+      /* M3：拖拽期间用按下时冻结的取景，避免画面随几何实时重排 */
+      vp: (store.drag && store.drag.vp) || null,
     });
   }
   return renderWallSVG(
@@ -144,6 +146,9 @@ function onFloorplanDown(ev) {
   const { wallEl, endEl, cabEl, cornerEl } = floorplanTarget(ev);
   const room = store.room || {};
   const ctm = captureCTM(svgEl());
+  /* 拖拽期冻结取景（M3）：平面图 viewBox 随墙长/柜体位置变化实时重算会让画面轻微重排 */
+  const vp = floorplanViewport(room);
+  const withVp = (o) => ({ ...o, vp });
 
   /* 1) 柜体前侧角手柄 → 拖圆角（角点/半径算法见 planCornerRadius） */
   if (cornerEl) {
@@ -153,7 +158,7 @@ function onFloorplanDown(ev) {
     if (!cb || (corner !== 'br' && corner !== 'bl')) return;
     store.setSelection({ type: 'cabinet', id });
     store.commit();                                   // 一次拖角只进一条撤销记录
-    store.drag = { type: 'cornerR', id, corner, ctm };
+    store.drag = withVp({ type: 'cornerR', id, corner, ctm });
     cursor.value = 'grabbing';
     return;
   }
@@ -167,10 +172,10 @@ function onFloorplanDown(ev) {
      * （SVG 宽度=mm 值，flex 居中会平移画布），用实时 CTM 逐帧换算会形成坐标反馈。
      * 快照在首次越过 4px 阈值时才提交 —— 单击建墙由 addWallFromPoint 自己 commit，
      * 这样一次交互只产生一条撤销记录，不会出现「按一次 Ctrl+Z 没反应」。 */
-    store.drag = {
+    store.drag = withVp({
       type: 'wallEnd', wallId, end, ctm,
       startX: ev.clientX, startY: ev.clientY, moved: false,
-    };
+    });
     cursor.value = 'grabbing';
     return;
   }
@@ -181,10 +186,10 @@ function onFloorplanDown(ev) {
     const cb = id ? (room.cabinets || []).find((c) => c.id === id) : null;
     if (cb) {
       store.setSelection({ type: 'cabinet', id });
-      store.drag = {
+      store.drag = withVp({
         type: 'cabDrag', id, ctm,
         startX: ev.clientX, startY: ev.clientY, moved: false,
-      };
+      });
       cursor.value = 'grabbing';
       return;
     }
@@ -197,12 +202,12 @@ function onFloorplanDown(ev) {
     const seg = (room.walls || []).find((w) => w.id === wallId);
     if (!seg) return;
     selectWall(wallId);
-    store.drag = {
+    store.drag = withVp({
       type: 'wallMove', wallId, ctm,
       startX: ev.clientX, startY: ev.clientY, moved: false,
       origX: Number(seg.x) || 0, origY: Number(seg.y) || 0,
       downPt: ptFromMatrix(ev, ctm),
-    };
+    });
     cursor.value = 'move';
     return;
   }

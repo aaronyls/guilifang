@@ -528,8 +528,18 @@ export const useDesignStore = defineStore('design', {
   },
 
   actions: {
-    blockById(id) { return this.wall.blocks.find((b) => b.id === id); },
-    cabinetById(id) { return this.wall.cabinets.find((c) => c.id === id); },
+    /* 按 id 查对象：多墙下必须能查到**任意墙**上的柜体/块（3D 里点非活动墙的柜子、
+     * 左栏图层树点击都要用）。单墙时 room 就是 wall 本体，行为与旧实现一致。 */
+    blockById(id) {
+      const r = this.room;
+      const list = (r && Array.isArray(r.blocks)) ? r.blocks : this.wall.blocks;
+      return list.find((b) => b.id === id) || null;
+    },
+    cabinetById(id) {
+      const r = this.room;
+      const list = (r && Array.isArray(r.cabinets)) ? r.cabinets : this.wall.cabinets;
+      return list.find((c) => c.id === id) || null;
+    },
 
     /* ---------- 历史记录（撤销 / 重做） ----------
      * M1 起快照从「单墙 canvas」升级为「空间 room」：walls/activeWallIdx/全部墙柜体一起进栈。 */
@@ -643,6 +653,25 @@ export const useDesignStore = defineStore('design', {
     /* ---------- 多墙体（M1 数据地基；M2 接入平面图） ---------- */
     _activeWallId() {
       return this.activeWallId;
+    },
+    /* 某面墙的只读视图（w/h + 该墙下的柜体/块）。
+     * 装饰夹取、3D 拖动夹取都要按「对象所在的那面墙」算尺寸，
+     * 用活动墙的尺寸会把别的墙上的柜子夹到错误范围。单墙返回 this.wall（身份稳定）。 */
+    _wallViewOf(wallId) {
+      const room = this.room;
+      const walls = (room && Array.isArray(room.walls)) ? room.walls : [];
+      if (walls.length <= 1) return this.wall;
+      const seg = walls.find((w) => w.id === wallId) || walls[room.activeWallIdx || 0] || walls[0];
+      const firstId = walls[0].id;
+      const onSeg = (o) => (o.wallId || firstId) === seg.id;
+      return {
+        id: seg.id,
+        name: seg.name,
+        w: seg.length,
+        h: seg.height,
+        blocks: (room.blocks || []).filter(onSeg),
+        cabinets: (room.cabinets || []).filter(onSeg),
+      };
     },
     /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面；顶视图任意墙数可用 */
     /* M2.2：2D 只有两种视图。平面图是异形柜圆角/墙体布局的唯一入口（单墙也允许进入） */
@@ -1526,8 +1555,8 @@ export const useDesignStore = defineStore('design', {
           d.y = Math.round(body.oh * 0.62 - d.h / 2);
         }
       }
-      clampDecor(cb, d, this.wall);
-      snapDecor(cb, d, this.wall);
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
+      snapDecor(cb, d, this._wallViewOf(cb.wallId));
       cb.decos.push(d);
       this.selection = { type: 'decor', id: cb.id, decorId: d.did };
       return d;
@@ -1542,12 +1571,12 @@ export const useDesignStore = defineStore('design', {
       const oldZ = decorZOf(cb, d, oldMount);
       d.x = Math.round(x);
       d.y = Math.round(y);
-      clampDecor(cb, d, this.wall);
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
       const newMount = mountOf(cb, d);
       if (newMount !== oldMount) remapDz(cb, d, newMount, oldZ);
       /* 吸附：层板面 / 柜边 / 墙边 / 地面，18mm 内自动贴齐 */
-      snapDecor(cb, d, this.wall);
-      clampDecor(cb, d, this.wall);
+      snapDecor(cb, d, this._wallViewOf(cb.wallId));
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
     },
     /* ---------- 陈设 Z 轴（进深方向） ----------
      * 3D 里沿深度轴拖动、或属性面板直接输入「离墙距离」都走这里。
@@ -1593,8 +1622,8 @@ export const useDesignStore = defineStore('design', {
       if (zone === 'top') d.y = -body.top - d.h;
       else d.y = body.oh - t - d.h;
       d.x = Math.round((cb.w - d.w) / 2);
-      clampDecor(cb, d, this.wall);
-      snapDecor(cb, d, this.wall);
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
+      snapDecor(cb, d, this._wallViewOf(cb.wallId));
       return d;
     },
     setDecorSize(cb, did, key, v) {
@@ -1609,7 +1638,7 @@ export const useDesignStore = defineStore('design', {
         if (key === 'w') d.h = Math.max(MIN, Math.round((d.w * item.h) / item.w));
         else d.w = Math.max(MIN, Math.round((d.h * item.w) / item.h));
       }
-      clampDecor(cb, d, this.wall);
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
     },
     /* ---------- 陈设朝向：绕 Y 轴旋转（度） ----------
      * 0 = 模型正面朝 +Z（观众）。渲染层以「几何中心」为枢轴旋转，
@@ -1633,7 +1662,7 @@ export const useDesignStore = defineStore('design', {
       if (!item) return;
       this.commit();
       d.w = item.w; d.h = item.h; d.d = item.d;
-      clampDecor(cb, d, this.wall);
+      clampDecor(cb, d, this._wallViewOf(cb.wallId));
     },
     removeDecor(cb, did) {
       if (!cb || !Array.isArray(cb.decos)) return;
@@ -1654,7 +1683,7 @@ export const useDesignStore = defineStore('design', {
       ensureDecor(cb);
       srcCb.decos.forEach((d) => {
         const n = { ...d, did: 'dc' + (++uid) };
-        clampDecor(cb, n, this.wall);
+        clampDecor(cb, n, this._wallViewOf(cb.wallId));
         cb.decos.push(n);
       });
     },
@@ -1896,7 +1925,8 @@ export const useDesignStore = defineStore('design', {
     moveObject(objType, id, nx, ny) {
       const obj = objType === 'block' ? this.blockById(id) : this.cabinetById(id);
       if (!obj) return;
-      const res = resolvePosition(this.wall, obj, nx, ny);
+      /* 按对象所在墙夹取（3D 多墙拖动时对象可能不在活动墙上） */
+      const res = resolvePosition(this._wallViewOf(obj.wallId), obj, nx, ny);
       if (res) { obj.x = res.x; obj.y = res.y; }
     },
 

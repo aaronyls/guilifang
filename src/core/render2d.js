@@ -859,7 +859,9 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   const cText = dark ? '#9aa0a8' : '#6b7280';
   const cSel = SELECT_COLOR;
   const planRoom = room || {};
-  const vp = floorplanViewport(planRoom, opts);
+  /* M3：opts.vp = 冻结的取景（拖墙/拖柜期间由 Canvas2D 传入）。
+   * 取景随几何实时重算会让画面在拖拽中不断「轻微重排」，冻结后拖动所见即所得。 */
+  const vp = opts.vp && opts.vp.vbW > 0 ? opts.vp : floorplanViewport(planRoom, opts);
   const { minX, minY, vbW, vbH, segs } = vp;
   const byId = new Map(segs.map((sg) => [sg.id, sg]));
   const activeSeg = segs[planRoom.activeWallIdx || 0] || segs[0];
