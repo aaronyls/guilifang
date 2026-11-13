@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
-import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline } from '../core/cabinet.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
 import { outlinePoints } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
@@ -205,6 +205,36 @@ function extrudePlan(shape, depth, material, userData) {
   mesh.receiveShadow = true;
   if (userData) mesh.userData = userData;
   return mesh;
+}
+
+/* 轮廓向内缩 d（mm）后的点列（圆角同步减 d）：顶封板 / 踢脚板 / 底座都靠它跟着圆弧走 */
+function insetOutlinePts(outline, W, D, d) {
+  const rad = outline.map((p) => (p && Number(p.r) > 0 ? Number(p.r) : 0));
+  const raw = makePlanOutline(Math.max(1, W - 2 * d), Math.max(1, D - 2 * d), {
+    tl: Math.max(0, rad[0] - d), tr: Math.max(0, rad[1] - d),
+    br: Math.max(0, rad[2] - d), bl: Math.max(0, rad[3] - d),
+  });
+  return outlinePoints(raw, 24).map((p) => [p.x + d, p.y + d]);
+}
+
+/* 沿轮廓走一圈的「环形截面」（外轮廓 + 内缩 thick 的孔）→ 沿 −Y 挤出，
+ * 就是一条跟着圆弧走的板带。insetOuter = 板带外表面相对柜体轮廓的内缩量（mm）。
+ * 用途：圆弧柜的顶封板（insetOuter=0）、踢脚板（insetOuter=plinthBack）。 */
+function planRingShape(outline, W, D, insetOuter, thick) {
+  const o = Math.max(0, Number(insetOuter) || 0);
+  const tk = Math.max(1, Number(thick) || 18);
+  const outer = insetOutlinePts(outline, W, D, o);
+  const inner = insetOutlinePts(outline, W, D, o + tk);
+  if (!outer || outer.length < 4 || !inner || inner.length < 4) return null;
+  const shape = makePlanShape(outer.map(([x, y]) => [x * SCALE, y * SCALE]));
+  const hole = new THREE.Path();
+  inner.forEach(([x, y], i) => {
+    if (i === 0) hole.moveTo(x * SCALE, y * SCALE);
+    else hole.lineTo(x * SCALE, y * SCALE);
+  });
+  hole.closePath();
+  shape.holes.push(hole);
+  return shape;
 }
 
 function clearGroup() {
@@ -482,6 +512,11 @@ function buildCabinet(cb) {
   const rads = useShell
     ? planOutline.map((p) => (p && Number(p.r) > 0 ? Number(p.r) : 0))
     : [0, 0, 0, 0];
+  /* 挤出路径提前算好：柜身壳体 / 底座 / 顶封板 / 踢脚板 共用同一份轮廓 */
+  const shellOuterShape = useShell
+    ? makePlanShape(planLoops.outerLoop.map(([x, y]) => [x * SCALE, y * SCALE])) : null;
+  const shellBandShape = useShell
+    ? makePlanShape(planLoops.band.map(([x, y]) => [x * SCALE, y * SCALE])) : null;
   /* 圆角把前/后脸两侧吃进去：门/抽面/踢脚板/层板等构件按可用区间收窄。
    * EDGE_M = 板件与壳体外表面留 2mm，避免共面闪烁。 */
   const EDGE_M = 2;
@@ -540,8 +575,8 @@ function buildCabinet(cb) {
    * 映射：shape(x, y) = 平面 (沿墙, 深度)，rotation.x=+90° 后 → 世界 (X, Z)；
    *       挤出方向是世界 −Y，故 position.y 取该板的上沿（向下长）。 */
   if (useShell) {
-    const outerShape = makePlanShape(planLoops.outerLoop.map(([x, y]) => [x * SCALE, y * SCALE]));
-    const bandShape = makePlanShape(planLoops.band.map(([x, y]) => [x * SCALE, y * SCALE]));
+    const outerShape = shellOuterShape;
+    const bandShape = shellBandShape;
     const shellMat = getMatSized(THREE, bodyKey, W, Math.max(0.1, bH));
     const plateMat = getMatSized(THREE, bodyKey, W, Math.max(0.1, D));
     const shell = extrudePlan(bandShape, bH, shellMat, { ...ud, m22: 'shell' });
@@ -611,25 +646,33 @@ function buildCabinet(cb) {
   if (botGap > 0.02 && plinth.hasBase) {
     const pH = Math.min(body.bottom, plinth.plinthH) * SCALE;
     const back = plinth.plinthBack * SCALE;
-    const baseZ0 = useShell ? Math.max(bodyZ0, backLimitMM * SCALE) : bodyZ0;
-    const baseFrontL = useShell ? Math.min(D, (cb.d - rads[3]) * SCALE) : D;
-    const baseFrontR = useShell ? Math.min(D, (cb.d - rads[2]) * SCALE) : D;
-    const baseDepthL = Math.max(0.02, baseFrontL - baseZ0);
-    const baseDepthR = Math.max(0.02, baseFrontR - baseZ0);
-    if (!hp.left) addBox(g, t, botGap, baseDepthL, t / 2, botGap / 2, baseZ0 + baseDepthL / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
-    if (!hp.right) addBox(g, t, botGap, baseDepthR, W - t / 2, botGap / 2, baseZ0 + baseDepthR / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
-    if (pH > 0.005) {
-      let kx0 = 0;
-      let kx1 = cb.w;
-      if (useShell) {
-        const rng = xRangeAt(cb.d - plinth.plinthBack);
-        kx0 = Math.max(0, rng[0]);
-        kx1 = Math.min(cb.w, rng[1]);
+    if (useShell) {
+      /* v3.6 圆弧柜底座：底板以下整圈按轮廓挤出（左 + 后 + 右跟着圆弧走），
+       * 踢脚板改成「内退 plinthBack 的环形板带」—— 以前这里是两个方块 + 一块直板，
+       * 圆弧那段直接空着，看起来就是「踢脚没画出来」。 */
+      const baseBand = extrudePlan(shellBandShape, botGap, getMatSized(THREE, bodyKey, bodyD, botGap), { ...ud, m22: 'base' });
+      baseBand.position.y = botGap;      // 占 [0, botGap]
+      g.add(baseBand);
+      if (pH > 0.005) {
+        /* 至少内退 2mm：plinthBack=0 时踢脚板会和底座板带共面（闪烁） */
+        const ring = planRingShape(planOutline, cb.w, cb.d, Math.max(2, plinth.plinthBack), tMM);
+        if (ring) {
+          const kick = extrudePlan(ring, pH, getMatSized(THREE, bodyKey, W, pH), { ...ud, m22: 'kick' });
+          kick.position.y = pH;          // 占 [0, pH]
+          g.add(kick);
+        }
       }
-      const kw = Math.max(0, (kx1 - kx0) - 2 * t) * SCALE;
-      if (kw > 0.01) {
-        addBox(g, kw, pH, t, ((kx0 + kx1) / 2) * SCALE, pH / 2, D - back - t / 2,
-          getMatSized(THREE, bodyKey, kw, pH), ud);
+    } else {
+      const baseZ0 = bodyZ0;
+      const baseDepth = Math.max(0.02, D - baseZ0);
+      if (!hp.left) addBox(g, t, botGap, baseDepth, t / 2, botGap / 2, baseZ0 + baseDepth / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+      if (!hp.right) addBox(g, t, botGap, baseDepth, W - t / 2, botGap / 2, baseZ0 + baseDepth / 2, getMatSized(THREE, bodyKey, bodyD, botGap), ud);
+      if (pH > 0.005) {
+        const kw = Math.max(0, cb.w - 2 * t) * SCALE;
+        if (kw > 0.01) {
+          addBox(g, kw, pH, t, W / 2, pH / 2, D - back - t / 2,
+            getMatSized(THREE, bodyKey, kw, pH), ud);
+        }
       }
     }
     const sd = Math.max(0.02, D - innerZ0 - back - t);
@@ -651,27 +694,26 @@ function buildCabinet(cb) {
       const EPS3 = 0.002;
       const panelH = Math.max(0.001, topGap - EPS3);
       const panelY = bTop + topGap / 2;
-      /* 圆角柜：前板按前脸可用区间收窄、左右板前沿退到轮廓内 */
-      let tfX0 = 0;
-      let tfX1 = cb.w;
       if (useShell) {
-        const rng = xRangeAt(cb.d);
-        tfX0 = Math.max(0, rng[0]);
-        tfX1 = Math.min(cb.w, rng[1]);
+        /* v3.6 圆弧柜顶封板：三块直板拼不出圆弧，改成「沿轮廓的环形板带」整圈挤出
+         *（外表面与柜体外轮廓齐平、板厚 = 柜身板厚）。以前圆弧那段是空的，
+         * 从上/侧面能看进顶部留空的腔体 —— 就是「圆弧边封顶没画出来」。 */
+        const ring = planRingShape(planOutline, cb.w, cb.d, 0, tMM - 1);
+        if (ring) {
+          const tf = extrudePlan(ring, panelH, getMatSized(THREE, bodyKey, W, topGap), { ...ud, m22: 'topfill' });
+          tf.position.y = bTop + panelH;    // 向下长 panelH：占 [bTop, H−EPS3]
+          g.add(tf);
+        }
+      } else {
+        const tfW = Math.max(0.01, W - EPS3);
+        addBox(g, tfW, panelH, t, W / 2, panelY, D - t / 2,
+          getMatSized(THREE, bodyKey, tfW, topGap), ud);
+        const sideD = Math.max(0.02, D - bodyZ0);
+        addBox(g, t, panelH, sideD, t / 2, panelY, bodyZ0 + sideD / 2,
+          getMatSized(THREE, bodyKey, bodyD, topGap), ud);
+        addBox(g, t, panelH, sideD, W - t / 2, panelY, bodyZ0 + sideD / 2,
+          getMatSized(THREE, bodyKey, bodyD, topGap), ud);
       }
-      const tfW = Math.max(0.01, (tfX1 - tfX0) * SCALE - EPS3);
-      const tfCx = ((tfX0 + tfX1) / 2) * SCALE;
-      const tfZ0 = useShell ? Math.max(bodyZ0, backLimitMM * SCALE) : bodyZ0;
-      const tfFrontL = (useShell ? Math.min(D, (cb.d - rads[3]) * SCALE) : D) - EPS3;
-      const tfFrontR = (useShell ? Math.min(D, (cb.d - rads[2]) * SCALE) : D) - EPS3;
-      const sideDL = Math.max(0.02, tfFrontL - tfZ0);
-      const sideDR = Math.max(0.02, tfFrontR - tfZ0);
-      addBox(g, tfW, panelH, t, tfCx, panelY, D - t / 2,
-        getMatSized(THREE, bodyKey, tfW, topGap), ud);
-      addBox(g, t, panelH, sideDL, t / 2, panelY, tfZ0 + sideDL / 2,
-        getMatSized(THREE, bodyKey, bodyD, topGap), ud);
-      addBox(g, t, panelH, sideDR, W - t / 2, panelY, tfZ0 + sideDR / 2,
-        getMatSized(THREE, bodyKey, bodyD, topGap), ud);
       /* 中间区域不放任何实体 —— 保持中空 */
     } else {
       const hh = Math.min(18, body.top) * SCALE;
@@ -1066,18 +1108,22 @@ const cellBounds = new Map();    // `${cabId}:${cellIndex}` -> {...}
 /** 给装饰品登记世界包围盒（装饰品在 buildCabinet 里逐个建好时调用）
  *  M3：局部包围盒中心过墙变换 → 世界；rot = 墙角度 + 陈设朝向 */
 function registerDecorBounds(cb, d, px, py, pz, dw, dh, dd, rot = 0) {
+  /* px = 柜体本地沿墙坐标（mm 级世界单位），pz = 柜体本地深度；
+   * v3.6：柜体可能旋转过 → 中心先过 cabinetPlanFrame */
   const { w: wwMM, h: whMM } = ctxSize();
   const ww = wwMM * SCALE;
   const wh = whMM * SCALE;
   const wid = wallIdOf(cb);
+  const fr = cabinetPlanFrame(cb);
+  const q = fr.place(px / SCALE, pz / SCALE);
   const x0 = cb.x * SCALE - ww / 2;
   const y0 = wh - (cb.y + cb.h) * SCALE;
-  const wp = toWorld(wid, x0 + px, y0 + py, pz);
+  const wp = toWorld(wid, x0 + q.u * SCALE, y0 + py, q.v * SCALE);
   /* 存原始 w/h/d + 旋转角：轮廓线框随之旋转（贴合物体），
      快捷条锚点按旋转后的 8 个角点投影。中心点不变，拾取口径不变。 */
   decorBounds.set(d.did, {
     cx: wp.x, cy: wp.y, cz: wp.z,
-    w: dw, h: dh, d: dd, rot: rot + rotOf(wid),
+    w: dw, h: dh, d: dd, rot: rot + rotOf(wid) - fr.rad,
   });
 }
 
@@ -1091,11 +1137,14 @@ function registerCellBounds(cb, c, i) {
   const x0 = cb.x * SCALE - ww / 2;
   const y0 = wh - (cb.y + cb.h) * SCALE;
   const wid = wallIdOf(cb);
-  const wp = toWorld(wid, x0 + (c.x + c.w / 2) * SCALE, y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, D / 2);
+  /* v3.6：面板跟着柜体一起转 */
+  const fr = cabinetPlanFrame(cb);
+  const q = fr.place(c.x + c.w / 2, cb.d / 2);
+  const wp = toWorld(wid, x0 + q.u * SCALE, y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, q.v * SCALE);
   cellBounds.set(`${cb.id}:${i}`, {
     cx: wp.x, cy: wp.y, cz: wp.z,
     w: c.w * SCALE, h: c.h * SCALE, d: D,
-    rot: rotOf(wid),
+    rot: rotOf(wid) - fr.rad,
   });
 }
 
@@ -1115,9 +1164,12 @@ function boundsOf(kind, id, extra) {
   const x0 = cb.x * SCALE - ww / 2;
   const y0 = wh - (cb.y + cb.h) * SCALE;
   const wid = wallIdOf(cb);
-  const rot = rotOf(wid);
+  /* v3.6：柜体可旋转 —— 包围盒中心过 cabinetPlanFrame，朝向也要减去柜体自转 */
+  const fr = cabinetPlanFrame(cb);
+  const rot = rotOf(wid) - fr.rad;
   if (kind === 'cabinet' || kind === 'divider') {
-    const c = toWorld(wid, x0 + W / 2, y0 + body.bottom * SCALE + bH / 2, D / 2);
+    const c2 = fr.place(fr.cx, fr.cy);
+    const c = toWorld(wid, x0 + c2.u * SCALE, y0 + body.bottom * SCALE + bH / 2, c2.v * SCALE);
     return {
       cx: c.x, cy: c.y, cz: c.z,
       w: W + 0.02, h: bH + 0.02, d: D + 0.02, rot,
@@ -1126,7 +1178,8 @@ function boundsOf(kind, id, extra) {
   if (kind === 'panel') {
     const p = (cb.panels || []).find((k) => k.pid === (extra && extra.pid));
     if (!p) return null;
-    const c = toWorld(wid, x0 + (p.x + p.w / 2) * SCALE, y0 + (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE, D / 2);
+    const c2 = fr.place(p.x + p.w / 2, (Number(cb.d) || 0) / 2);
+    const c = toWorld(wid, x0 + c2.u * SCALE, y0 + (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE, c2.v * SCALE);
     return {
       cx: c.x, cy: c.y, cz: c.z,
       w: p.w * SCALE + 0.02, h: p.h * SCALE + 0.02, d: D + 0.02, rot,
@@ -1355,16 +1408,30 @@ function rebuild() {
       wg.add(edge);
     });
 
-    /* 柜体：背板贴墙（z=0），向 +Z 延伸深度 */
+    /* 柜体：背板贴墙（z=0），向 +Z 延伸深度。
+     * v3.6 柜体旋转：外层 holder 放在「旋转中心」并绕 Y 转 −rotation，
+     * 内层把原点平移到柜体本地 (0,0) —— 柜体内部所有几何公式一字不用改。 */
     roomCabs.filter((cb) => (cb.wallId || firstId) === seg.id).forEach((cb) => {
       if (cb.hidden) return;
       const g = buildCabinet(cb);
+      const fr = cabinetPlanFrame(cb);
       const x0 = cb.x * SCALE - ww / 2;
       const y0 = wh - (cb.y + cb.h) * SCALE;
-      g.position.set(x0, y0, 0);
+      g.position.set(-fr.cx * SCALE, 0, -fr.cy * SCALE);
+      const holder = new THREE.Group();
+      holder.position.set(
+        x0 + (fr.cx + fr.du) * SCALE,
+        y0,
+        (fr.cy + fr.dv) * SCALE,
+      );
+      holder.rotation.y = -fr.rad;
+      holder.userData = { kind: 'cabinetHolder', id: cb.id, wallId: seg.id };
       g.userData = { kind: 'cabinet', id: cb.id, wallId: seg.id };
-      wg.add(g);
-      maxDepth = Math.max(maxDepth, cb.d * SCALE);
+      holder.add(g);
+      wg.add(holder);
+      const e = fr.extent;
+      /* 深度取景要按旋转后的实际进深（90° 时柜深会变成柜宽） */
+      maxDepth = Math.max(maxDepth, Math.max(cb.d, e.v1) * SCALE);
     });
 
     buildSeg = null;
@@ -1599,6 +1666,16 @@ function initScene() {
       return url;
     },
     isReady: () => !!renderer,
+    /* 调试 / 出图：直接设定球面相机（theta 方位角、phi 俯仰、dist 距离）
+     * —— 自动化截图不用靠右键拖拽「蒙」一个角度 */
+    setCam: (o = {}) => {
+      if (!renderer) return null;
+      if (Number.isFinite(Number(o.theta))) view.theta = Number(o.theta);
+      if (Number.isFinite(Number(o.phi))) view.phi = Number(o.phi);
+      if (Number.isFinite(Number(o.dist))) view.dist = Number(o.dist);
+      updateCamera();
+      return { theta: +view.theta.toFixed(3), phi: +view.phi.toFixed(3), dist: +view.dist.toFixed(2) };
+    },
     /* 陈设在画布上的屏幕坐标（自动化测试 / 定位用） */
     screenOfDecor: (cbId, did) => {
       if (!renderer) return null;
@@ -1614,10 +1691,11 @@ function initScene() {
        * 否则投影点会偏，自动化按坐标点击就打不中 */
       const mount = mountOf(cb, d);
       const zBack = decorZOf(cb, d, mount) * SCALE;
+      const q = cabinetPlanFrame(cb).place(d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
       const lp = toWorld(wallIdOf(cb),
-        (cb.x + d.x + d.w / 2) * SCALE - ww / 2,
+        cb.x * SCALE - ww / 2 + q.u * SCALE,
         wh - (cb.y + body.top + d.y + d.h / 2) * SCALE,
-        zBack + dd / 2);
+        q.v * SCALE);
       const v = new THREE.Vector3(lp.x, lp.y, lp.z);
       v.project(camera);
       const el = renderer.domElement;
@@ -1721,6 +1799,22 @@ function initScene() {
           children: m.group.children.length,
         };
       }),
+      /* v3.6：柜体旋转 holder（绕 Y 转 −rotation，枢轴 = footprint 中心） */
+      cabHolders: (() => {
+        const out = [];
+        group.traverse((o) => {
+          if (!o.userData || o.userData.kind !== 'cabinetHolder') return;
+          const p = new THREE.Vector3();
+          o.getWorldPosition(p);
+          out.push({
+            id: o.userData.id,
+            rotY: +o.rotation.y.toFixed(4),
+            deg: Math.round((-o.rotation.y * 180) / Math.PI),
+            pos: [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)],
+          });
+        });
+        return out;
+      })(),
       /* 柜体世界位置（分组后 position 是墙局部坐标 → 这里给世界坐标，回归口径不变）
        * 只取「柜体根 Group」，别把内部带 kind:'cabinet' 的网格也算进来 */
       cabs: (() => {
@@ -1775,6 +1869,35 @@ function initScene() {
       });
       return out;
     },
+    /* 调试：柜体每个网格在「柜体本地坐标」下的包围盒
+     *   本地口径：x = 沿墙 0..cb.w，y = 向上 0..cb.h，z = 深度 0..cb.d（单位 mm）
+     * 用途：验证圆弧柜的封顶 / 踢脚 / 门板有没有穿出平面轮廓（自动化守门） */
+    cabParts: (cbId) => {
+      const out = [];
+      let cg = null;
+      group.traverse((o) => {
+        if (!cg && o.isGroup && o.userData && o.userData.kind === 'cabinet' && o.userData.id === cbId) cg = o;
+      });
+      if (!cg) return out;
+      const inv = new THREE.Matrix4().copy(cg.matrixWorld).invert();
+      const m = new THREE.Matrix4();
+      const b = new THREE.Box3();
+      cg.traverse((o) => {
+        if (!o.isMesh || !o.geometry) return;
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        o.updateWorldMatrix(true, false);
+        m.multiplyMatrices(inv, o.matrixWorld);
+        b.copy(o.geometry.boundingBox).applyMatrix4(m);
+        out.push({
+          kind: (o.userData && o.userData.kind) || 'mesh',
+          m22: (o.userData && o.userData.m22) || null,
+          cell: (o.userData && o.userData.cellIndex) >= 0 ? o.userData.cellIndex : null,
+          geo: o.geometry.type,
+          box: [b.min.x, b.max.x, b.min.y, b.max.y, b.min.z, b.max.z].map((v) => Math.round(v / SCALE)),
+        });
+      });
+      return out;
+    },
   };
   registerThree(api);
   /* 便于自动化回归检查场景状态 */
@@ -1814,8 +1937,10 @@ function decorWorldPos(cb, d) {
   const dd = Math.max(0.004, (d.d || 200) * SCALE);
   const mount = mountOf(cb, d);
   const zBack = decorZOf(cb, d, mount) * SCALE;
-  const p = toWorld(wallIdOf(cb), cb.x * SCALE - ww / 2 + (d.x + d.w / 2) * SCALE,
-    wh - (cb.y + body.top + d.y + d.h / 2) * SCALE, zBack + dd / 2);
+  /* v3.6：柜体可旋转 → 本地 (沿墙, 深度) 过 frame 再换世界 */
+  const q = cabinetPlanFrame(cb).place(d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
+  const p = toWorld(wallIdOf(cb), cb.x * SCALE - ww / 2 + q.u * SCALE,
+    wh - (cb.y + body.top + d.y + d.h / 2) * SCALE, q.v * SCALE);
   return new THREE.Vector3(p.x, p.y, p.z);
 }
 

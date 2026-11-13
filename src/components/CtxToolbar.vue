@@ -62,6 +62,14 @@ function rotate(delta) {
   store.setDecorRotation(cb, sel.value.decorId, delta, { relative: true });
 }
 
+/* 柜体朝向（v3.6）：与属性面板「朝向」同一个 store 字段，绕柜体自身中心转 */
+const cabRot = computed(() => (store.curCabinet ? (Number(store.curCabinet.rotation) || 0) : 0));
+function rotateCab(delta) {
+  const cb = store.curCabinet;
+  if (!cb) return;
+  store.rotateCabinet(cb.id, delta);
+}
+
 /* ---------- 位置：贴在「选中对象的右上角」 ----------
  * 2D：直接量 SVG 里对应 <g data-cab|data-block|data-cell> 的 bbox：
  *     按 mm × 缩放反算会被居中/缩放/离屏影响，量 DOM 最稳。
@@ -194,6 +202,12 @@ onBeforeUnmount(() => {
         <button class="act" @click="split('v')">纵分层</button>
       </template>
       <button v-if="kind === 'cabinet'" class="act" @click="addBlock">＋ 柜体块</button>
+
+      <template v-if="kind === 'cabinet'">
+        <button class="act" title="绕柜体自身中心逆时针旋转 90°" @click="rotateCab(-90)">↶ 90°</button>
+        <button class="act" title="绕柜体自身中心顺时针旋转 90°" @click="rotateCab(90)">↷ 90°</button>
+        <span class="rot-readout" title="当前朝向（度）">{{ cabRot }}°</span>
+      </template>
 
       <template v-if="kind === 'multi'">
         <button class="act" :disabled="multiCabCount < 3" :title="multiCabCount < 3 ? '至少选中 3 个柜体' : '均分柜间空隙'" @click="store.distribute('x')">横向等分</button>

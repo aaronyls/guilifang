@@ -647,3 +647,51 @@ export function cabinetPlanOutline(cb) {
   if (Array.isArray(cb.outline) && cb.outline.length >= 3) return cb.outline;
   return makePlanOutline(cb.w, cb.d, cb.cornerR || {});
 }
+
+/* =============================================================
+ * 柜体平面摆放（v3.6 柜体旋转）
+ *
+ * 柜体本地平面坐标：u = 沿墙（0..w，从 cb.x 起算）、v = 深度（0..d，0 = 墙面）。
+ * 摆放 = 绕「轮廓中心」旋转 rotation 度，再平移，使旋转后的 footprint
+ * 满足两条不变量（2D / 3D / 拾取全都只认这两条，锚点语义不会随角度漂移）：
+ *   u' 的最小值 = 0   →  cb.x 永远是「沿墙左边缘」
+ *   v' 的最小值 = 0   →  柜体永远在墙的内侧，不会埋进墙里
+ *
+ * 于是 90°/270° 的柜子天然表现为「一侧贴墙、向房间深处伸出」（岛柜 / 隔断柜），
+ * 180° 表现为「原地掉头（背朝房间）」，0° 与旧行为完全等价（du=dv=0）。
+ * ============================================================= */
+export function cabinetPlanFrame(cb) {
+  const w = Math.max(1, Number(cb && cb.w) || 0);
+  const d = Math.max(1, Number(cb && cb.d) || 0);
+  const deg = ((Math.round(Number(cb && cb.rotation) || 0) % 360) + 360) % 360;
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = w / 2;
+  const cy = d / 2;
+  /* 旋转后矩形的半宽（沿墙）/ 半深 */
+  const hw = (Math.abs(w * cos) + Math.abs(d * sin)) / 2;
+  const hd = (Math.abs(w * sin) + Math.abs(d * cos)) / 2;
+  const du = hw - cx;
+  const dv = Math.max(0, hd - cy);
+  return {
+    deg, rad, cos, sin, cx, cy, du, dv, w, d,
+    rotated: deg % 360 !== 0,
+    /* 本地 (u,v) → 摆放后（仍在同一个「墙局部」平面坐标系里） */
+    place(u, v) {
+      const a = u - cx;
+      const b = v - cy;
+      return { u: cx + a * cos - b * sin + du, v: cy + a * sin + b * cos + dv };
+    },
+    /* 摆放后 → 本地（逆变换：拾取 / 拖圆角手柄要反算回柜体自己的坐标） */
+    unplace(u2, v2) {
+      const a = u2 - du - cx;
+      const b = v2 - dv - cy;
+      return { u: cx + a * cos + b * sin, v: cy - a * sin + b * cos };
+    },
+    /* 旋转后 footprint 的轴对齐范围（本地 mm，沿墙 0..2hw / 深度 0..2hd） */
+    get extent() {
+      return { u0: 0, u1: 2 * hw, v0: 0, v1: 2 * hd };
+    },
+  };
+}

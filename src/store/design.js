@@ -1065,13 +1065,21 @@ export const useDesignStore = defineStore('design', {
       cb.outline = Array.isArray(outline) && outline.length ? JSON.parse(JSON.stringify(outline)) : null;
       return cb;
     },
-    /* 柜体相对墙面的旋转角（斜接柜 M3 用） */
-    setCabinetRotation(cbId, deg) {
+    /* 柜体朝向：绕自身轮廓中心旋转（v3.6 起成为正式功能，斜接柜/岛柜/隔断柜都靠它）。
+     * 0 = 背板贴墙（默认）；90/270 = 一侧贴墙、向房间深处伸出；180 = 原地掉头。
+     * 锚点口径见 core/cabinet.js 的 cabinetPlanFrame：cb.x 永远是 footprint 沿墙左边缘。 */
+    setCabinetRotation(cbId, deg, opts = {}) {
       const cb = this.cabinetById(cbId);
       if (!cb) return null;
-      this.commit();
+      if (!opts.noCommit) this.commit();
       cb.rotation = ((Math.round(Number(deg) || 0) % 360) + 360) % 360;
       return cb;
+    },
+    /* 相对旋转（快捷条 ↶↷ / Alt+拖拽用）：delta 为正 = 顺时针 */
+    rotateCabinet(cbId, delta = 90, opts = {}) {
+      const cb = this.cabinetById(cbId);
+      if (!cb) return null;
+      return this.setCabinetRotation(cbId, (Number(cb.rotation) || 0) + Number(delta || 0), opts);
     },
     /* M2.1：平面图里拖柜体——可跨墙改归属、沿墙改 x；允许越出墙面（阳角转角柜） */
     moveCabinetInPlan(cbId, target, opts = {}) {

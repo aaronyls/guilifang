@@ -13,7 +13,8 @@ const store = useDesignStore();
 const scrollEl = ref(null);
 
 const is2d = computed(() => store.viewMode === '2d');
-/* M2.3：顶部 Tab 直接切换「2D 立面 / 平面图 / 3D」，不再依赖双击墙或 Esc 退出平面图 */
+/* M2.3：顶部 Tab 直接切换「平面图 / 2D 立面 / 3D」，不再依赖双击墙或 Esc 退出平面图
+ * v3.6：顺序改为「平面图」在最左（平面图是主要上手视图） */
 function switchViewTab(mode) {
   store.viewMode = '2d';
   if (store.canvasMode !== mode) store.setCanvasMode(mode);
@@ -113,11 +114,12 @@ watch(
     <!-- M2.2 用户 #4：画布左上角半透明迷你平面图（2D 下始终显示，含单墙），点击进入平面图 -->
     <MiniPlan v-if="is2d && store.canvasMode !== 'floorplan'" />
 
+    <!-- 用户实测（v3.6）：平面图是主要上手视图，排到最左 -->
     <div class="view-tabs">
-      <button :class="{ active: is2d && store.canvasMode === 'elevation' }"
-        data-role="tab-elevation" @click="switchViewTab('elevation')">2D 立面</button>
       <button :class="{ active: is2d && store.canvasMode === 'floorplan' }"
         data-role="tab-floorplan" @click="switchViewTab('floorplan')">平面图</button>
+      <button :class="{ active: is2d && store.canvasMode === 'elevation' }"
+        data-role="tab-elevation" @click="switchViewTab('elevation')">2D 立面</button>
       <button :class="{ active: !is2d }" data-role="tab-3d"
         @click="store.viewMode = '3d'">3D 效果</button>
     </div>

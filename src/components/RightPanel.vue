@@ -82,6 +82,16 @@ function setGap(key, v) { store.setCabinetGap(cb.value, key, v); }
 /* 收口件 / 封边 / 柜身板材 */
 function setPart(key, v) { store.setPartSpec(cb.value, key, v); }
 
+/* 朝向说明（v3.6）：把角度翻成人话，避免用户只看到一堆数字 */
+const cabFacing = computed(() => {
+  const deg = ((Math.round(Number(cb.value && cb.value.rotation) || 0) % 360) + 360) % 360;
+  if (deg === 0) return '背板贴墙 · 朝房间';
+  if (deg === 180) return '背朝房间 · 掉头';
+  if (deg === 90) return '左侧贴墙 · 向房间伸出';
+  if (deg === 270) return '右侧贴墙 · 向房间伸出';
+  return `斜放 ${deg}°`;
+});
+
 /* 当前柜体的板件与开料汇总 */
 const cabParts = computed(() => (cb.value ? buildParts(cb.value) : []));
 const cabSum = computed(() => summarizeParts(cabParts.value));
@@ -277,6 +287,34 @@ function allHandles(v) {
                   <DimInput :model-value="cb.specs.thick" :min="9" :max="30" :step="1"
                     @change="(v) => { store.commit(); cb.specs.thick = v; }" />
                 </div>
+              </div>
+            </div>
+
+            <!-- 朝向：绕柜体轮廓中心旋转（v3.6）。0=背板贴墙；90/270=一侧贴墙向房间伸出；180=掉头 -->
+            <div class="sec">
+              <h3>朝向</h3>
+              <div class="row">
+                <div class="field"><label>旋转<span class="unit">°</span></label>
+                  <DimInput :model-value="cb.rotation || 0" :min="0" :max="359" :step="15" :integer="true"
+                    @change="(v) => store.setCabinetRotation(cb.id, v)" />
+                </div>
+                <div class="field"><label>摆放</label>
+                  <div class="flat">{{ cabFacing }}</div>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-top: 6px">
+                <el-button v-for="a in [0, 90, 180, 270]" :key="a" size="small"
+                  :type="((cb.rotation || 0) === a) ? 'primary' : ''"
+                  @click="store.setCabinetRotation(cb.id, a)">{{ a }}°</el-button>
+              </div>
+              <div class="btn-row" style="margin-top: 6px">
+                <el-button size="small" title="逆时针转 90°" @click="store.rotateCabinet(cb.id, -90)">↶ 转</el-button>
+                <el-button size="small" title="顺时针转 90°" @click="store.rotateCabinet(cb.id, 90)">↷ 转</el-button>
+                <el-button size="small" @click="store.setCabinetRotation(cb.id, 0)">朝向归零</el-button>
+              </div>
+              <div class="hint">
+                绕柜体自身中心旋转，转完始终贴墙、不会钻进墙里｜
+                2D 平面图会显示 <b>↻角度</b>，3D 里柜体连同内部陈设一起转
               </div>
             </div>
 

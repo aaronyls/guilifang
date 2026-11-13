@@ -7,7 +7,7 @@ import {
 } from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
 import { overlaps, resolvePosition, snapMove } from '../core/geometry.js';
-import { cellIndexAt, panelAt } from '../core/cabinet.js';
+import { cellIndexAt, panelAt, cabinetPlanFrame } from '../core/cabinet.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { TYPE_NAMES } from '../data/index.js';
 import { ElMessage } from 'element-plus';
@@ -315,19 +315,16 @@ function planCornerRadius(cb, corner, pt) {
   const segs = (typeof floorplanSegments === 'function' ? floorplanSegments(store.room) : null) || [];
   const sg = segs.find((s) => s.id === cb.wallId) || segs[0];
   if (!def || !sg) return 0;
-  const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
-  const cos = Math.cos(rot);
-  const sin = Math.sin(rot);
   const along0 = Number(cb.x) || 0;
   const halfT = (Number(sg.t) || 0) / 2;
   const rx = pt.x - sg.x;
   const ry = pt.y - sg.y;
   const along = rx * sg.dx + ry * sg.dy;        // 世界：沿墙分量
   const depth = -rx * sg.dy + ry * sg.dx;       // 世界：法线分量（0 = 墙中线，t/2 = 内表面）
-  const x1 = along - along0;                    // footprint 旋转前的 x'
-  const y1 = depth - halfT;                     // footprint 旋转前的 y'
-  const u = x1 * cos + y1 * sin;                // 柜体局部 x（0..w）
-  const v = -x1 * sin + y1 * cos;               // 柜体局部 y（0..d 深度）
+  /* v3.6：柜体可旋转 → 必须先过 cabinetPlanFrame 的逆变换，回到柜体本地 (u,v) */
+  const q = cabinetPlanFrame(cb).unplace(along - along0, depth - halfT);
+  const u = q.u;                                // 柜体局部 x（0..w）
+  const v = q.v;                                // 柜体局部 y（0..d 深度）
   const w = Math.max(1, Number(cb.w) || 1);
   const d = Math.max(1, Number(cb.d) || 600);
   const proj = ((u - def.cx(w)) * def.sx + (v - def.cy(d)) * def.sy) / Math.SQRT2;

@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.5 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M3 多墙 3D** + **M4 墙体几何修正（首尾贴合/实时尺寸/拖动方向/3D 墙长/新墙朝向）**（M4 交付闭环待做） |
-| 验证水位 | 在线 **764 PASS / 0 FAIL**（22 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ **30（r25 墙体几何修正）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ **13（unit-walljoint）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
-| 接手状态 | 2026-11-11 M1/M2 全系落地；**2026-11-13 完成 M3 多墙 3D**（本轮接手记录见 `docs/迭代准备-多墙体P0开工.md` §15） |
+| 当前版本 | v3.6 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M3 多墙 3D** + **M4 墙体几何修正** + **M5 柜体旋转 / Tab 顺序 / 圆弧柜封顶踢脚**（M4 交付闭环待做） |
+| 验证水位 | 在线 **829 PASS / 0 FAIL**（24 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 30（r25 墙体几何）+ **26（r26 柜体旋转/圆弧封顶踢脚/Tab）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ 13（unit-walljoint）+ **39（unit-cabrot）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
+| 接手状态 | 2026-11-11 M1/M2 全系落地；2026-11-13 完成 **M3 多墙 3D** 与 **M4 墙体几何 5 条修正**、**M5 柜体旋转等 3 条实测**（记录见 `docs/迭代准备-多墙体P0开工.md` §15/§16） |
 
 ---
 
@@ -176,6 +176,24 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - 调试：`__three.debug().wallFrames`（每墙 rotY/pos/尺寸/子节点数）、`__three.debug().wallGroups / wallMeshes`、`__three.debug().cabs`（**世界坐标** + wallId）、`__three.screenOf(wallId, xmm, ymm, zmm)`（局部 mm → 页面坐标，自动化点击用）。
 - 已知取舍：相邻墙的柜体在**转角处会互相侵入**（真实转角柜也是重叠量，M4 做投影面积/干涉时统一处理）；墙盒两端各外扩 `WALL_T`（150mm），L/U 转角不留缺口。
 
+### 4.8 柜体朝向（v3.6）
+
+柜体可以绕自身中心旋转，改变面向。**唯一换算入口 `cabinet.cabinetPlanFrame(cb)`**，2D 平面 / 3D / 拾取 / 包围盒全部走它：
+
+```
+本地 (u = 沿墙 0..w, v = 深度 0..d)  --旋转 rad-->  墙局部平面 (u', v')
+去程 place(u,v) / 回程 unplace(u',v')，两者必须成对使用
+```
+
+- **旋转支点 = 轮廓中心 `(w/2, d/2)`**，转完再平移，使 **u' 最小 = 0、v' 最小 = 0**。
+  ⇒ `cb.x` 永远是 **footprint 沿墙左边缘**；⇒ 柜体永远在墙内侧，**不会转进墙里**。
+- **角度语义**（plan 视角，+ 为顺时针）：`0°` 背板贴墙；`90°/270°` 一侧贴墙、向房间深处伸出（岛柜/隔断柜）；`180°` 原地掉头。
+- 0° 时 `du = dv = 0`，`place` 是恒等映射 ⇒ **与 v3.5 之前逐像素一致**（764 项旧回归零破坏）。
+- **3D**：每个柜体外面多套一层 `holder`（`userData.kind = 'cabinetHolder'`），`holder.rotation.y = −rad`、位置在旋转中心，内层 group 把原点平移回柜体本地 ⇒ `buildCabinet()` 内部所有几何公式一字未改。调试：`__three.debug().cabHolders`。
+- **2D 立面画的是「柜体自己的正视图」**（与平面朝向无关，否则转 90° 就没法编辑内部），左上角有 `↻ 90°` 角标提示；平面图里标签也带角度。
+- 入口：属性面板「基础 › 朝向」（0/90/180/270 + ↶↷ + 归零，附「左侧贴墙/向房间伸出」人话说明）、画布快捷条 `↶ 90° / ↷ 90°`（选中柜体时出现）、store `setCabinetRotation(cbId, deg)` / `rotateCabinet(cbId, delta)`。旋转进 undo 栈。
+- 旋转后 `decor` / `panel` / 单元格的包围盒都按同一 frame 换算，所以选中框、悬停、快捷条锚点不会脱位。
+
 ---
 
 ## 5. 唯一交付物与构建守门
@@ -193,7 +211,7 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
 - **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
-- **门禁合计 764**（22 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3 多墙 3D）+ **30（r25 墙体几何：首尾贴合/实时尺寸/拖动方向/3D 墙长/新墙朝向）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ 36（`unit-frame3d`）+ **13（`unit-walljoint`）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
+- **门禁合计 829**（24 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3 多墙 3D）+ 30（r25 墙体几何）+ **26（r26 柜体旋转 / 圆弧柜封顶踢脚 / Tab 顺序）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ 36（`unit-frame3d`）+ 13（`unit-walljoint`）+ **39（`unit-cabrot` 柜体平面摆放）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
 - **专项清单**：`regression25-m4`（30：首尾贴合/共线不裁/拖拽实时伸缩与尺寸/3D 墙长墙厚/竖向拖动方向/新墙同空间）、`unit-walljoint`（13：接头裁剪量/共线/极短墙/脏数据）、`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
@@ -243,6 +261,13 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
 - **墙体首尾贴合**（M4）：平面图的墙是「以中心线为轴、宽=墙厚」的带子，转角处两条带子会交叉重叠。`geometry.wallJointTrims` 让非共线相接的两面墙各缩回「对方墙厚/2」，只影响**显示**：`wall.length` 永远是中心线真实长度（尺寸标注/报价不受影响），共线相接不裁剪。
 - **3D 墙体按真实尺寸**（M4）：墙盒长度 = `wall.length`、厚度 = `wall.thickness`（默认 120mm，不再是常量 150）。因为墙身整个在室内面之后，L 角两面墙在中心线处天然贴合，不需要 2D 那种裁剪。
 - **新增墙体的朝向**（M4）：`addWallFromPoint` 在 4 个候选（±90° × 从端点出发/终止于端点）里按「内法线最朝向已有柜子重心」择优，保证新墙上的柜子与已有柜子在同一空间（旧实现从起点续接会把室内侧翻到房间外）。
+- **旋转柜体在立面里仍是自己的正视图**（v3.6）：2D 立面按 `cells` 画柜体正面，不按平面朝向投影（转 90° 也照样编辑内部分格），左上角 `↻ 90°` 角标 + 平面图标签「↻90°」作为提示。要看真实朝向请用平面图或 3D。
+- **旋转柜体的「深度」会变成沿墙宽度**（v3.6）：90°/270° 时 footprint = `d × w`（如 1800×600 的衣柜转 90° 后沿墙占 600、进深 1800），这是物理事实；夹取/取景都按旋转后的实际包围盒算。
+- **顶部 Tab 顺序**（v3.6）：**平面图 / 2D 立面 / 3D 效果**（平面图在最左，它是主要上手视图）。
+- **圆弧柜的顶封板 / 踢脚板 / 底座跟轮廓走**（v3.6）：`useShell`（有圆角）时这三件不再是「方块 + 直板」，而是
+  `planRingShape()` 生成的**环形截面挤出**（外轮廓 + 内缩一个板厚的孔）：
+  顶封板 `inset=0`、踢脚板 `inset=max(2, plinthBack)`、底座 = 柜身壳体的板带按 `botGap` 再挤一次。
+  矩形柜（无圆角）仍走原来的 box 路径，行为不变。
 
 ---
 
@@ -292,10 +317,21 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
   - **3D 墙按真实尺寸**：墙盒长度 = `wall.length`、厚度 = `wall.thickness`（120），不再两端各外扩 150mm、不再固定 150 厚；
   - **新墙朝向**：`addWallFromPoint` 4 候选按「内法线朝向已有柜子重心」择优，新墙柜子与已有柜子同处一个空间；
   - 新增 `qa/regression25-m4.mjs`（30）+ `qa/unit-walljoint.mjs`（13）；离线包 6,946,728 B / 自检 14 项 ✓。
+- **M5 三条实测**（2026-11-13，用户反馈）：
+  - **柜体旋转**：新增 `cabinet.cabinetPlanFrame`（绕轮廓中心旋转 + 贴墙归位，`cb.x` 恒为沿墙左边缘）；
+    3D 每个柜体套 `cabinetHolder`（`rotation.y = −rad`，内部几何零改动）；`boundsOf / registerDecorBounds /
+    registerCellBounds / decorWorldPos / screenOfDecor` 全部接 frame；属性面板「朝向」+ 快捷条 ↶↷ + `rotateCabinet`；
+    平面图标签与立面左上角都显示 `↻ N°`；
+  - **顶部 Tab 顺序**：平面图排到最左（`平面图 / 2D 立面 / 3D 效果`）；
+  - **圆弧柜封顶 + 踢脚**：新增 `planRingShape()` 环形截面挤出，`useShell` 时顶封板（inset 0）、踢脚板
+    （inset = max(2, plinthBack)）、底座（柜身板带按 botGap 再挤一次）全部跟着圆弧走；矩形柜仍走原 box 路径；
+  - 新增 `qa/regression26-m5.mjs`（26）+ `qa/unit-cabrot.mjs`（39）；门禁 **829 / 0**。
 
 ### 待实施（M4 + 后续批）
 
 1. **M4 交付闭环**：三视图/方案包升级为「平面图 + 各墙面展开立面 + 3D」，转角柜标圆弧半径 `R`；投影面积改「全部柜体 outline 投影并集」（`outlineUnionArea` 已就绪）；多墙投影面积统一到平面坐标取并集（D5，转角柜跨墙只算一次）。
+   - ⚠️ 投影面积与开料单要按 **`cabinetPlanFrame` 旋转后的 footprint** 算（旋转柜的沿墙/进深已互换），别再用 `cb.w × cb.d` 反推位置。
+   - 旋转柜在「各墙面展开立面」里画哪一面，需要产品定义（当前 2D 立面一律画柜体自身正视图）。
 2. 后续批：R2 场景预设/柜内布局生成、R3 门板样式库/视角预设、R4 方案体检。
 
 > 交接资料：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告 + M1/M2/M3 完成记录）。M2 按 D2/D4/D6 推荐值落地；**M3 已让 3D 完整支持 L/U 型多墙**，异形柜按平面轮廓挤出。转角处相邻柜体仍会互相侵入（尚未做干涉裁剪/吸附对齐），属 M4 一起解决的范围。
@@ -333,8 +369,9 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （764 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 30 r25 + 127 单测 + 36 frame3d + 13 walljoint；
-      r21~r25 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
+   （829 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 30 r25 + 26 r26
+      + 127 单测 + 36 frame3d + 13 walljoint + 39 cabrot；
+      r21~r26 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

@@ -171,6 +171,9 @@ async (page) => {
     const pt = t.screenOf(arg.w2.id, cb2.x + cb2.w / 2, cb2.y + cb2.h / 2, cb2.d * 0.5);
     return { ok: true, activeId: s.activeWallId, found: !!found, foundWall: found && found.wallId, pt, cb2Id: cb2.id };
   }, multi);
+  /* 切活动墙会换掉右侧属性面板（内容高度不同）→ 画布尺寸变，
+   * 投影点必须等布局稳定后再算，否则点会偏 */
+  await page.waitForTimeout(600);
   ok('G5.1 活动墙不是柜体所在墙时，cabinetById 仍能查到（跨墙查找）',
     gOk(g5) && g5.activeId === multi.w1.id && g5.found === true && g5.foundWall === multi.w2.id,
     gErr(g5) || show(g5));
@@ -239,11 +242,15 @@ async (page) => {
     gOk(afterDrag) && Math.abs(afterDrag.y - before.y) <= 60, `${before && before.y} → ${afterDrag && afterDrag.y}`);
 
   /* ================= G7 3D 点墙切活动墙 ================= */
+  await run((arg) => {
+    window.__design.selectWall(arg.w2.id);
+    return { ok: true };
+  }, multi);
+  await page.waitForTimeout(600);
   const g7 = await run((arg) => {
     const s = window.__design;
     const w1 = s.room.walls.find((w) => w.id === arg.w1.id);
-    s.selectWall(arg.w2.id);
-    /* 取墙 1 靠左的一段（避开柜体）投影点 */
+    /* 取墙 1 靠左的一段（避开柜体）投影点 —— 布局已稳定，算完立刻点 */
     const pt = window.__three.screenOf(w1.id, 3000, 1400, 0);
     return { ok: true, pt, activeBefore: s.activeWallId, w1Id: w1.id };
   }, multi);

@@ -1,6 +1,6 @@
 ﻿import { S, PAD } from './constants.js';
 import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
-import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell, cabinetPlanOutline } from './cabinet.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell, cabinetPlanOutline, cabinetPlanFrame } from './cabinet.js';
 import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
@@ -707,6 +707,23 @@ export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
   wall.blocks.forEach((b) => { s += `<g data-block="${b.id}">${drawBlock(b, cText, selection, opts.hover)}</g>`; });
   wall.cabinets.forEach((cb) => { s += `<g data-cab="${cb.id}">${drawCabinet(cb, colors, selection, styleIdx, opts)}</g>`; });
 
+  /* v3.6：旋转过的柜体在立面上打个角度角标。
+   * 立面画的一直是「柜体自己的正视图」（否则旋转 90° 后没法编辑内部），
+   * 角标避免用户以为「转了但立面没变」是 bug。画在 data-cab 之外，
+   * 免得影响快捷条量包围盒。 */
+  wall.cabinets.forEach((cb) => {
+    const deg = ((Math.round(Number(cb.rotation) || 0) % 360) + 360) % 360;
+    if (!deg || cb.hidden) return;
+    const bx = (Number(cb.x) || 0) * S;
+    const by = (Number(cb.y) || 0) * S;
+    const label = `↻ ${deg}°`;
+    const bw = label.length * 7.2 + 10;
+    s += `<g data-cab-rot="${escXml(cb.id)}" style="pointer-events:none">`
+      + `<rect x="${r2(bx + 3)}" y="${r2(by + 3)}" width="${r2(bw)}" height="15" rx="7" fill="${SELECT_COLOR}" opacity="0.92"/>`
+      + `<text x="${r2(bx + 8)}" y="${r2(by + 13.5)}" font-size="10" fill="#ffffff">${escXml(label)}</text>`
+      + `</g>`;
+  });
+
   /* 拖动吸附参考线（画在最上层，贯穿整面墙） */
   if (Array.isArray(opts.snapLines) && opts.snapLines.length) {
     const cSnap = '#ff3d7f';
@@ -821,17 +838,15 @@ function planLocalToWorld(sg, along0, u, v) {
   };
 }
 
-/* 柜体平面轮廓 → 世界坐标点列（沿墙 x、深度 y；cornerR 圆角按采样折线展开） */
+/* 柜体平面轮廓 → 世界坐标点列（沿墙 x、深度 y；cornerR 圆角按采样折线展开）
+ * v3.6：轮廓先过 cabinetPlanFrame（绕轮廓中心旋转 + 贴墙归位），2D/3D/拾取同一口径 */
 function planOutlineWorld(sg, cb) {
   const outline = cabinetPlanOutline(cb);
-  const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
-  const cos = Math.cos(rot);
-  const sin = Math.sin(rot);
+  const fr = cabinetPlanFrame(cb);
   const along0 = Number(cb.x) || 0;
   return outlinePoints(outline).map((p) => {
-    const lu = p.x * cos - p.y * sin;
-    const lv = p.x * sin + p.y * cos;
-    return planLocalToWorld(sg, along0, lu, lv);
+    const q = fr.place(p.x, p.y);
+    return planLocalToWorld(sg, along0, q.u, q.v);
   });
 }
 
@@ -918,16 +933,19 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     const sel = selCabId === cb.id;
     s += `<g data-cab="${escXml(cb.id)}">`;
     s += `<polygon points="${pts}" fill="${cCab}" fill-opacity="${cb.hidden ? 0.35 : 0.95}" stroke="${sel ? cSel : cCabLine}" stroke-width="${sel ? 60 : 18}"/>`;
-    s += `<text x="${r2((Math.min(...xs) + Math.max(...xs)) / 2)}" y="${r2((Math.min(...ys) + Math.max(...ys)) / 2 + 34)}" text-anchor="middle" font-size="96" fill="${sel ? cSel : cText}" style="pointer-events:none">${escXml(cb.name || '')}</text>`;
+    const rotDeg = ((Math.round(Number(cb.rotation) || 0) % 360) + 360) % 360;
+    const cabLabel = rotDeg ? `${cb.name || ''} ↻${rotDeg}°` : (cb.name || '');
+    s += `<text x="${r2((Math.min(...xs) + Math.max(...xs)) / 2)}" y="${r2((Math.min(...ys) + Math.max(...ys)) / 2 + 34)}" text-anchor="middle" font-size="96" fill="${sel ? cSel : cText}" style="pointer-events:none">${escXml(cabLabel)}</text>`;
     /* M2.2：选中柜体 → 平面图里直接拖「前侧两角」做圆角（贴墙侧 tl/tr 由 store 拒绝） */
     if (sel) {
       const along0 = Number(cb.x) || 0;
       const cw = Number(cb.w) || 0;
       const cd = Number(cb.d) || 0;
-      const rot = ((Number(cb.rotation) || 0) * Math.PI) / 180;
-      const cos = Math.cos(rot);
-      const sin = Math.sin(rot);
-      const cornerWorld = (u, v) => planLocalToWorld(sg, along0, u * cos - v * sin, u * sin + v * cos);
+      const fr = cabinetPlanFrame(cb);
+      const cornerWorld = (u, v) => {
+        const q = fr.place(u, v);
+        return planLocalToWorld(sg, along0, q.u, q.v);
+      };
       const cr = (cb.cornerR && typeof cb.cornerR === 'object') ? cb.cornerR : {};
       [['br', cw, cd], ['bl', 0, cd]].forEach(([id, u, v]) => {
         const cp = cornerWorld(u, v);
