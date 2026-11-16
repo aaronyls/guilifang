@@ -4,7 +4,7 @@ import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
-import { outlinePoints } from '../core/geometry.js';
+import { outlinePoints, wallJointEnds } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -1105,6 +1105,24 @@ let outlineRoot = null;
 const decorBounds = new Map();   // decorId -> {cx, cy, cz, w, h, d, rot}
 const cellBounds = new Map();    // `${cabId}:${cellIndex}` -> {...}
 
+/* v3.7：柜体本地平面 (uMM, vMM) → 墙局部坐标
+ *   u = cb.x + 沿墙偏移（mm）；z = 深度（mm，正 = 墙面外，负 = 翻到墙背面之后）
+ *   同时处理「柜体旋转」与「所在面 side」（反面 = 绕竖直轴转 180°：
+ *   沿墙坐标镜像到同一占位区间、深度走 −z） */
+function cabPlanToWall(cb, uMM, vMM) {
+  const fr = cabinetPlanFrame(cb);
+  const side = Number(cb.side) < 0 ? -1 : 1;
+  const q = fr.place(uMM, vMM);
+  const uu = side > 0 ? q.u : fr.extent.u1 - q.u;
+  const twMM = maxWallTW() / SCALE;
+  return {
+    u: (Number(cb.x) || 0) + uu,
+    z: side > 0 ? q.v : -(twMM + q.v),
+    side,
+    rad: fr.rad,
+  };
+}
+
 /** 给装饰品登记世界包围盒（装饰品在 buildCabinet 里逐个建好时调用）
  *  M3：局部包围盒中心过墙变换 → 世界；rot = 墙角度 + 陈设朝向 */
 function registerDecorBounds(cb, d, px, py, pz, dw, dh, dd, rot = 0) {
@@ -1114,16 +1132,14 @@ function registerDecorBounds(cb, d, px, py, pz, dw, dh, dd, rot = 0) {
   const ww = wwMM * SCALE;
   const wh = whMM * SCALE;
   const wid = wallIdOf(cb);
-  const fr = cabinetPlanFrame(cb);
-  const q = fr.place(px / SCALE, pz / SCALE);
-  const x0 = cb.x * SCALE - ww / 2;
+  const m = cabPlanToWall(cb, px / SCALE, pz / SCALE);
   const y0 = wh - (cb.y + cb.h) * SCALE;
-  const wp = toWorld(wid, x0 + q.u * SCALE, y0 + py, q.v * SCALE);
+  const wp = toWorld(wid, m.u * SCALE - ww / 2, y0 + py, m.z * SCALE);
   /* 存原始 w/h/d + 旋转角：轮廓线框随之旋转（贴合物体），
      快捷条锚点按旋转后的 8 个角点投影。中心点不变，拾取口径不变。 */
   decorBounds.set(d.did, {
     cx: wp.x, cy: wp.y, cz: wp.z,
-    w: dw, h: dh, d: dd, rot: rot + rotOf(wid) - fr.rad,
+    w: dw, h: dh, d: dd, rot: rot + rotOf(wid) - m.rad + (m.side < 0 ? Math.PI : 0),
   });
 }
 
@@ -1137,14 +1153,13 @@ function registerCellBounds(cb, c, i) {
   const x0 = cb.x * SCALE - ww / 2;
   const y0 = wh - (cb.y + cb.h) * SCALE;
   const wid = wallIdOf(cb);
-  /* v3.6：面板跟着柜体一起转 */
-  const fr = cabinetPlanFrame(cb);
-  const q = fr.place(c.x + c.w / 2, cb.d / 2);
-  const wp = toWorld(wid, x0 + q.u * SCALE, y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, q.v * SCALE);
+  /* v3.6：面板跟着柜体一起转；v3.7：也要跟着换面 */
+  const m = cabPlanToWall(cb, c.x + c.w / 2, cb.d / 2);
+  const wp = toWorld(wid, m.u * SCALE - ww / 2, y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, m.z * SCALE);
   cellBounds.set(`${cb.id}:${i}`, {
     cx: wp.x, cy: wp.y, cz: wp.z,
     w: c.w * SCALE, h: c.h * SCALE, d: D,
-    rot: rotOf(wid) - fr.rad,
+    rot: rotOf(wid) - m.rad + (m.side < 0 ? Math.PI : 0),
   });
 }
 
@@ -1164,12 +1179,13 @@ function boundsOf(kind, id, extra) {
   const x0 = cb.x * SCALE - ww / 2;
   const y0 = wh - (cb.y + cb.h) * SCALE;
   const wid = wallIdOf(cb);
-  /* v3.6：柜体可旋转 —— 包围盒中心过 cabinetPlanFrame，朝向也要减去柜体自转 */
-  const fr = cabinetPlanFrame(cb);
-  const rot = rotOf(wid) - fr.rad;
+  /* v3.6：柜体可旋转 —— 包围盒中心过 cabinetPlanFrame，朝向也要减去柜体自转
+   * v3.7：柜体可能贴在墙的另一面 → 中心过 cabPlanToWall，朝向再加 180° */
+  const m0 = cabPlanToWall(cb, 0, 0);
+  const rot = rotOf(wid) - m0.rad + (m0.side < 0 ? Math.PI : 0);
   if (kind === 'cabinet' || kind === 'divider') {
-    const c2 = fr.place(fr.cx, fr.cy);
-    const c = toWorld(wid, x0 + c2.u * SCALE, y0 + body.bottom * SCALE + bH / 2, c2.v * SCALE);
+    const mc = cabPlanToWall(cb, cabinetPlanFrame(cb).cx, cabinetPlanFrame(cb).cy);
+    const c = toWorld(wid, mc.u * SCALE - ww / 2, y0 + body.bottom * SCALE + bH / 2, mc.z * SCALE);
     return {
       cx: c.x, cy: c.y, cz: c.z,
       w: W + 0.02, h: bH + 0.02, d: D + 0.02, rot,
@@ -1178,8 +1194,8 @@ function boundsOf(kind, id, extra) {
   if (kind === 'panel') {
     const p = (cb.panels || []).find((k) => k.pid === (extra && extra.pid));
     if (!p) return null;
-    const c2 = fr.place(p.x + p.w / 2, (Number(cb.d) || 0) / 2);
-    const c = toWorld(wid, x0 + c2.u * SCALE, y0 + (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE, c2.v * SCALE);
+    const mp = cabPlanToWall(cb, p.x + p.w / 2, (Number(cb.d) || 0) / 2);
+    const c = toWorld(wid, mp.u * SCALE - ww / 2, y0 + (body.bottom + body.oh) * SCALE - (p.y + p.h / 2) * SCALE, mp.z * SCALE);
     return {
       cx: c.x, cy: c.y, cz: c.z,
       w: p.w * SCALE + 0.02, h: p.h * SCALE + 0.02, d: D + 0.02, rot,
@@ -1311,9 +1327,13 @@ function updateAnchor() {
 }
 
 /* ---------------- 场景重建 ---------------- */
+let rebuildCount = 0;   // 调试：重建次数（排查「数据变了但 3D 没动」）
 function rebuild() {
   if (!THREE || !group) return;
   rebuildQueued = false;
+  if (rebuildRaf) { cancelAnimationFrame(rebuildRaf); rebuildRaf = 0; }
+  if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = 0; }
+  rebuildCount++;
   clearGroup();
   ensureStaticMats();
   /* 旧占位项指向的是上一帧已被 clearGroup 摘掉的对象；
@@ -1377,6 +1397,17 @@ function rebuild() {
       wallEdge.position.set(0, wh / 2, -wallTW / 2);
       wallEdge.userData = { kind: 'wall', wallId: seg.id };
       wg.add(wallEdge);
+
+      /* v3.7：接头墙柱 —— 在接头端向外延伸「墙厚/2 × 墙厚」的一小段。
+       * 两面等厚墙 90° 相交时，两段并集正好是一个「墙厚 × 墙厚」的方柱，
+       * 于是墙可以按输入长度整段画满，不用互相扣长度。 */
+      const je = wallJointEnds(roomWalls(), seg.id);
+      const half = wallTW / 2;
+      [['s', -1], ['e', 1]].forEach(([k, dir]) => {
+        if (!je[k]) return;
+        const capX = dir > 0 ? ww / 2 + half / 2 : -ww / 2 - half / 2;
+        addBox(wg, half, wh, wallTW, capX, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wallJoint', wallId: seg.id });
+      });
     }
 
     /* 墙脚基准线 */
@@ -1415,16 +1446,22 @@ function rebuild() {
       if (cb.hidden) return;
       const g = buildCabinet(cb);
       const fr = cabinetPlanFrame(cb);
+      const side = Number(cb.side) < 0 ? -1 : 1;
       const x0 = cb.x * SCALE - ww / 2;
       const y0 = wh - (cb.y + cb.h) * SCALE;
       g.position.set(-fr.cx * SCALE, 0, -fr.cy * SCALE);
+      /* 旋转中心（+侧口径）→ 反面镜像到同一条沿墙占位区间 */
+      const ctr = fr.place(fr.cx, fr.cy);
+      const cU = side > 0 ? ctr.u : fr.extent.u1 - ctr.u;
+      const tw = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
       const holder = new THREE.Group();
       holder.position.set(
-        x0 + (fr.cx + fr.du) * SCALE,
+        x0 + cU * SCALE,
         y0,
-        (fr.cy + fr.dv) * SCALE,
+        side > 0 ? ctr.v * SCALE : -tw - ctr.v * SCALE,
       );
-      holder.rotation.y = -fr.rad;
+      /* 反面 = 再绕 Y 转 180°（整块掉头），门/内部陈设跟着转，不镜像 */
+      holder.rotation.y = side > 0 ? -fr.rad : Math.PI - fr.rad;
       holder.userData = { kind: 'cabinetHolder', id: cb.id, wallId: seg.id };
       g.userData = { kind: 'cabinet', id: cb.id, wallId: seg.id };
       holder.add(g);
@@ -1502,10 +1539,24 @@ function fitDistance(ww, wh, maxDepth) {
   return Math.max(12, (needH / Math.tan(fovV / 2)) * 1.18);
 }
 
+/* 重建调度：rAF 合并同一帧内的多次变更 + **setTimeout 兜底**。
+ * 只挂 rAF 会有个真实的坑：切到 2D 再切回 3D、或标签页在后台时，
+ * rAF 可能长时间不回调（headless 合成器停顿也复现过）—— 于是
+ * 「数据变了但 3D 不动」，而 rebuildQueued 永远卡 true，后续重建全部免疫。
+ * 两个都排上，谁先到谁执行，执行时把另一个取消。 */
+let rebuildRaf = 0;
+let rebuildTimer = 0;
+function runQueuedRebuild() {
+  if (rebuildRaf) { cancelAnimationFrame(rebuildRaf); rebuildRaf = 0; }
+  if (rebuildTimer) { clearTimeout(rebuildTimer); rebuildTimer = 0; }
+  if (disposed) { rebuildQueued = false; return; }
+  rebuild();
+}
 function queueRebuild() {
   if (rebuildQueued) return;
   rebuildQueued = true;
-  requestAnimationFrame(() => { if (!disposed) rebuild(); });
+  rebuildRaf = requestAnimationFrame(runQueuedRebuild);
+  rebuildTimer = setTimeout(runQueuedRebuild, 80);
 }
 
 /* ---------------- 相机 ---------------- */
@@ -1691,11 +1742,11 @@ function initScene() {
        * 否则投影点会偏，自动化按坐标点击就打不中 */
       const mount = mountOf(cb, d);
       const zBack = decorZOf(cb, d, mount) * SCALE;
-      const q = cabinetPlanFrame(cb).place(d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
+      const m = cabPlanToWall(cb, d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
       const lp = toWorld(wallIdOf(cb),
-        cb.x * SCALE - ww / 2 + q.u * SCALE,
+        m.u * SCALE - ww / 2,
         wh - (cb.y + body.top + d.y + d.h / 2) * SCALE,
-        q.v * SCALE);
+        m.z * SCALE);
       const v = new THREE.Vector3(lp.x, lp.y, lp.z);
       v.project(camera);
       const el = renderer.domElement;
@@ -1773,6 +1824,9 @@ function initScene() {
       exposure: renderer.toneMappingExposure,
       size: [renderer.domElement.clientWidth, renderer.domElement.clientHeight],
       children: group.children.length,
+      rebuilds: rebuildCount,
+      roomWatchHits,
+      queued: rebuildQueued,
       mesh: (() => { let n = 0; group.traverse((o) => { if (o.isMesh) n++; }); return n; })(),
       decorMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'decor') n++; }); return n; })(),
       /* 回转体数量：花瓶/水壶/台灯/果盘/花盆这些不该再是圆柱 */
@@ -1833,6 +1887,8 @@ function initScene() {
       wallVisible: !!store.showWall3d,
       /* M3：实体墙面网格数（每面墙一块，墙体显隐开关的守门断言） */
       wallMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wall') n++; }); return n; })(),
+      /* v3.7：接头墙柱网格数（与实体墙分开计） */
+      jointMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wallJoint') n++; }); return n; })(),
       wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
       bg: scene && scene.background ? '#' + scene.background.getHexString() : null,
@@ -1937,10 +1993,10 @@ function decorWorldPos(cb, d) {
   const dd = Math.max(0.004, (d.d || 200) * SCALE);
   const mount = mountOf(cb, d);
   const zBack = decorZOf(cb, d, mount) * SCALE;
-  /* v3.6：柜体可旋转 → 本地 (沿墙, 深度) 过 frame 再换世界 */
-  const q = cabinetPlanFrame(cb).place(d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
-  const p = toWorld(wallIdOf(cb), cb.x * SCALE - ww / 2 + q.u * SCALE,
-    wh - (cb.y + body.top + d.y + d.h / 2) * SCALE, q.v * SCALE);
+  /* v3.6/v3.7：柜体可旋转、可换面 → 本地 (沿墙, 深度) 过 cabPlanToWall 再换世界 */
+  const m = cabPlanToWall(cb, d.x + d.w / 2, zBack / SCALE + dd / SCALE / 2);
+  const p = toWorld(wallIdOf(cb), m.u * SCALE - ww / 2,
+    wh - (cb.y + body.top + d.y + d.h / 2) * SCALE, m.z * SCALE);
   return new THREE.Vector3(p.x, p.y, p.z);
 }
 
@@ -2227,7 +2283,8 @@ watch(() => store.theme, () => {
 });
 /* 监听 room（而不是 store.wall）：多墙下 wall 是每次新建的合成视图，
  * 深监听会因为「引用永远不等」而在无关变更时反复重建（见交接报告 §11.4）。 */
-watch(() => store.room, () => queueRebuild(), { deep: true });
+let roomWatchHits = 0;   // 调试：room 深监听命中次数
+watch(() => store.room, () => { roomWatchHits++; queueRebuild(); }, { deep: true });
 /* 墙体显隐是 store 顶层状态，不在 wall 里 —— 不单独监听就得切视图才刷新 */
 watch(() => store.showWall3d, () => queueRebuild());
 /* 门板 / 抽面 / 翻门显隐：showDoors 也是 store 顶层状态，

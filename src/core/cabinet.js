@@ -629,14 +629,28 @@ const PLAN_CORNERS = ['tl', 'tr', 'br', 'bl'];
 export function makePlanOutline(w, d, radii = {}) {
   const W = Math.max(1, Math.round(Number(w) || 0));
   const D = Math.max(1, Math.round(Number(d) || 0));
-  const maxR = Math.max(0, Math.min(W, D) / 2 - 10);
-  const clampR = (v) => Math.max(0, Math.min(maxR, Math.round(Number(v) || 0)));
+  /* v3.7：半径上限放到「短边长度」= 四分之一圆弧（原来卡在 min/2−10，用户反馈弧度太小）。
+   * 只剩两条几何约束：
+   *   ① 单个角半径 ≤ min(W, D)
+   *   ② 同一条边两端的半径之和 ≤ 该边长（否则两段弧会互相吃掉）
+   * 边的配对：tl-tr = 背边(W) / tr-br = 右边(D) / br-bl = 前边(W) / bl-tl = 左边(D) */
+  const r = PLAN_CORNERS.map((k) => {
+    const v = Math.max(0, Math.round(Number(radii && radii[k]) || 0));
+    return Math.min(v, Math.min(W, D));
+  });
+  [[0, 1, W], [1, 2, D], [2, 3, W], [3, 0, D]].forEach(([i, j, len]) => {
+    const sum = r[i] + r[j];
+    if (sum > len && sum > 0) {
+      const k = len / sum;
+      r[i] = Math.floor(r[i] * k);
+      r[j] = Math.floor(r[j] * k);
+    }
+  });
   const pts = [
     { x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: D }, { x: 0, y: D },
   ];
   PLAN_CORNERS.forEach((k, i) => {
-    const r = clampR(radii && radii[k]);
-    if (r > 0) pts[i].r = r;
+    if (r[i] > 0) pts[i].r = r[i];
   });
   return pts;
 }

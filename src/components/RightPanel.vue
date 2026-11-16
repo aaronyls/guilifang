@@ -250,6 +250,14 @@ function allHandles(v) {
             <div class="field"><label>位置</label>
               <div class="flat">x {{ store.curBlock.x }} · y {{ store.curBlock.y }} mm（拖拽可调）</div>
             </div>
+            <!-- v3.7：墙有两个面 -->
+            <div class="field"><label>所在面</label>
+              <el-radio-group :model-value="store.curBlock.side || 1"
+                @change="(v) => store.setObjectSide('block', store.curBlock.id, v)">
+                <el-radio-button :value="1">正面</el-radio-button>
+                <el-radio-button :value="-1">背面</el-radio-button>
+              </el-radio-group>
+            </div>
 
           </div>
         </template>
@@ -293,6 +301,15 @@ function allHandles(v) {
             <!-- 朝向：绕柜体轮廓中心旋转（v3.6）。0=背板贴墙；90/270=一侧贴墙向房间伸出；180=掉头 -->
             <div class="sec">
               <h3>朝向</h3>
+              <!-- v3.7：一面墙两个面 —— 柜子可以挂在任意一面 -->
+              <div class="field"><label>所在面</label>
+                <el-radio-group :model-value="cb.side || 1"
+                  @change="(v) => store.setObjectSide('cabinet', cb.id, v)">
+                  <el-radio-button :value="1">正面</el-radio-button>
+                  <el-radio-button :value="-1">背面</el-radio-button>
+                </el-radio-group>
+                <div class="hint">平面图里把柜子拖到墙的另一侧，也会自动换面</div>
+              </div>
               <div class="row">
                 <div class="field"><label>旋转<span class="unit">°</span></label>
                   <DimInput :model-value="cb.rotation || 0" :min="0" :max="359" :step="15" :integer="true"

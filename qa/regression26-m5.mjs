@@ -46,8 +46,9 @@ async (page) => {
     const btns = [...document.querySelectorAll('.view-tabs button')];
     return { ok: true, labels: btns.map((b) => b.textContent.trim()), roles: btns.map((b) => b.getAttribute('data-role')) };
   });
-  ok('G1.1 Tab 顺序 = 平面图 / 2D 立面 / 3D 效果',
-    gOk(g1) && JSON.stringify(g1.labels) === JSON.stringify(['平面图', '2D 立面', '3D 效果']), show(g1 && g1.labels));
+  /* v3.7：2D 立面已移除 → 只剩「平面图 / 3D 效果」 */
+  ok('G1.1 Tab = 平面图 / 3D 效果（2D 立面已移除）',
+    gOk(g1) && JSON.stringify(g1.labels) === JSON.stringify(['平面图', '3D 效果']), show(g1 && g1.labels));
   ok('G1.2 最左按钮是平面图（data-role=tab-floorplan）',
     gOk(g1) && g1.roles[0] === 'tab-floorplan', show(g1 && g1.roles));
   /* 点最左按钮能进平面图 */

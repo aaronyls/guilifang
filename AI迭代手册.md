@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.6 = v3.0 R1/R1+ + **M1 多墙数据地基** + **M2 平面图/异形轮廓** + **M3 多墙 3D** + **M4 墙体几何修正** + **M5 柜体旋转 / Tab 顺序 / 圆弧柜封顶踢脚**（M4 交付闭环待做） |
-| 验证水位 | 在线 **829 PASS / 0 FAIL**（24 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 30（r25 墙体几何）+ **26（r26 柜体旋转/圆弧封顶踢脚/Tab）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ 13（unit-walljoint）+ **39（unit-cabrot）**；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
-| 接手状态 | 2026-11-11 M1/M2 全系落地；2026-11-13 完成 **M3 多墙 3D** 与 **M4 墙体几何 5 条修正**、**M5 柜体旋转等 3 条实测**（记录见 `docs/迭代准备-多墙体P0开工.md` §15/§16） |
+| 当前版本 | v3.7 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 墙柱 / 双面墙 / 四分之一圆弧 / 2D 立面下线**（M4 交付闭环待做） |
+| 验证水位 | 在线 **866 PASS / 0 FAIL**（25 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 31（r25 墙体几何）+ 26（r26 柜体旋转）+ **29（r27 墙柱/双面墙/四分之一圆弧）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ **19（unit-walljoint 墙柱口径）** + 39（unit-cabrot）；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 14 项 |
+| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；**2026-11-16 M6（墙柱/双面墙/四分之一圆弧/2D 立面下线）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§18） |
 
 ---
 
@@ -194,6 +194,52 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - 入口：属性面板「基础 › 朝向」（0/90/180/270 + ↶↷ + 归零，附「左侧贴墙/向房间伸出」人话说明）、画布快捷条 `↶ 90° / ↷ 90°`（选中柜体时出现）、store `setCabinetRotation(cbId, deg)` / `rotateCabinet(cbId, delta)`。旋转进 undo 栈。
 - 旋转后 `decor` / `panel` / 单元格的包围盒都按同一 frame 换算，所以选中框、悬停、快捷条锚点不会脱位。
 
+### 4.9 墙体接头 / 双面墙 / 圆角上限（v3.7）
+
+**① 接头补墙柱（`geometry.wallJoints`）**
+
+墙按**输入长度整段画满**，交合处补一个「墙柱」：
+
+```
+柱 = 每面墙在接头端各向外延伸 墙厚/2、宽 墙厚
+两面等厚墙 90° 相交 → 两段并集 = 墙厚 × 墙厚 的方柱（10cm 墙 → 10×10cm）
+```
+
+- 判定：两端点重合（≤2mm）且**方向不共线**（|sin Δ| ≥ 0.15）。共线续接（一面长墙拆两段）不补柱。
+- 返回值：`wallJoints(walls) → [{x, y, t, ends:[{id, end, angle, t}]}]`；`wallJointEnds(walls, id) → {s, e}`。
+- 2D：`renderFloorplanSVG` 画在 `<g data-joint-caps>` 里（`pointer-events:none`，不影响点墙）。
+- 3D：`Canvas3D` 里每面墙在接头端加一块 `kind:'wallJoint'` 的盒子（随 `showWall3d` 一起显隐，`debug().jointMeshes` 可数）。
+- **`wall.length` = 画出来的长度**（不再互相扣对方墙厚）；`floorplanSegments` 的 `ts/te` 恒为 0（字段保留，老调用方不用改）。
+
+**② 一面墙两个面（`cabinet.side` / `block.side`）**
+
+`side = +1` = 墙法线正侧（原来的「室内侧」），`side = −1` = 另一面。
+
+- 平面：`planLocalToWorld(sg, along0, u, v, side)` 只翻法线符号；柜体的沿墙占位区间**不变**（整块绕竖直轴转 180°，靠 `fr.extent.u1 − u` 镜像）。
+- 3D：`holder.rotation.y = π − rotation`，深度走 −z（背面柜体退到墙厚之后）；`cabPlanToWall(cb, u, v)` 是唯一换算入口，包围盒 / 陈设 / 单元格 / 屏幕投影全走它。
+- 入口：属性面板「朝向 › 所在面」；平面图里把柜子**拖到墙的另一侧**会自动换面（`nearestPlanWall` 返回带符号深度 → `moveCabinetInPlan({side})`）。
+- 持久化：`persist.normalizeCabinet/normalizeBlock` 都写 `side`。
+
+**③ 圆角上限 = 短边长度（四分之一圆弧）**
+
+- `setCabinetCornerRadius` / `makePlanOutline` / `persist.normalizeCornerR` 三处同口径：单个角 ≤ `min(w,d)`，
+  同一条边（前脸 `w`）两角之和 ≤ `w`；**冲突时以刚拖的那个角为准**，另一个角自动让位（否则「拖不动」）。
+- 1/4 圆弧时 `planExtrudeLoops` 的内轮廓半径会被夹到 `min(innerW, innerD)`，板带在极端处略厚 —— 属已知取舍。
+
+**④ 2D 立面视图下线**
+
+- 顶部只剩 **平面图 / 3D 效果**；`canvasMode` 默认 `floorplan`，切空间/删墙都不再自动跳立面。
+- `renderWallSVG` **保留**（导出三视图 / 方案包 `ExportModal` 仍在用），Canvas2D 里立面分支退化为**兼容层**：
+  只有代码显式 `setCanvasMode('elevation')` 才会渲染（老回归脚本正是这么做的）。
+- 交互口径变化：Esc = 清空选择（不再回立面）；双击平面图墙体 = 切 3D；MiniPlan 入口随立面一起下线（组件保留、不再渲染）。
+- 柜体创建/调整的主场是 3D：点柜体/门板/单元格都走 `pick()` → `store.setSelection`，分格走快捷条「横/纵分层」，尺寸位置走属性面板。
+
+**⑤ 3D 重建调度加兜底（顺手修的真 bug）**
+
+`queueRebuild()` 原来只挂 `requestAnimationFrame`。切到 2D 再切回 3D、或标签页在后台时，rAF 可能长时间不回调
+（headless 合成器停顿也复现过）→ **数据变了但 3D 不动，且 `rebuildQueued` 永远卡 true，后续重建全部免疫**。
+现在 rAF 与 `setTimeout(80ms)` 双保险，谁先到谁执行并取消另一个。调试：`__three.debug().rebuilds / roomWatchHits / queued`。
+
 ---
 
 ## 5. 唯一交付物与构建守门
@@ -211,7 +257,7 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **必须用自带 Chromium（`--channel chromium`）**：系统 Edge 跑 `regression13` 有 3 条浏览器相关假失败，自带 Chromium 158 全绿。
 - **187 口径 = 固定 9 套**：`regression4`(26) + `regression12`(42) + `regression13`(16) + `regression14`(18) + `regression15-p23`(11) + `regression16-rotation`(16) + `regression17-designpack`(21) + `regression18-r2optim`(28) + `regression19-quickfixes`(9) = **187**。
 - **M1 起新增专项 `regression20-m1`（66 条）**：单墙身份/room 形状/创建点 wallId/多墙切换与撤销/尺寸镜像/迁移幂等/outline 往返/导出 schema。**它的 G1 身份断言是「多墙改造不破坏单墙」的守门人。**
-- **门禁合计 829**（24 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3 多墙 3D）+ 30（r25 墙体几何）+ **26（r26 柜体旋转 / 圆弧柜封顶踢脚 / Tab 顺序）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`86）+ 36（`unit-frame3d`）+ 13（`unit-walljoint`）+ **39（`unit-cabrot` 柜体平面摆放）**；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
+- **门禁合计 866**（25 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 31（r25 墙体几何）+ 26（r26 柜体旋转）+ **29（r27 墙柱 / 双面墙 / 四分之一圆弧）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`87）+ 36（`unit-frame3d`）+ **19（`unit-walljoint`）** + 39（`unit-cabrot`）；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
 - **专项清单**：`regression25-m4`（30：首尾贴合/共线不裁/拖拽实时伸缩与尺寸/3D 墙长墙厚/竖向拖动方向/新墙同空间）、`unit-walljoint`（13：接头裁剪量/共线/极短墙/脏数据）、`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（86：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~11`）：268 PASS 但有 4 条断言因脚本过时失败 + 2 条依赖旧会话，**不在门禁内**，不要为它们改业务代码。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
@@ -252,22 +298,25 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
 - **异形柜 `outline` 是「平面 footprint」**（M2.1 起）：`x`=沿墙方向、`y`=深度（0=墙内表面），单位 mm；与 `cells` 矩形分格解耦。2D 立面**不按 outline 裁切**（立面永远看正面矩形），形状只在**平面图**表达：选中柜体后直接拖**前侧两角**手柄写 `cabinet.cornerR` 并派生 outline（贴墙侧不允许圆角）。3D 按轮廓 `ExtrudeGeometry` 挤出（前脸敞开的 U 形壳体 + 顶/底板），圆弧在 3D 可见。旧的「立面轮廓」语义已废止。
 - **柜体允许越出墙面**（阳角转角柜）：persist 不再把 `cb.x` 夹回墙内（仅极端范围保护）；平面图取景会把越界部分包进来。
 - **顶封板 = 前 + 左 + 右三面围合、内部中空**：2D 立面看到的是前板整条（标签仍 `顶封板 N`），3D 是三块竖板围合、开料单出三块（`topFill` + `topFillL/topFillR`，侧板深度=柜身深），靠墙一面不封。
-- **2D 只有两个视图**（M2.2 起删除顶视图）：`canvasMode = 'elevation' | 'floorplan'`，传 `'top'` 会被归一为 `elevation`。导航（M2.3）：画布顶部 Tab 直接切换 **2D 立面 / 平面图 / 3D 效果**（`[data-role=tab-elevation|tab-floorplan|tab-3d]`）；也保留 左上角迷你平面图（任何墙数都显示，单墙也显示）点击进平面图、平面图里**双击墙体**或按 **Esc** 回立面；顶栏**没有**加墙/视图切换按钮（按用户要求移除）。加墙方式：平面图里**单击墙端点** = 从该点 +90° 续接新墙。
+- **2D 只剩平面图**（v3.7 用户确认下线立面视图）：顶部 Tab = **平面图 / 3D 效果**（`[data-role=tab-floorplan|tab-3d]`），`canvasMode` 默认 `'floorplan'`。`renderWallSVG` 仍保留给导出三视图/方案包；Canvas2D 的立面分支退化为**兼容层**（只有显式 `setCanvasMode('elevation')` 才渲染，老回归脚本用它）。交互：**双击墙体 = 切 3D**、**Esc = 清空选择**、MiniPlan 不再渲染。加墙方式：平面图里**单击墙端点** = 从该点 ±90° 续接新墙（按「内法线朝向已有柜子」择优）。
 - **平面图手柄尺寸随缩放自适应**（M2.3）：`renderFloorplanSVG` 接收 `opts.handleR`，Canvas2D 按 `12/zoom` 传入并夹在 30–170mm，保证不同缩放下屏幕尺寸一致、不遮挡柜体（柜体角手柄 = 0.85×墙端点手柄）。
 - **墙体拖拽与闭合区域**：平面图里可拖**墙体本体**平移（`moveWall`）或拖**端点**改长（`moveWallEndpoint`），端点会**吸附到其它墙端点**（容差 220mm），两端都吸附时按两点重定角度/长度；`geometry.findClosedLoops` 检测首尾相接的墙环，平面图用浅色 `data-loop` 多边形填充（可拼出密闭房间）。
 - **柜体贴墙**：平面图里柜体深度 0 = **墙内表面**（离墙中心线 `thickness/2`），拖柜改墙/改位置时贴墙边始终贴合；贴墙侧两角不允许圆角（`setCabinetCornerRadius('tl'|'tr')` 被拒绝）。
 - **多墙 3D 的相机朝向是「朝房间内侧」**（M3）：方位角由 `inwardNormal` 自动取，所以进入 3D 时看到的是柜子正面而不是另一面墙的背面。用户右键拖拽可任意绕行；绕到墙背后会看到墙体背面（墙是实体盒，不做单面剔除）。
 - **平面图拖拽期只冻结「视口尺寸」**（M3/M4）：`opts.vp` 只提供 `minX/minY/vbW/vbH`，墙段几何永远用实时数据 —— 拖动时墙会**实时伸缩**；同时画一条虚线尺寸线 + 长度气泡（`opts.dragWall`），该墙的原标签自动隐藏。
-- **墙体首尾贴合**（M4）：平面图的墙是「以中心线为轴、宽=墙厚」的带子，转角处两条带子会交叉重叠。`geometry.wallJointTrims` 让非共线相接的两面墙各缩回「对方墙厚/2」，只影响**显示**：`wall.length` 永远是中心线真实长度（尺寸标注/报价不受影响），共线相接不裁剪。
+- **墙体接头补「墙柱」**（v3.7，取代 M4 的「各缩回对方墙厚/2」）：墙按**输入长度整段画满**，交合处每面墙各向外延伸 墙厚/2、宽 墙厚 —— 两面等厚墙 90° 相交时并集正好是一个 墙厚×墙厚 的方柱（10cm 墙 → 10×10cm），和工地现场一致；共线续接不补柱。口径见 §4.9 ①。
 - **3D 墙体按真实尺寸**（M4）：墙盒长度 = `wall.length`、厚度 = `wall.thickness`（默认 120mm，不再是常量 150）。因为墙身整个在室内面之后，L 角两面墙在中心线处天然贴合，不需要 2D 那种裁剪。
 - **新增墙体的朝向**（M4）：`addWallFromPoint` 在 4 个候选（±90° × 从端点出发/终止于端点）里按「内法线最朝向已有柜子重心」择优，保证新墙上的柜子与已有柜子在同一空间（旧实现从起点续接会把室内侧翻到房间外）。
 - **旋转柜体在立面里仍是自己的正视图**（v3.6）：2D 立面按 `cells` 画柜体正面，不按平面朝向投影（转 90° 也照样编辑内部分格），左上角 `↻ 90°` 角标 + 平面图标签「↻90°」作为提示。要看真实朝向请用平面图或 3D。
 - **旋转柜体的「深度」会变成沿墙宽度**（v3.6）：90°/270° 时 footprint = `d × w`（如 1800×600 的衣柜转 90° 后沿墙占 600、进深 1800），这是物理事实；夹取/取景都按旋转后的实际包围盒算。
-- **顶部 Tab 顺序**（v3.6）：**平面图 / 2D 立面 / 3D 效果**（平面图在最左，它是主要上手视图）。
+- **顶部 Tab**（v3.7）：**平面图 / 3D 效果**（2D 立面已下线，见 §4.9 ④）。
 - **圆弧柜的顶封板 / 踢脚板 / 底座跟轮廓走**（v3.6）：`useShell`（有圆角）时这三件不再是「方块 + 直板」，而是
   `planRingShape()` 生成的**环形截面挤出**（外轮廓 + 内缩一个板厚的孔）：
   顶封板 `inset=0`、踢脚板 `inset=max(2, plinthBack)`、底座 = 柜身壳体的板带按 `botGap` 再挤一次。
   矩形柜（无圆角）仍走原来的 box 路径，行为不变。
+- **柜体/预留块可以挂在墙的任意一面**（v3.7）：`side=+1` 正面、`-1` 背面；平面图里拖到哪一侧就落哪一侧，属性面板也能改。详见 §4.9 ②。
+- **圆角半径可以拉到短边长度**（v3.7）：1800×600 的柜子最大 R600 = 四分之一圆弧；同一条前脸边上两角之和 ≤ 柜宽，冲突时「后拖的角优先」。详见 §4.9 ③。
+- **2D 立面上的「↻ N°」角标只对老模式生效**（v3.7）：立面已不在界面里，角标仅为导出/兼容层保留。
 
 ---
 
@@ -326,12 +375,25 @@ node scripts/accept-offline.mjs     # 构建 → 离线冒烟(23 项) → 默认
   - **圆弧柜封顶 + 踢脚**：新增 `planRingShape()` 环形截面挤出，`useShell` 时顶封板（inset 0）、踢脚板
     （inset = max(2, plinthBack)）、底座（柜身板带按 botGap 再挤一次）全部跟着圆弧走；矩形柜仍走原 box 路径；
   - 新增 `qa/regression26-m5.mjs`（26）+ `qa/unit-cabrot.mjs`（39）；门禁 **829 / 0**。
+- **M6 三条实测 + 2D 立面下线**（2026-11-16，用户反馈）：
+  - **墙体接头补墙柱**：删除 M4 的「各缩回对方墙厚/2」，新增 `geometry.wallJoints / wallJointEnds`；
+    墙按输入长度画满，2D 画 `[data-joint-caps]`、3D 画 `kind:'wallJoint'` 盒子（两段并集 = 墙厚×墙厚 方柱）；
+  - **一面墙两个面**：`cabinet.side / block.side`；2D `planLocalToWorld(..., side)` + 沿墙镜像，
+    3D `holder.rotation.y = π − rotation` + 深度 −z，统一走 `cabPlanToWall()`；属性面板「所在面」+ 平面图拖到哪面落哪面；持久化补 `side`；
+  - **圆角上限 = 短边**：`setCabinetCornerRadius / makePlanOutline / persist.normalizeCornerR` 同口径改到 `min(w,d)`，
+    冲突时后拖的角优先（`br` 拉满后 `bl` 仍能拖）；
+  - **2D 立面下线**：Tab 只剩「平面图 / 3D 效果」，默认 `floorplan`；`renderWallSVG` 保留给导出，
+    立面分支成为兼容层；Esc = 清空选择、双击墙 = 切 3D、MiniPlan 不再渲染；
+  - **顺手修真 bug**：`queueRebuild()` 只挂 rAF，切回 3D 后 rAF 不回调会让 3D 停更且重建标志卡死 → 加 `setTimeout(80ms)` 兜底；
+  - 新增 `qa/regression27-m6.mjs`（29）；`unit-walljoint` 重写为墙柱口径（19）；门禁 **866 / 0**。
 
 ### 待实施（M4 + 后续批）
 
 1. **M4 交付闭环**：三视图/方案包升级为「平面图 + 各墙面展开立面 + 3D」，转角柜标圆弧半径 `R`；投影面积改「全部柜体 outline 投影并集」（`outlineUnionArea` 已就绪）；多墙投影面积统一到平面坐标取并集（D5，转角柜跨墙只算一次）。
    - ⚠️ 投影面积与开料单要按 **`cabinetPlanFrame` 旋转后的 footprint** 算（旋转柜的沿墙/进深已互换），别再用 `cb.w × cb.d` 反推位置。
    - 旋转柜在「各墙面展开立面」里画哪一面，需要产品定义（当前 2D 立面一律画柜体自身正视图）。
+   - 「各墙面展开立面」还要处理 **side=−1 的柜子**：它挂在墙背面，展开图要单独出一张（或用虚线标注「背面」）。
+   - 3D 目前**不支持拖动分格线**（2D 立面下线后，分格微调只能走属性面板的位置输入）；需要的话在 `pick()` 里补 `kind:'divider'` + 沿法线拖动。
 2. 后续批：R2 场景预设/柜内布局生成、R3 门板样式库/视角预设、R4 方案体检。
 
 > 交接资料：`docs/迭代准备-多墙体P0开工.md`（2026-11-11 接手报告 + M1/M2/M3 完成记录）。M2 按 D2/D4/D6 推荐值落地；**M3 已让 3D 完整支持 L/U 型多墙**，异形柜按平面轮廓挤出。转角处相邻柜体仍会互相侵入（尚未做干涉裁剪/吸附对齐），属 M4 一起解决的范围。
@@ -369,9 +431,9 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （829 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 30 r25 + 26 r26
-      + 127 单测 + 36 frame3d + 13 walljoint + 39 cabrot；
-      r21~r26 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
+   （866 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 31 r25 + 26 r26 + 29 r27
+      + 127 单测 + 36 frame3d + 19 walljoint + 39 cabrot；
+      r21~r27 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 14 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

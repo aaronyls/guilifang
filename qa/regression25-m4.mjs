@@ -82,11 +82,17 @@ async (page) => {
       x2: Number(lineOf(gs[0]).getAttribute('x2')),
       circles: svg.querySelectorAll('circle').length,
       handles: svg.querySelectorAll('[data-wall-end]').length,
+      /* v3.7：接头墙柱（每面墙在接头端各一段「墙厚/2 × 墙厚」） */
+      caps: svg.querySelectorAll('[data-joint-caps] rect').length,
     };
   });
-  ok('G1.1 水平墙可见长度 = 真实长度 − 对方墙厚/2', gOk(g1b) && near(g1b.draw1, 2940), gErr(g1b) || show(g1b && g1b.draw1));
-  ok('G1.2 竖墙可见长度 = 真实长度 − 对方墙厚/2', gOk(g1b) && near(g1b.draw2, 1940), show(g1b && g1b.draw2));
-  ok('G1.3 可见终点停在对方墙外表面（不戳进对方墙体）', gOk(g1b) && near(g1b.x2, 2940), show(g1b && g1b.x2));
+  /* v3.7 口径变更（用户实测）：墙按输入长度**整段画满**，交合处补「墙柱」，
+   * 不再互相扣掉对方的一半墙厚 —— 这样输入 3000 画出来就是 3000。 */
+  ok('G1.1 水平墙可见长度 = 输入长度 3000（不再扣对方墙厚）', gOk(g1b) && near(g1b.draw1, 3000), gErr(g1b) || show(g1b && g1b.draw1));
+  ok('G1.2 竖墙可见长度 = 输入长度 2000', gOk(g1b) && near(g1b.draw2, 2000), show(g1b && g1b.draw2));
+  ok('G1.3 水平墙终点画到接头中心（x=3000）', gOk(g1b) && near(g1b.x2, 3000), show(g1b && g1b.x2));
+  ok('G1.3b 接头处补了两段墙柱（每面墙各 1 段，并集 = 120×120 方柱）',
+    gOk(g1b) && g1b.caps === 2, show(g1b && g1b.caps));
   ok('G1.4 转角不再画补圆（circle 数 = 手柄数）', gOk(g1b) && g1b.circles === g1b.handles,
     show({ c: g1b && g1b.circles, h: g1b && g1b.handles }));
   ok('G1.5 真实墙长不被裁剪写回（3000 / 2000）',
@@ -120,9 +126,9 @@ async (page) => {
       len3: idx >= 0 ? r.walls[idx].length : null,
     };
   });
-  /* 续接出来的第三面墙与 w2 垂直相接：只裁接头那一端（对方墙厚/2），自由端不裁 */
-  ok('G1.6 第三面墙只裁接头端（可见长度 = 真实长度 − 60）',
-    gOk(g1c) && g1c.n === 3 && near(g1c.draw3, g1c.len3 - 60), gErr(g1c) || show(g1c));
+  /* v3.7：墙不裁了 —— 第三面墙照输入长度画满 */
+  ok('G1.6 第三面墙按真实长度画满（不再裁接头端）',
+    gOk(g1c) && g1c.n === 3 && near(g1c.draw3, g1c.len3), gErr(g1c) || show(g1c));
 
   /* ================= G2 拖墙端点：实时伸缩 + 实时长度 ================= */
   const g2setup = await run(() => {

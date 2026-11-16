@@ -77,7 +77,7 @@ async (page) => {
   } catch (e) {
     ok('G0.1 页面加载与 window.__design 调试钩子', false,
       '无法加载 ' + BASE + ' 或 __design 未挂载：' + String((e && e.message) || e).slice(0, 160));
-    ok('G0.2 初始视图为立面模式（canvasMode=elevation）且默认单墙', false, gErr());
+    ok('G0.2 初始视图为平面图（2D 立面已移除）且默认单墙', false, gErr());
     ok('G10.4 全程零 pageerror', false, errs.slice(0, 3).join(' / '));
     return log;
   }
@@ -88,8 +88,9 @@ async (page) => {
     mode: window.__design.canvasMode,
     walls: (window.__design.room && window.__design.room.walls ? window.__design.room.walls.length : -1),
   }));
-  ok('G0.2 初始视图为立面模式（canvasMode=elevation）且默认单墙',
-    gOk(g0) && g0.mode === 'elevation' && g0.walls === 1, gErr(g0) || show(g0));
+  /* v3.7：2D 立面视图已移除，2D 默认就是平面图 */
+  ok('G0.2 初始视图为平面图（2D 立面已移除）且默认单墙',
+    gOk(g0) && g0.mode === 'floorplan' && g0.walls === 1, gErr(g0) || show(g0));
 
   /* ================= G1 几何库 ================= */
   const g1 = await run(async () => {
@@ -215,8 +216,9 @@ async (page) => {
   ok('G2.5 makePlanOutline(tr=200) 顶点带 r 且展开点数 > 4',
     gOk(g2) && g2.roundHasR === true && g2.roundPts > 4,
     gErr(g2) || show({ hasR: g2 && g2.roundHasR, pts: g2 && g2.roundPts }));
-  ok('G2.6 radii 超限被夹到 min(w,d)/2−10 = 190',
-    gOk(g2) && g2.clampR === 190, gErr(g2) || show({ clampR: g2 && g2.clampR }));
+  /* v3.7：半径上限放到「短边长度」= 四分之一圆弧；makePlanOutline(400,400,{tl:1000}) → 400 */
+  ok('G2.6 radii 超限被夹到短边长度 = 400（可到四分之一圆弧）',
+    gOk(g2) && g2.clampR === 400, gErr(g2) || show({ clampR: g2 && g2.clampR }));
   ok('G2.7 cabinetPlanOutline(普通柜) = w×d 矩形（面积 540,000）',
     gOk(g2) && g2.plainEq === true && g2.plainArea === 540000,
     gErr(g2) || show({ eq: g2 && g2.plainEq, area: g2 && g2.plainArea }));
@@ -602,33 +604,42 @@ async (page) => {
     }
   }
   await page.waitForTimeout(450);
-  const g8c = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
-  ok('G8.5 双击平面图墙体 → canvasMode 回到 "elevation"',
-    dblOk && gOk(g8c) && g8c.mode === 'elevation',
-    show({ mode: g8c && g8c.mode, dbl: dblOk }));
+  const g8c = await run(() => ({ ok: true, mode: window.__design.canvasMode, view: window.__design.viewMode }));
+  /* v3.7：立面已移除 → 双击墙体直接切到 3D（3D 成为柜体编辑主场） */
+  ok('G8.5 双击平面图墙体 → 切到 3D 效果',
+    dblOk && gOk(g8c) && g8c.view === '3d',
+    show({ view: g8c && g8c.view, mode: g8c && g8c.mode, dbl: dblOk }));
 
-  /* MiniPlan 导航：立面显示 → 点击进平面图 → Esc 回立面 */
+  /* v3.7：MiniPlan 已随立面视图一起下线 —— 2D 只剩平面图，不需要「从立面临时看一眼平面」的入口 */
   await page.waitForTimeout(300);
   const g8miniA = await run(() => ({
     ok: true,
     mode: window.__design.canvasMode,
     present: !!document.querySelector('[data-role="mini-plan"]'),
   }));
-  ok('G8.6 立面模式显示 MiniPlan（可点击导航）',
-    gOk(g8miniA) && g8miniA.mode === 'elevation' && g8miniA.present === true,
+  ok('G8.6 2D 只有平面图：不再渲染 MiniPlan 入口',
+    gOk(g8miniA) && g8miniA.mode === 'floorplan' && g8miniA.present === false,
     gErr(g8miniA) || show(g8miniA));
-  const miniClick = await clickSel('[data-role="mini-plan"]');
-  await page.waitForTimeout(450);
-  const g8miniB = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
-  ok('G8.7 点击 MiniPlan → 进入 floorplan',
-    miniClick.ok && gOk(g8miniB) && g8miniB.mode === 'floorplan',
-    (miniClick.ok ? '' : miniClick.err) || show({ mode: g8miniB && g8miniB.mode }));
+  /* 从 3D 用顶部 Tab 切回平面图 */
+  const backToPlan = await run(() => {
+    const s = window.__design;
+    s.viewMode = '2d';
+    s.setCanvasMode('floorplan');
+    return { ok: true };
+  });
+  await page.waitForTimeout(400);
+  const g8miniB = await run(() => ({ ok: true, mode: window.__design.canvasMode, view: window.__design.viewMode }));
+  ok('G8.7 从 3D 切回平面图（canvasMode=floorplan）',
+    gOk(backToPlan) && gOk(g8miniB) && g8miniB.mode === 'floorplan' && g8miniB.view === '2d',
+    show({ mode: g8miniB && g8miniB.mode, view: g8miniB && g8miniB.view }));
+  /* Esc：改为清空选择（不再「回立面」） */
+  await run(() => { window.__design.setSelection({ type: 'cabinet', id: window.__design.room.cabinets[0] && window.__design.room.cabinets[0].id }); return { ok: true }; });
   await page.keyboard.press('Escape');
-  await page.waitForTimeout(450);
-  const g8esc = await run(() => ({ ok: true, mode: window.__design.canvasMode }));
-  ok('G8.8 平面图下按 Esc → 回到 elevation',
-    gOk(g8esc) && g8esc.mode === 'elevation',
-    gErr(g8esc) || show({ mode: g8esc && g8esc.mode }));
+  await page.waitForTimeout(400);
+  const g8esc = await run(() => ({ ok: true, sel: (window.__design.selection || {}).type }));
+  ok('G8.8 平面图下按 Esc → 清空选择（不再回立面）',
+    gOk(g8esc) && g8esc.sel === 'wall',
+    gErr(g8esc) || show({ sel: g8esc && g8esc.sel }));
 
   /* LeftPanel 墙列表 */
   const g8d = await run(() => {

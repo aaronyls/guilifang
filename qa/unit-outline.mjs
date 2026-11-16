@@ -85,9 +85,13 @@ ok('圆角弧内侧 (960,200) → true', pointInOutline(round, 960, 200) === tru
 ok('圆角柜内部 (500,300) → true', pointInOutline(round, 500, 300) === true);
 
 /* ================= 5. radii 夹取 / 四角圆角 ================= */
+/* v3.7：上限放到「短边长度」= 四分之一圆弧（原先是 min/2−10） */
 const clampR = makePlanOutline(400, 400, { tl: 1000 });
-ok('radii 超限被夹到 min(w,d)/2−10 = 190', clampR[0].r === 190, `r=${clampR[0].r}`);
-ok('超限夹取等价于显式 190', eqJson(clampR, makePlanOutline(400, 400, { tl: 190 })));
+ok('radii 超限被夹到短边长度 400', clampR[0].r === 400, `r=${clampR[0].r}`);
+ok('超限夹取等价于显式 400', eqJson(clampR, makePlanOutline(400, 400, { tl: 400 })));
+ok('求 > 短边时两角之和不超过边长（600×600 两角 999 → 300/300）',
+  eqJson(makePlanOutline(600, 600, { br: 999, bl: 999 }),
+    [{ x: 0, y: 0 }, { x: 600, y: 0 }, { x: 600, y: 600, r: 300 }, { x: 0, y: 600, r: 300 }]));
 ok('负半径 → 0（等同直角）', eqJson(makePlanOutline(900, 600, { bl: -50 }), rect));
 ok('非数字半径 → 0（等同直角）', eqJson(makePlanOutline(900, 600, { br: 'abc' }), rect));
 const round4 = makePlanOutline(1000, 600, { tl: 150, tr: 150, br: 150, bl: 150 });
@@ -118,7 +122,7 @@ ok('cabinetPlanOutline(outline=[]) 非法 → 回退 cornerR/矩形',
   eqJson(cabinetPlanOutline({ w: 900, d: 600, outline: [] }), makePlanOutline(900, 600)));
 ok('cabinetPlanOutline(cornerR 全 0) = 矩形', eqJson(
   cabinetPlanOutline({ w: 900, d: 600, cornerR: { tl: 0, tr: 0, br: 0, bl: 0 } }), makePlanOutline(900, 600)));
-ok('cabinetPlanOutline(cornerR 超限) 被夹到 290', cabinetPlanOutline({ w: 900, d: 600, cornerR: { br: 9999 } })[2].r === 290,
+ok('cabinetPlanOutline(cornerR 超限) 被夹到短边 600（四分之一圆弧）', cabinetPlanOutline({ w: 900, d: 600, cornerR: { br: 9999 } })[2].r === 600,
   JSON.stringify(cabinetPlanOutline({ w: 900, d: 600, cornerR: { br: 9999 } })));
 ok('cabinetPlanOutline(null) → []', eqJson(cabinetPlanOutline(null), []));
 

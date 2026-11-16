@@ -19,6 +19,11 @@ async (page) => {
 
   await page.setViewportSize({ width: 1500, height: 940 });
   await page.goto('http://127.0.0.1:5183/?fresh=1', { waitUntil: 'networkidle' });
+
+  /* v3.7：2D 立面视图已从界面移除（渲染器保留给导出/方案包）。
+   * 本套件针对的是「立面视图的渲染与 DOM」，这里显式切到 elevation 模式。 */
+  await page.evaluate(() => { const s = window.__design; s.viewMode = '2d'; s.setCanvasMode('elevation'); });
+  await page.waitForTimeout(260);
   await page.waitForTimeout(2200);
 
   /* ============ 1. 3D 拖拽陈设跟手（偏移修复） ============ */

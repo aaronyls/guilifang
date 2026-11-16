@@ -94,6 +94,8 @@ function normalizeBlock(b, i, wallW, wallH, wallId = '') {
     d: Math.max(100, Math.round(num(b.d, 600))),
     /* SCHEMA 3：块属于哪面墙（多墙时缺了它，块会被过滤掉） */
     wallId: typeof b.wallId === 'string' && b.wallId ? b.wallId : wallId,
+    /* v3.7：块也能放在墙的另一面 */
+    side: Number(b.side) < 0 ? -1 : 1,
     hidden: !!b.hidden,
   };
 }
@@ -162,9 +164,20 @@ function normalizeOutline(outline) {
  * M2.2：贴墙一侧（tl/tr）强制 0 —— 「贴合墙体的那一面」必须是直边。 */
 function normalizeCornerR(cr, w, d) {
   const src = cr && typeof cr === 'object' ? cr : {};
-  const maxR = Math.max(0, Math.min(num(w, 0), num(d, 0)) / 2 - 10);
-  const one = (v) => Math.max(0, Math.min(maxR, Math.round(num(v, 0))));
-  return { tl: 0, tr: 0, br: one(src.br), bl: one(src.bl) };
+  /* v3.7：上限 = 短边长度（可到四分之一圆弧），并保证同一条边两角之和 ≤ 边长。
+   * 之前是 min/2−10，读档时会把用户拉满的 600 又夹回 290。 */
+  const W = Math.max(1, num(w, 0));
+  const D = Math.max(1, num(d, 0));
+  const lim = Math.min(W, D);
+  const one = (v) => Math.max(0, Math.min(lim, Math.round(num(v, 0))));
+  let br = one(src.br);
+  let bl = one(src.bl);
+  if (br + bl > W && br + bl > 0) {
+    const k = W / (br + bl);
+    br = Math.floor(br * k);
+    bl = Math.floor(bl * k);
+  }
+  return { tl: 0, tr: 0, br, bl };
 }
 
 function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {
@@ -178,6 +191,8 @@ function normalizeCabinet(cb, i, wallW, wallH, wallId = '') {
     /* SCHEMA 3：所属墙段 / 相对墙局部坐标的旋转 / 异形轮廓 */
     wallId: typeof cb.wallId === 'string' && cb.wallId ? cb.wallId : wallId,
     rotation: normAngle(cb.rotation, 0),
+    /* v3.7：墙有两个面 —— +1 法线侧 / −1 另一面 */
+    side: Number(cb.side) < 0 ? -1 : 1,
     outline: normalizeOutline(cb.outline),
     cornerR: null,
     specs,

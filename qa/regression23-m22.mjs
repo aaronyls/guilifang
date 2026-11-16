@@ -64,7 +64,7 @@ async (page) => {
   } catch (e) {
     ok('G0.1 页面加载与 window.__design 调试钩子', false,
       '无法加载 ' + BASE + ' 或 __design 未挂载：' + String((e && e.message) || e).slice(0, 160));
-    ok('G0.2 初始状态：画布/空间/立面模式', false, '');
+    ok('G0.2 初始状态：画布/空间/平面图模式', false, '');
     ok('G8.1 全程零 pageerror', false, errs.slice(0, 3).join(' / '));
     return log;
   }
@@ -73,8 +73,9 @@ async (page) => {
     const s = window.__design;
     return { ok: true, canvases: s.canvases.length, hasRoom: !!s.room, mode: s.canvasMode, walls: s.room && s.room.walls ? s.room.walls.length : -1 };
   });
-  ok('G0.2 初始状态：画布/空间/立面模式',
-    gOk(g0) && g0.canvases >= 1 && g0.hasRoom && g0.mode === 'elevation' && g0.walls >= 1,
+  /* v3.7：2D 只剩平面图（立面视图已从界面移除） */
+  ok('G0.2 初始状态：画布/空间/平面图模式',
+    gOk(g0) && g0.canvases >= 1 && g0.hasRoom && g0.mode === 'floorplan' && g0.walls >= 1,
     gErr(g0) || show(g0));
 
   /* ================= G1 顶视图删除 + 顶栏精简 ================= */
@@ -166,7 +167,12 @@ async (page) => {
     } catch (e) { dblOk = false; }
   }
   await page.waitForTimeout(500);
-  const g2c = await run(() => ({ ok: true, mode: window.__design.canvasMode, mini: !!document.querySelector('[data-role="mini-plan"]') }));
+  const g2c = await run(() => ({
+    ok: true,
+    mode: window.__design.canvasMode,
+    view: window.__design.viewMode,
+    mini: !!document.querySelector('[data-role="mini-plan"]'),
+  }));
   /* Esc：先回平面图，再按 Esc */
   await run(() => { window.__design.setCanvasMode('floorplan'); return { ok: true }; });
   await page.waitForTimeout(450);
@@ -183,16 +189,17 @@ async (page) => {
     gOk(g2b) && g2b.wallEls >= 1, gErr(g2b) || show({ walls: g2b && g2b.wallEls }));
   ok('G2.4 平面图模式下 MiniPlan 隐藏',
     gOk(g2b) && g2b.mini === false, gErr(g2b) || show({ mini: g2b && g2b.mini }));
-  ok('G2.5 双击平面图墙体 → 回 elevation',
-    dblOk && gOk(g2c) && g2c.mode === 'elevation', gErr(g2c) || show({ mode: g2c && g2c.mode, dbl: dblOk }));
-  ok('G2.6 回到立面后 MiniPlan 重新出现',
-    gOk(g2c) && g2c.mini === true, gErr(g2c) || show({ mini: g2c && g2c.mini }));
-  ok('G2.7 平面图下按 Esc → 回 elevation',
-    gOk(g2d) && g2d.mode === 'elevation' && g2d.isFloorplan === false,
-    gErr(g2d) || show({ mode: g2d && g2d.mode }));
-  ok('G2.8 isFloorplan getter 与 canvasMode 一致（平面图 true / 立面 false）',
-    gOk(g2b) && g2b.isFloorplan === true && gOk(g2d) && g2d.isFloorplan === false,
-    show({ fp: g2b && g2b.isFloorplan, el: g2d && g2d.isFloorplan }));
+  /* v3.7：立面已移除 —— 双击墙体切 3D；Esc 改成清空选择；MiniPlan 不再出现 */
+  ok('G2.5 双击平面图墙体 → 切到 3D 效果',
+    dblOk && gOk(g2c) && g2c.view === '3d', gErr(g2c) || show({ view: g2c && g2c.view, mode: g2c && g2c.mode, dbl: dblOk }));
+  ok('G2.6 切到 3D 后不再渲染 MiniPlan（2D 专用）',
+    gOk(g2c) && g2c.mini === false, gErr(g2c) || show({ mini: g2c && g2c.mini }));
+  ok('G2.7 平面图下按 Esc → 清空选择，canvasMode 仍是 floorplan',
+    gOk(g2d) && g2d.mode === 'floorplan' && g2d.isFloorplan === true,
+    gErr(g2d) || show({ mode: g2d && g2d.mode, fp: g2d && g2d.isFloorplan }));
+  ok('G2.8 isFloorplan getter 与 canvasMode 一致（平面图恒为 true）',
+    gOk(g2b) && g2b.isFloorplan === true && gOk(g2d) && g2d.isFloorplan === true,
+    show({ fp: g2b && g2b.isFloorplan, esc: g2d && g2d.isFloorplan }));
 
   /* ================= G3 平面图直接拖柜体圆角（仅 br/bl） ================= */
   const g3 = await run(async () => {
@@ -242,7 +249,7 @@ async (page) => {
       trRejected: trRet === null || trRet === undefined,
       badRejected: badRet === null || badRet === undefined,
       afterBr, afterReject, undo0, undo1, undo2,
-      clampedBl, maxR: Math.min(cb.w, cb.d) / 2 - 10,
+      clampedBl, maxR: Math.min(cb.w, cb.d),   /* v3.7：上限 = 短边长度（四分之一圆弧） */
     };
   });
   await page.waitForTimeout(550);
@@ -275,8 +282,8 @@ async (page) => {
   ok('G3.7 非法 corner 名（xx）被拒绝、outline 不变',
     gOk(g3) && g3.badRejected === true && g3.afterReject.outlineSame === true,
     gErr(g3) || '非法 corner 未返回 null');
-  ok('G3.8 圆角半径超限被夹到 min(w,d)/2−10 = 290',
-    gOk(g3) && g3.clampedBl === 290 && g3.maxR === 290,
+  ok('G3.8 圆角半径超限被夹到短边长度 = 600（四分之一圆弧）',
+    gOk(g3) && g3.clampedBl === 600 && g3.maxR === 600,
     gErr(g3) || show({ r: g3 && g3.clampedBl, max: g3 && g3.maxR }));
   ok('G3.9 setCabinetCornerRadius({noCommit:true}) 不进撤销栈',
     gOk(g3) && g3.undo1 === g3.undo2, gErr(g3) || show({ undo1: g3 && g3.undo1, undo2: g3 && g3.undo2 }));
@@ -605,7 +612,7 @@ async (page) => {
     s.viewMode = '2d';
     s.setCanvasMode('elevation');
     const tabPlan = document.querySelector('[data-role="tab-floorplan"]');
-    const tabElev = document.querySelector('[data-role="tab-elevation"]');
+    const tab3d = document.querySelector('[data-role="tab-3d"]');
     let modeAfterTab = null;
     let modeAfterBack = null;
     if (tabPlan) {
@@ -613,10 +620,12 @@ async (page) => {
       await new Promise((r) => setTimeout(r, 500));
       modeAfterTab = s.canvasMode;
     }
-    if (tabElev) {
-      tabElev.click();
+    if (tab3d) {
+      tab3d.click();
+      await new Promise((r) => setTimeout(r, 600));
+      modeAfterBack = s.viewMode;              // 3D Tab 切的是 viewMode
+      tabPlan.click();                         // 再切回平面图
       await new Promise((r) => setTimeout(r, 500));
-      modeAfterBack = s.canvasMode;
     }
     s.setCanvasMode('floorplan');
     const cb = s.room.cabinets.find((c) => c.wallId === s.activeWallId) || s.room.cabinets[0];
@@ -633,10 +642,11 @@ async (page) => {
     await new Promise((r) => setTimeout(r, 450));
     const rAt100 = readR();
     s.setSelection({ type: 'wall' });
-    return { ok: true, tabExists: !!tabPlan && !!tabElev, modeAfterTab, modeAfterBack, rAt20, rAt100 };
+    return { ok: true, tabExists: !!tabPlan && !!tab3d, modeAfterTab, modeAfterBack, rAt20, rAt100 };
   });
-  ok('G9.1 顶部 Tab 有「平面图 / 2D 立面」且可双向切换（不再依赖双击/Esc 退出平面图）',
-    gOk(g9) && g9.tabExists && g9.modeAfterTab === 'floorplan' && g9.modeAfterBack === 'elevation',
+  /* v3.7：Tab = 平面图 / 3D 效果（2D 立面已移除） */
+  ok('G9.1 顶部 Tab 有「平面图 / 3D 效果」且可双向切换（3D Tab 切的是 viewMode）',
+    gOk(g9) && g9.tabExists && g9.modeAfterTab === 'floorplan' && g9.modeAfterBack === '3d',
     gErr(g9) || show(g9));
   ok('G9.2 柜体角手柄尺寸随缩放自适应（小缩放时 r 变大以保持屏幕尺寸，且 20% 时 r≤200）',
     gOk(g9) && g9.rAt20 > 0 && g9.rAt20 <= 200 && g9.rAt100 > 0 && g9.rAt20 >= g9.rAt100,

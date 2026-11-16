@@ -1,82 +1,98 @@
 /* =============================================================
- * 墙体接头裁剪单测（node qa/unit-walljoint.mjs）
+ * 墙体接头单测（node qa/unit-walljoint.mjs）
  *
- * 用户反馈 #1：两面墙在端点相交时不应交叉重叠，要「首尾贴合」。
- * 做法：显示时按「对方墙厚/2」缩回（wallJointTrims），真实长度不变。
- * 这里把垂直 / 共线 / 自由端 / 多墙角 / 极短墙 的裁剪量钉死。
+ * v3.7 起口径变了（用户实测反馈）：
+ *   以前 = 两端各缩回「对方墙厚/2」，画出来的墙比输入长度短；
+ *   现在 = **墙按输入长度整段画满，交合处补一个「墙柱」**
+ *          （每面墙在接头端各向外延伸 墙厚/2、宽 墙厚）。
+ * 两面等厚墙 90° 相交时，这两段并集正好是「墙厚 × 墙厚」的方柱
+ * （10cm 墙 → 10×10cm 柱），和工地现场一致。
+ *
+ * 这里钉死「哪些端点算接头」：端点重合（≤2mm）且不共线。
  * ============================================================= */
-import { wallJointTrims } from '../src/core/geometry.js';
+import { wallJoints, wallJointEnds } from '../src/core/geometry.js';
 
 const log = [];
-const ok = (n, c, e = '') => log.push(`${c ? 'PASS' : 'FAIL'} | ${n}${e ? ' | ' + e : ''}`);
+const ok = (name, cond, extra = '') => log.push(`${cond ? 'PASS' : 'FAIL'} | ${name}${extra ? ' | ' + extra : ''}`);
 
-const W = (id, len, ang, x, y, t = 120) => ({ id, length: len, angle: ang, x, y, thickness: t });
+const wall = (id, x, y, len, angle, t = 120) => ({ id, x, y, length: len, angle, thickness: t });
 
-/* ---- 1. 垂直 L 角：两面墙各缩回对方墙厚的一半 ---- */
+/* ---- 1. 90° L 型：一个接头，两端各一段柱 ---- */
 {
-  const walls = [W('a', 3000, 0, 0, 0), W('b', 2000, 90, 3000, 0)];
-  const t = wallJointTrims(walls);
-  ok('L 角：水平墙终点缩回 60（对方墙厚/2）', t.get('a').e === 60, JSON.stringify(t.get('a')));
-  ok('L 角：竖墙起点缩回 60', t.get('b').s === 60, JSON.stringify(t.get('b')));
-  ok('L 角：自由端不裁剪', t.get('a').s === 0 && t.get('b').e === 0);
+  const A = wall('w1', 0, 0, 3000, 0);
+  const B = wall('w2', 3000, 0, 2400, 90);
+  const js = wallJoints([A, B]);
+  ok('L 型两面墙 → 1 个接头', js.length === 1, `n=${js.length}`);
+  ok('接头位置 = 两墙共用端点 (3000, 0)', !!js[0] && js[0].x === 3000 && js[0].y === 0,
+    js[0] ? `${js[0].x},${js[0].y}` : '');
+  ok('接头记录 2 个墙端', !!js[0] && js[0].ends.length === 2, js[0] ? String(js[0].ends.length) : '');
+  ok('接头墙厚取两墙最大值', !!js[0] && js[0].t === 120, js[0] ? String(js[0].t) : '');
+  const ends = wallJointEnds([A, B], 'w1');
+  ok('w1 的终点是接头、起点不是', !!ends.e && !ends.s, JSON.stringify({ s: !!ends.s, e: !!ends.e }));
+  const ends2 = wallJointEnds([A, B], 'w2');
+  ok('w2 的起点是接头、终点不是', !!ends2.s && !ends2.e, JSON.stringify({ s: !!ends2.s, e: !!ends2.e }));
 }
 
-/* ---- 2. 墙厚不同：各按对方墙厚缩回 ---- */
+/* ---- 2. 共线续接：不补柱（一面长墙拆两段而已） ---- */
 {
-  const walls = [W('a', 3000, 0, 0, 0, 120), W('b', 2000, 90, 3000, 0, 240)];
-  const t = wallJointTrims(walls);
-  ok('薄墙遇厚墙：水平墙缩回 120', t.get('a').e === 120, String(t.get('a').e));
-  ok('厚墙遇薄墙：竖墙缩回 60', t.get('b').s === 60, String(t.get('b').s));
+  const A = wall('w1', 0, 0, 2000, 0);
+  const B = wall('w2', 2000, 0, 1500, 0);
+  ok('共线首尾相接 → 不产生墙柱', wallJoints([A, B]).length === 0, `n=${wallJoints([A, B]).length}`);
 }
 
-/* ---- 3. 共线两段：不裁剪（否则一整面长墙会被切出缝） ---- */
+/* ---- 3. 端点不重合：没有接头 ---- */
 {
-  const walls = [W('a', 2000, 0, 0, 0), W('b', 1500, 0, 2000, 0)];
-  const t = wallJointTrims(walls);
-  ok('共线首尾相接：两端都不裁', t.get('a').e === 0 && t.get('b').s === 0,
-    JSON.stringify([t.get('a'), t.get('b')]));
+  const A = wall('w1', 0, 0, 3000, 0);
+  const B = wall('w2', 3000, 500, 2000, 90);
+  ok('端点相距 500mm → 不算接头', wallJoints([A, B]).length === 0);
 }
 
-/* ---- 4. 同向共线（重叠/反向）也不裁 ---- */
+/* ---- 4. 2mm 容差 ---- */
 {
-  const walls = [W('a', 2000, 0, 0, 0), W('b', 800, 180, 2000, 0)];
-  const t = wallJointTrims(walls);
-  ok('反向共线（180°）也不裁', t.get('a').e === 0 && t.get('b').s === 0);
+  const A = wall('w1', 0, 0, 3000, 0);
+  const B = wall('w2', 3001.5, 0, 2000, 90);
+  ok('端点相差 1.5mm 仍算接头（容差 2mm）', wallJoints([A, B]).length === 1);
+  const C = wall('w3', 3003, 0, 2000, 90);
+  ok('端点相差 3mm 不算接头', wallJoints([A, C]).length === 0);
 }
 
-/* ---- 5. 四面闭合房间：每个角两面墙都缩回 60 ---- */
+/* ---- 5. 三面墙共点：一个接头、三端 ---- */
 {
-  const walls = [
-    W('a', 4000, 0, 0, 0), W('b', 3000, 90, 4000, 0),
-    W('c', 4000, 180, 4000, 3000), W('d', 3000, 270, 0, 3000),
-  ];
-  const t = wallJointTrims(walls);
-  const all = ['a', 'b', 'c', 'd'].every((k) => t.get(k).s === 60 && t.get(k).e === 60);
-  ok('四面闭合房间：四角全缩回 60', all, JSON.stringify([...t.entries()]));
+  const A = wall('w1', 0, 0, 3000, 0);
+  const B = wall('w2', 3000, 0, 2000, 90);
+  const C = wall('w3', 3000, 0, 2000, 180);
+  const js = wallJoints([A, B, C]);
+  ok('三面墙共点 → 1 个接头（不是 3 个）', js.length === 1, `n=${js.length}`);
+  ok('该接头记录 3 个墙端', !!js[0] && js[0].ends.length === 3, js[0] ? String(js[0].ends.length) : '');
 }
 
-/* ---- 6. 极短墙保护：缩回总量不超过墙长八成 ---- */
+/* ---- 6. 不同墙厚：柱按最大墙厚 ---- */
 {
-  const walls = [W('a', 3000, 0, 0, 0), W('b', 100, 90, 3000, 0), W('c', 3000, 90, 3000, 0)];
-  const t = wallJointTrims(walls);
-  const mid = t.get('b');
-  ok('极短墙两端缩回之和 ≤ 80% 墙长', mid.s + mid.e <= 80, JSON.stringify(mid));
-  ok('极短墙不会被裁没（仍保留可绘制长度）', mid.s + mid.e < 100, String(mid.s + mid.e));
+  const A = wall('w1', 0, 0, 3000, 0, 200);
+  const B = wall('w2', 3000, 0, 2000, 90, 100);
+  const js = wallJoints([A, B]);
+  ok('厚度 200 / 100 → 接头 t = 200', !!js[0] && js[0].t === 200, js[0] ? String(js[0].t) : '');
 }
 
-/* ---- 7. 脏数据 / 空输入 ---- */
+/* ---- 7. 单墙 / 空数据 / 脏数据 ---- */
 {
-  const t0 = wallJointTrims([]);
-  ok('空墙列表返回空 Map', t0 instanceof Map && t0.size === 0);
-  const t1 = wallJointTrims([{ id: 'x', length: undefined, angle: undefined, x: undefined, y: undefined }]);
-  ok('脏墙段不产生 NaN', t1.get('x').s === 0 && t1.get('x').e === 0);
-  const t2 = wallJointTrims([W('a', 3000, 45, 0, 0), W('b', 2000, 135, 3000 * Math.cos(Math.PI / 4), 3000 * Math.sin(Math.PI / 4))]);
-  ok('45° 斜接同样按对方墙厚/2 缩回', t2.get('a').e === 60 && t2.get('b').s === 60,
-    JSON.stringify([t2.get('a'), t2.get('b')]));
+  ok('单墙 → 没有接头', wallJoints([wall('w1', 0, 0, 3000, 0)]).length === 0);
+  ok('空数组 → 空结果', wallJoints([]).length === 0);
+  ok('null → 空结果', wallJoints(null).length === 0);
+  ok('数组里有 null 不炸', wallJoints([null, wall('w1', 0, 0, 1000, 0)]).length === 0);
+  const dirty = { id: 'wx', x: 'a', y: null, length: 'b', angle: 'c', thickness: undefined };
+  const js = wallJoints([wall('w1', 0, 0, 1000, 0), dirty]);
+  ok('脏数据不产生 NaN 坐标', js.every((j) => Number.isFinite(j.x) && Number.isFinite(j.y)), JSON.stringify(js));
 }
 
-console.log(log.join('\n'));
-const pass = log.filter((x) => x.startsWith('PASS')).length;
-const fail = log.filter((x) => x.startsWith('FAIL')).length;
-console.log(`\nwalljoint => ${pass} PASS / ${fail} FAIL`);
-process.exit(fail ? 1 : 0);
+/* ---- 8. 45° 斜接同样算接头 ---- */
+{
+  const A = wall('w1', 0, 0, 2000, 0);
+  const B = wall('w2', 2000, 0, 2000, 45);
+  ok('45° 斜接 → 算接头（非共线）', wallJoints([A, B]).length === 1);
+}
+
+const fails = log.filter((l) => l.startsWith('FAIL'));
+log.forEach((l) => console.log(l));
+console.log(`### TALLY PASS=${log.length - fails.length} FAIL=${fails.length}`);
+if (fails.length) process.exit(1);

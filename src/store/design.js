@@ -81,6 +81,8 @@ function ensureRoom(room) {
     if (!cb.wallId) cb.wallId = activeId;
     if (cb.outline === undefined) cb.outline = null;
     if (cb.rotation == null) cb.rotation = 0;
+    /* v3.7：墙有两个面 —— side=+1 法线侧（原「室内侧」），-1 另一面 */
+    if (cb.side !== 1 && cb.side !== -1) cb.side = 1;
     /* M2.1/M2.2：plan footprint 圆角（平面图拖角产生）；贴墙侧 tl/tr 强制 0（贴合边必须直） */
     if (!cb.cornerR || typeof cb.cornerR !== 'object') cb.cornerR = { tl: 0, tr: 0, br: 0, bl: 0 };
     cb.cornerR.tl = 0;
@@ -89,7 +91,11 @@ function ensureRoom(room) {
       cb.outline = makePlanOutline(cb.w, cb.d, cb.cornerR);
     }
   });
-  (room.blocks || []).forEach((b) => { if (!b.wallId) b.wallId = activeId; });
+  (room.blocks || []).forEach((b) => {
+    if (!b.wallId) b.wallId = activeId;
+    if (b.side !== 1 && b.side !== -1) b.side = 1;
+    if (b.rotation == null) b.rotation = 0;
+  });
   /* 镜像同步：room.w/h 跟随活动墙段（墙段为真相源） */
   room.w = room.walls[ai].length;
   room.h = room.walls[ai].height;
@@ -366,7 +372,8 @@ export const useDesignStore = defineStore('design', {
       hover: null,                // 鼠标悬停对象：{ type, id, decorId? }（只做浅色轮廓，不进历史）
       viewMode: '2d',
       /* M2：2D 画布的两种视图 —— elevation=单墙立面（现状）；floorplan=多墙平面图（俯视） */
-      canvasMode: 'elevation',
+      /* v3.7：2D 只剩平面图（立面视图已从 UI 移除，渲染器仍保留给导出用） */
+      canvasMode: 'floorplan',
       zoom: 1,
       drag: null,
       snapLines: [],           // 拖动时命中的吸附参考线
@@ -606,8 +613,8 @@ export const useDesignStore = defineStore('design', {
       const n = this.canvases.length + 1;
       this.canvases.push(newRoom(n));
       this.currentCanvas = this.canvases.length - 1;
-      /* 新空间只有一面墙 → 平面图无意义，回到立面 */
-      this.canvasMode = 'elevation';
+      /* v3.7：2D 只有平面图 */
+      this.canvasMode = 'floorplan';
       this.selection = { type: 'wall' };
       this.drag = null;
     },
@@ -616,8 +623,8 @@ export const useDesignStore = defineStore('design', {
       /* 切走前先把镜像写回旧空间的墙段，避免尺寸漂移 */
       this._syncActiveWallFromMirror();
       this.currentCanvas = i;
-      /* 目标空间是单墙 → 强制回立面（D2：单墙不提供平面图入口） */
-      if (this.wallCount <= 1) this.canvasMode = 'elevation';
+      /* v3.7：2D 只有平面图，不再按墙数切换 */
+      if (this.wallCount <= 1) this.canvasMode = 'floorplan';
       this.selection = { type: 'wall' };
       this.drag = null;
     },
@@ -644,7 +651,7 @@ export const useDesignStore = defineStore('design', {
       if (cur >= this.canvases.length) cur = this.canvases.length - 1;
       if (idx < cur) cur -= 1;
       this.currentCanvas = cur;
-      if (this.wallCount <= 1) this.canvasMode = 'elevation';
+      if (this.wallCount <= 1) this.canvasMode = 'floorplan';
       this.selection = { type: 'wall' };
       this.drag = null;
       return true;
@@ -720,7 +727,7 @@ export const useDesignStore = defineStore('design', {
       if (ai < 0) ai = 0;
       room.activeWallIdx = ai;
       this._applyActiveWall(walls[ai]);
-      if (walls.length <= 1) this.canvasMode = 'elevation';
+      if (walls.length <= 1) this.canvasMode = 'floorplan';
       this.selection = { type: 'wall', wallId: walls[ai].id };
       this.drag = null;
       return true;
@@ -1095,8 +1102,20 @@ export const useDesignStore = defineStore('design', {
         /* x 允许负值与超墙宽（阳角柜跨出墙端）；只做极端范围保护 */
         cb.x = Math.round(Math.max(-20000, Math.min(40000, Number(target.x))));
       }
+      /* v3.7：拖到墙的另一侧 → 自动换面（一个墙有两个面） */
+      if (target.side === 1 || target.side === -1) cb.side = target.side;
       this.selection = { type: 'cabinet', id: cb.id };
       return cb;
+    },
+    /* 手动换面（属性面板「所在面」；柜体/预留块通用） */
+    setObjectSide(objType, id, side) {
+      const obj = objType === 'block' ? this.blockById(id) : this.cabinetById(id);
+      if (!obj) return null;
+      const next = Number(side) < 0 ? -1 : 1;
+      if (obj.side === next) return obj;
+      this.commit();
+      obj.side = next;
+      return obj;
     },
     /* M2.1：顶视图拖柜体四角 → 该角圆角半径；outline 由 makePlanOutline 派生。
      * corner ∈ tl/tr/br/bl；radius 夹到 (min(w,d)/2 - 10)；opts.noCommit 供拖拽热路径 */
@@ -1111,8 +1130,17 @@ export const useDesignStore = defineStore('design', {
       const cur = { tl: 0, tr: 0, br: 0, bl: 0, ...(cb.cornerR || {}) };
       cur.tl = 0;
       cur.tr = 0;
-      const maxR = Math.max(0, Math.min(Number(cb.w) || 0, Number(cb.d) || 0) / 2 - 10);
-      cur[corner] = Math.max(0, Math.min(maxR, Math.round(Number(radius) || 0)));
+      /* v3.7 用户要求：半径可以拉到「短边长度」= 四分之一圆弧。
+       * 约束只剩两条：① 不能超过短边；② 同一条边（前脸 = w）两角半径之和 ≤ w。
+       * 冲突时**以刚拖的这个角为准**，另一个角自动让位 —— 否则先拉满的那个角
+       * 会把后拉的角永远卡在 0，手感像「拖不动」。 */
+      const W = Math.max(1, Number(cb.w) || 0);
+      const D = Math.max(1, Number(cb.d) || 0);
+      const want = Math.max(0, Math.min(Math.min(W, D), Math.round(Number(radius) || 0)));
+      const other = corner === 'br' ? 'bl' : 'br';
+      cur[corner] = want;
+      const otherMax = Math.max(0, W - want);
+      if ((cur[other] || 0) > otherMax) cur[other] = otherMax;
       cb.cornerR = cur;
       cb.outline = makePlanOutline(cb.w, cb.d, cur);
       return cb;
@@ -1241,6 +1269,8 @@ export const useDesignStore = defineStore('design', {
         x: Math.round(pos.x), y: Math.round(pos.y), w: Math.round(w), h: Math.round(h),
         d: 600, hidden: false,
         wallId: this._activeWallId(),
+        side: 1,
+        rotation: 0,
       };
       this.room.blocks.push(block);
       this.selection = { type: 'block', id: block.id };
@@ -1267,6 +1297,7 @@ export const useDesignStore = defineStore('design', {
         wallId: b.wallId || this._activeWallId(),
         outline: null,
         rotation: 0,
+        side: Number(b.side) < 0 ? -1 : 1,
       };
       ensureSpecs(cb);
       const body = bodyOf(cb);
@@ -1299,6 +1330,7 @@ export const useDesignStore = defineStore('design', {
         /* 预置若自带轮廓（L 型转角柜，M3 接入）就用，否则矩形 */
         outline: Array.isArray(p.outline) && p.outline.length ? JSON.parse(JSON.stringify(p.outline)) : null,
         rotation: 0,
+        side: 1,
       };
       ensureSpecs(cb);
       ensureDecor(cb);

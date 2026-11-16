@@ -5,7 +5,7 @@ import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints, findClosedLoops, wallJointTrims } from './geometry.js';
+import { outlinePoints, findClosedLoops, wallJoints } from './geometry.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -765,9 +765,8 @@ const escXml = (v) => String(v == null ? '' : v)
 
 export function floorplanSegments(room) {
   const walls = (room && room.walls) || [];
-  /* M4：端点相交的墙按「对方墙厚/2」缩回显示，让墙体首尾贴合而不是交叉重叠。
-   * 缩回只影响绘制（以及由此派生的可见长度 vs/ve），wall.length 仍是真实长度。 */
-  const trims = wallJointTrims(walls);
+  /* v3.7：墙不再互相扣长度 —— 每面墙按输入长度整段画满，交合处由墙柱补全
+   *（见 geometry.wallJoints）。ts/te 保留字段恒为 0，老调用方不用改。 */
   return walls.map((w) => {
     const angle = Number(w.angle) || 0;
     const a = (angle * Math.PI) / 180;
@@ -779,9 +778,8 @@ export function floorplanSegments(room) {
     const dy = Math.sin(a);
     const ex = x + len * dx;
     const ey = y + len * dy;
-    const tr = trims.get(w.id) || { s: 0, e: 0 };
-    const ts = Math.min(Math.max(0, tr.s), len);
-    const te = Math.min(Math.max(0, tr.e), Math.max(0, len - ts));
+    const ts = 0;
+    const te = 0;
     /* 可见段（裁掉接头之后的起止点）：sx/sy = 起点，vx/vy = 终点 */
     const sx = x + dx * ts;
     const sy = y + dy * ts;
@@ -831,23 +829,32 @@ export function floorplanViewport(room, opts = {}) {
 
 /* 平面局部坐标 (u=沿墙, v=深度) → 世界坐标。
  * M2.2：深度 0 从「墙内表面」起算（+墙厚/2），保证柜子贴墙那条边始终贴墙。 */
-function planLocalToWorld(sg, along0, u, v) {
+function planLocalToWorld(sg, along0, u, v, side = 1) {
+  /* v3.7：墙有两个面。side=+1 = 法线正侧（原来的「室内侧」），-1 = 另一面。
+   * v 始终是「从所在那一面的表面往外的深度」，翻面只改法线符号。 */
+  const off = (sg.t / 2 + v) * (side < 0 ? -1 : 1);
   return {
-    x: sg.x + sg.dx * (along0 + u) - sg.dy * (sg.t / 2 + v),
-    y: sg.y + sg.dy * (along0 + u) + sg.dx * (sg.t / 2 + v),
+    x: sg.x + sg.dx * (along0 + u) - sg.dy * off,
+    y: sg.y + sg.dy * (along0 + u) + sg.dx * off,
   };
+}
+
+/** 柜体本地 (u,v) → 平面世界坐标：先过 cabinetPlanFrame，再按所在面镜像 */
+function cabPlanWorld(sg, cb, along0, u, v) {
+  const fr = cabinetPlanFrame(cb);
+  const side = Number(cb.side) < 0 ? -1 : 1;
+  const q = fr.place(u, v);
+  /* 反面 = 把整块绕竖直轴转 180°：沿墙坐标镜像到同一条占位区间内 */
+  const uu = side > 0 ? q.u : fr.extent.u1 - q.u;
+  return planLocalToWorld(sg, along0, uu, q.v, side);
 }
 
 /* 柜体平面轮廓 → 世界坐标点列（沿墙 x、深度 y；cornerR 圆角按采样折线展开）
  * v3.6：轮廓先过 cabinetPlanFrame（绕轮廓中心旋转 + 贴墙归位），2D/3D/拾取同一口径 */
 function planOutlineWorld(sg, cb) {
   const outline = cabinetPlanOutline(cb);
-  const fr = cabinetPlanFrame(cb);
   const along0 = Number(cb.x) || 0;
-  return outlinePoints(outline).map((p) => {
-    const q = fr.place(p.x, p.y);
-    return planLocalToWorld(sg, along0, q.u, q.v);
-  });
+  return outlinePoints(outline).map((p) => cabPlanWorld(sg, cb, along0, p.x, p.y));
 }
 
 /* 预留块平面矩形 → 世界坐标角点（块没有轮廓圆角） */
@@ -864,7 +871,7 @@ function planRectWorld(sg, b) {
 }
 
 /* 柜体/预留块的俯视投影矩形：沿墙偏移 offset、宽 width、向内 depth（可再按 rotation 旋转） */
-function planFootprint(sg, offset, width, depth, rotationDeg = 0) {
+function planFootprint(sg, offset, width, depth, rotationDeg = 0, side = 1) {
   const rot = ((Number(rotationDeg) || 0) * Math.PI) / 180;
   const cos = Math.cos(rot);
   const sin = Math.sin(rot);
@@ -874,7 +881,10 @@ function planFootprint(sg, offset, width, depth, rotationDeg = 0) {
   const vy = ux;
   const ox = sg.x + sg.dx * offset;
   const oy = sg.y + sg.dy * offset;
-  const p = (t, d) => `${r2(ox + ux * t + vx * d)},${r2(oy + uy * t + vy * d)}`;
+  const p = (t, d) => {
+    const dd = side < 0 ? -d : d;
+    return `${r2(ox + ux * t + vx * dd)},${r2(oy + uy * t + vy * dd)}`;
+  };
   return `${p(0, 0)} ${p(width, 0)} ${p(width, depth)} ${p(0, depth)}`;
 }
 
@@ -941,11 +951,7 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
       const along0 = Number(cb.x) || 0;
       const cw = Number(cb.w) || 0;
       const cd = Number(cb.d) || 0;
-      const fr = cabinetPlanFrame(cb);
-      const cornerWorld = (u, v) => {
-        const q = fr.place(u, v);
-        return planLocalToWorld(sg, along0, q.u, q.v);
-      };
+      const cornerWorld = (u, v) => cabPlanWorld(sg, cb, along0, u, v);
       const cr = (cb.cornerR && typeof cb.cornerR === 'object') ? cb.cornerR : {};
       [['br', cw, cd], ['bl', 0, cd]].forEach(([id, u, v]) => {
         const cp = cornerWorld(u, v);
@@ -957,10 +963,12 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   (planRoom.blocks || []).forEach((b) => {
     const sg = byId.get(b.wallId) || activeSeg;
     if (!sg) return;
-    const pts = planFootprint(sg, Number(b.x) || 0, Math.max(1, Number(b.w) || 0), Math.max(1, Number(b.d) || 600), 0);
+    const bSide = Number(b.side) < 0 ? -1 : 1;
+    const pts = planFootprint(sg, Number(b.x) || 0, Math.max(1, Number(b.w) || 0), Math.max(1, Number(b.d) || 600), 0, bSide);
     s += `<g data-cab="${escXml(b.id)}"><polygon points="${pts}" fill="none" stroke="${cCabLine}" stroke-width="18" stroke-dasharray="90 60" opacity="${b.hidden ? 0.35 : 0.8}"/>`;
-    const cx = sg.x + sg.dx * ((Number(b.x) || 0) + (Number(b.w) || 0) / 2) - sg.dy * 300;
-    const cy = sg.y + sg.dy * ((Number(b.x) || 0) + (Number(b.w) || 0) / 2) + sg.dx * 300;
+    const bOff = 300 * bSide;
+    const cx = sg.x + sg.dx * ((Number(b.x) || 0) + (Number(b.w) || 0) / 2) - sg.dy * (sg.t / 2 + bOff);
+    const cy = sg.y + sg.dy * ((Number(b.x) || 0) + (Number(b.w) || 0) / 2) + sg.dx * (sg.t / 2 + bOff);
     s += `<text x="${r2(cx)}" y="${r2(cy + 34)}" text-anchor="middle" font-size="88" fill="${cText}" style="pointer-events:none">预留</text></g>`;
   });
 
@@ -989,8 +997,26 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     s += `</g>`;
   });
 
-  /* M4：转角不再补圆 —— 墙带已按「对方墙厚/2」缩回，L 角由先到的那段墙自然填满，
-   * 补圆反而会在角部鼓出一个半圆。 */
+  /* v3.7：墙体接头补「墙柱」。每面墙在接头端各向外延伸 墙厚/2、宽 墙厚，
+   * 两面等厚墙 90° 相交时并集正好是一个「墙厚 × 墙厚」的方柱（10cm 墙 → 10×10cm），
+   * 所以墙可以按输入长度整段画满，不用再互相扣掉对方的一半墙厚。 */
+  const joints = Array.isArray(opts.joints) ? opts.joints : wallJoints(planRoom.walls || []);
+  if (joints.length) {
+    s += '<g data-joint-caps="1" style="pointer-events:none">';
+    joints.forEach((j) => {
+      j.ends.forEach((en) => {
+        const isSel = en.id === selWallId;
+        const isAct = en.id === activeId;
+        const fill = isSel ? cSel : (isAct ? cWallActive : cWall);
+        const dir = en.end === 'e' ? 1 : -1;
+        const half = en.t / 2;
+        s += `<g transform="translate(${r2(en.x)} ${r2(en.y)}) rotate(${r2((en.a * 180) / Math.PI)})">`;
+        s += `<rect x="${r2(dir > 0 ? 0 : -half)}" y="${r2(-half)}" width="${r2(half)}" height="${r2(en.t)}" fill="${fill}" opacity="${isSel || isAct ? 1 : 0.85}"/>`;
+        s += `</g>`;
+      });
+    });
+    s += '</g>';
+  }
 
   /* 拖拽中的墙体：实时尺寸线 + 长度气泡（让「伸缩」在拖动过程中就看得见） */
   const dw = opts.dragWall;

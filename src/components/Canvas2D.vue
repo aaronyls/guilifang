@@ -231,7 +231,10 @@ function nearestPlanWall(pt) {
     const tc = Math.max(0, Math.min(sg.len, t));
     const px = sg.x + sg.dx * tc, py = sg.y + sg.dy * tc;
     const d = Math.hypot(pt.x - px, pt.y - py);
-    if (!best || d < best.d) best = { wallId: sg.id, t, d };
+    /* 带符号深度：正 = 墙法线正侧（原「室内侧」），负 = 另一面。
+     * v3.7 拖柜到哪一面就落到哪一面。 */
+    const signed = -vx * sg.dy + vy * sg.dx;
+    if (!best || d < best.d) best = { wallId: sg.id, t, d, side: signed >= 0 ? 1 : -1, signed };
   }
   return best;
 }
@@ -262,7 +265,7 @@ function onFloorplanMove(ev, svg) {
     if (!hit) return;
     if (typeof store.moveCabinetInPlan !== 'function') return;
     const x = Math.round(hit.t / 10) * 10;
-    store.moveCabinetInPlan(drag.id, { wallId: hit.wallId, x }, { noCommit: true });
+    store.moveCabinetInPlan(drag.id, { wallId: hit.wallId, x, side: hit.side }, { noCommit: true });
     cursor.value = 'grabbing';
     return;
   }
@@ -321,8 +324,14 @@ function planCornerRadius(cb, corner, pt) {
   const ry = pt.y - sg.y;
   const along = rx * sg.dx + ry * sg.dy;        // 世界：沿墙分量
   const depth = -rx * sg.dy + ry * sg.dx;       // 世界：法线分量（0 = 墙中线，t/2 = 内表面）
-  /* v3.6：柜体可旋转 → 必须先过 cabinetPlanFrame 的逆变换，回到柜体本地 (u,v) */
-  const q = cabinetPlanFrame(cb).unplace(along - along0, depth - halfT);
+  /* v3.6：柜体可旋转 → 必须先过 cabinetPlanFrame 的逆变换，回到柜体本地 (u,v)
+   * v3.7：柜体可能贴在墙的另一面 → 先按 side 把「到中心线的带符号距离」还原成
+   *       「从所在面往外的深度」，再把沿墙坐标镜像回去。 */
+  const frC = cabinetPlanFrame(cb);
+  const side = Number(cb.side) < 0 ? -1 : 1;
+  const uu = along - along0;
+  const qq = { u: side > 0 ? uu : frC.extent.u1 - uu, v: side > 0 ? depth - halfT : -depth - halfT };
+  const q = frC.unplace(qq.u, qq.v);
   const u = q.u;                                // 柜体局部 x（0..w）
   const v = q.v;                                // 柜体局部 y（0..d 深度）
   const w = Math.max(1, Number(cb.w) || 1);
@@ -333,7 +342,7 @@ function planCornerRadius(cb, corner, pt) {
 }
 
 
-/* 双击墙体 → 选中并回到该墙立面（平板现场快切视图） */
+/* 双击墙体 → 选中该墙并切到 3D（v3.7：立面已移除，3D 成为柜体编辑主场） */
 function onDblClick(ev) {
   if (store.canvasMode !== 'floorplan') return;
   const { wallEl } = floorplanTarget(ev);
@@ -341,10 +350,10 @@ function onDblClick(ev) {
   const wallId = wallEl.getAttribute('data-wall');
   if (!wallId) return;
   selectWall(wallId);
-  store.setCanvasMode('elevation');
+  store.viewMode = '3d';
 }
 
-/* Esc：平面图下回立面（输入框里按 Esc 不拦，交给弹窗/输入自己的逻辑） */
+/* v3.7：2D 只剩平面图 —— Esc 不再「回立面」，改成清空选择（取消选中/悬停）。 */
 function onEscKey(ev) {
   if (ev.key !== 'Escape') return;
   if (store.canvasMode !== 'floorplan') return;
@@ -352,7 +361,8 @@ function onEscKey(ev) {
   const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
   if (tag === 'input' || tag === 'select' || tag === 'textarea' || (t && t.isContentEditable)) return;
   ev.preventDefault();
-  store.setCanvasMode('elevation');
+  store.setSelection({ type: 'wall' });
+  store.hover = null;
 }
 
 function resizeBlock(b, drag, dx, dy, wall) {

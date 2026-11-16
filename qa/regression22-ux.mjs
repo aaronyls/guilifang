@@ -60,7 +60,7 @@ async (page) => {
   } catch (e) {
     ok('G0.1 页面加载与 window.__design 调试钩子', false,
       '无法加载 ' + BASE + ' 或 __design 未挂载：' + String((e && e.message) || e).slice(0, 160));
-    ok('G0.2 初始状态：有画布/当前空间/立面模式', false, '');
+    ok('G0.2 初始状态：有画布/当前空间/平面图模式', false, '');
     return log;
   }
   ok('G0.1 页面加载与 window.__design 调试钩子', true);
@@ -74,8 +74,9 @@ async (page) => {
       walls: s.room && s.room.walls ? s.room.walls.length : -1,
     };
   });
-  ok('G0.2 初始状态：有画布/当前空间/立面模式',
-    gOk(g0) && g0.canvases >= 1 && g0.hasRoom && g0.mode === 'elevation' && g0.walls >= 1,
+  /* v3.7：2D 立面视图已移除，2D 初始就是平面图 */
+  ok('G0.2 初始状态：有画布/当前空间/平面图模式',
+    gOk(g0) && g0.canvases >= 1 && g0.hasRoom && g0.mode === 'floorplan' && g0.walls >= 1,
     gErr(g0) || show(g0));
 
   /* ================= #1 G1 画布删除 ================= */
@@ -131,8 +132,9 @@ async (page) => {
   ok('G1.3 删除当前画布后 currentCanvas 合法且 space 仍可编辑',
     gOk(g1) && g1.r2 === true && g1.after2.curValid === true && g1.after2.roomExists === true && g1.after2.curGone === true,
     gErr(g1) || show(g1 && g1.after2));
-  ok('G1.4 删除画布后 canvasMode 回 elevation（原来平面图）',
-    gOk(g1) && g1.after2.modeBefore === 'floorplan' && g1.after2.mode === 'elevation',
+  /* v3.7：2D 只有平面图，切空间不再改 canvasMode */
+  ok('G1.4 删除画布后 canvasMode 仍是 floorplan（2D 只剩平面图）',
+    gOk(g1) && g1.after2.modeBefore === 'floorplan' && g1.after2.mode === 'floorplan',
     gErr(g1) || show({ before: g1 && g1.after2 && g1.after2.modeBefore, after: g1 && g1.after2 && g1.after2.mode }));
   ok('G1.5 仅剩 1 个画布时 deleteCanvas 返回 false 且不删',
     gOk(g1) && g1.oneLen === 1 && g1.r3 === false && g1.after3.len === 1,
@@ -393,8 +395,9 @@ async (page) => {
   ok('G3.4 删除后 activeWallIdx 修正为合法值并指向剩余墙',
     gOk(g3) && g3.after1.activeIdx === 0 && g3.after1.activeWallId === g3.w1Id,
     gErr(g3) || show({ idx: g3 && g3.after1 && g3.after1.activeIdx, wallId: g3 && g3.after1 && g3.after1.activeWallId }));
-  ok('G3.5 只剩 1 面墙时 canvasMode 回 elevation',
-    gOk(g3) && g3.after1.mode === 'elevation',
+  /* v3.7：只剩一面墙也留在平面图（2D 不再有立面可选） */
+  ok('G3.5 只剩 1 面墙时 canvasMode 仍是 floorplan',
+    gOk(g3) && g3.after1.mode === 'floorplan',
     gErr(g3) || show({ mode: g3 && g3.after1 && g3.after1.mode }));
   ok('G3.6 仅剩 1 面墙时 deleteWall 返回 false 且不删',
     gOk(g3) && g3.r2 === false && g3.after2.walls === 1,
@@ -705,8 +708,8 @@ async (page) => {
   ok('G5.20 Delete 删墙后该墙柜体消失、只剩首墙柜体',
     gOk(dkPre) && gOk(dkAfter) && dkAfter.cabs === 1,
     gErr(dkAfter) || show({ cabs: dkAfter && dkAfter.cabs }));
-  ok('G5.21 Delete 删墙后 canvasMode 回 elevation、选中态回到墙面',
-    gOk(dkAfter) && dkAfter.mode === 'elevation' && dkAfter.selType === 'wall',
+  ok('G5.21 Delete 删墙后 canvasMode 仍是 floorplan、选中态回到墙面',
+    gOk(dkAfter) && dkAfter.mode === 'floorplan' && dkAfter.selType === 'wall',
     gErr(dkAfter) || show({ mode: dkAfter && dkAfter.mode, selType: dkAfter && dkAfter.selType }));
 
   /* (f) M2.2 墙体整面拖拽 moveWall + 端点吸附 */

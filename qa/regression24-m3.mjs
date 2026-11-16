@@ -285,8 +285,9 @@ async (page) => {
     shells: window.__three.debug().roundShells,
     groups: window.__three.debug().wallGroups,
   }));
-  ok('G8.1 平面图给柜体写入圆角（cornerR.br=290，受 maxR 夹取）',
-    gOk(g8a) && g8a.applied === true && Number(g8a.cornerR.br) === 290, gErr(g8a) || show(g8a));
+  /* v3.7：半径上限 = 短边长度，300 不再被夹 */
+  ok('G8.1 平面图给柜体写入圆角（cornerR.br=300，上限=短边）',
+    gOk(g8a) && g8a.applied === true && Number(g8a.cornerR.br) === 300, gErr(g8a) || show(g8a));
   ok('G8.2 多墙下异形柜仍走 ExtrudeGeometry（挤出网格增加）',
     gOk(g8b) && g8b.extrude > (g8a && g8a.before) && g8b.extrude > 0,
     `${g8a && g8a.before} → ${g8b && g8b.extrude}`);

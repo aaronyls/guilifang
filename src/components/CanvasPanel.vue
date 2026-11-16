@@ -13,11 +13,11 @@ const store = useDesignStore();
 const scrollEl = ref(null);
 
 const is2d = computed(() => store.viewMode === '2d');
-/* M2.3：顶部 Tab 直接切换「平面图 / 2D 立面 / 3D」，不再依赖双击墙或 Esc 退出平面图
- * v3.6：顺序改为「平面图」在最左（平面图是主要上手视图） */
+/* v3.7：2D 只剩平面图（用户已确认去掉 2D 立面视图）；顶部 Tab = 平面图 / 3D 效果。
+ * 立面渲染器 renderWallSVG 仍保留，供导出三视图/方案包使用。 */
 function switchViewTab(mode) {
   store.viewMode = '2d';
-  if (store.canvasMode !== mode) store.setCanvasMode(mode);
+  if (mode === 'floorplan' && store.canvasMode !== 'floorplan') store.setCanvasMode('floorplan');
 }
 
 /* ---------- 3D 画布按需挂载 ----------
@@ -114,12 +114,10 @@ watch(
     <!-- M2.2 用户 #4：画布左上角半透明迷你平面图（2D 下始终显示，含单墙），点击进入平面图 -->
     <MiniPlan v-if="is2d && store.canvasMode !== 'floorplan'" />
 
-    <!-- 用户实测（v3.6）：平面图是主要上手视图，排到最左 -->
+    <!-- v3.7 用户要求：去掉 2D 立面视图，2D 只保留平面图；柜子的创建与调整都在 3D 里做 -->
     <div class="view-tabs">
-      <button :class="{ active: is2d && store.canvasMode === 'floorplan' }"
+      <button :class="{ active: is2d }"
         data-role="tab-floorplan" @click="switchViewTab('floorplan')">平面图</button>
-      <button :class="{ active: is2d && store.canvasMode === 'elevation' }"
-        data-role="tab-elevation" @click="switchViewTab('elevation')">2D 立面</button>
       <button :class="{ active: !is2d }" data-role="tab-3d"
         @click="store.viewMode = '3d'">3D 效果</button>
     </div>
