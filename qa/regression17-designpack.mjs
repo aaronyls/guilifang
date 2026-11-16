@@ -72,7 +72,12 @@ async (page) => {
       noExplSection: !html.includes('<h2>说明</h2>') && !html.includes('投影面积 = 柜体投影到墙面所占的面积'),
       grand,
       packTotalMatch: html.includes('¥ ' + Math.round(grand).toLocaleString('zh-CN')),
-      wallCount: (html.match(/墙面 \d+ · /g) || []).length,
+      /* M9/T4.2：交付结构从「墙面 N」升级为「空间 N → 平面图 + 各墙面正/背面立面」，
+       * 断言口径同步改为数空间与立面张数 */
+      roomCount: (html.match(/空间 \d+ · /g) || []).length,
+      planCount: (html.match(/平面布置图/g) || []).length,
+      faceCount: (html.match(/· 正面（室内侧）/g) || []).length,
+      hasPlanSvg: /平面布置图<\/text>/.test(html),
       has3dSlot: html.includes('3D 效果图'),
       g1InPack: html.includes('G1'),
       selfContained: !/src=["']https?:/.test(html) && !/href=["']https?:/.test(html),
@@ -83,7 +88,9 @@ async (page) => {
   ok('方案包：粗估金额与全部画布 BOM 合计一致', pack.packTotalMatch, 'grand=' + pack.grand);
   ok('方案包：打印按钮 / 另存 PDF', pack.hasPrint);
   ok('方案包：说明性内容已移除（免责声明 / 说明章节）', pack.noExplSection);
-  ok('方案包：覆盖全部画布（2 面）', pack.wallCount === 2, 'found=' + pack.wallCount);
+  ok('方案包：覆盖全部画布（2 个空间）', pack.roomCount === 2, 'found=' + pack.roomCount);
+  ok('方案包：每个空间都输出平面布置图', pack.planCount >= 2 && pack.hasPlanSvg, `plan=${pack.planCount}`);
+  ok('方案包：各墙面按「正面/背面」拆分出展开立面', pack.faceCount >= 2, `faces=${pack.faceCount}`);
   ok('方案包：3D 效果图槽位', pack.has3dSlot);
   ok('方案包：编号与立面图对应', pack.g1InPack);
   ok('方案包：零外部引用（自包含）', pack.selfContained);

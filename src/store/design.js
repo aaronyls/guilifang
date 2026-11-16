@@ -4,6 +4,8 @@ import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
+/* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
+import { snapPlanX, roomInterferences } from '../core/planGeom.js';
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
   cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
@@ -402,6 +404,8 @@ export const useDesignStore = defineStore('design', {
       noPersist: isFreshMode(),
       restored: false,
       savedAt: 0,
+      /* M9：最近一次平面吸附命中（状态栏提示用；不进快照） */
+      planSnap: null,
       _undo: [],
       _redo: [],
     };
@@ -536,6 +540,9 @@ export const useDesignStore = defineStore('design', {
       return all.length > 0 && all.every((o) => o.hidden);
     },
     /* 整墙开料单：板件模型是报价 / 开料单 / 排料的唯一数据源（按所选板材类型计价） */
+    /* M9/T4.1：柜体平面 footprint 互相侵入清单
+     * kind='crossFace' 才是真问题（跨墙/跨面穿模）；同墙同面的「吊柜压立柜」是正常做法 */
+    planInterferences: (state) => roomInterferences(state.canvases[state.currentCanvas]),
     bom: (state) => buildBOM(state.canvases[state.currentCanvas], { boardBody: state.boardBody, boardDoor: state.boardDoor }),
   },
 
@@ -1153,12 +1160,26 @@ export const useDesignStore = defineStore('design', {
       if (target.wallId && target.wallId !== cb.wallId && wallIds.includes(target.wallId)) {
         cb.wallId = target.wallId;
       }
+      /* v3.7：拖到墙的另一侧 → 自动换面（一个墙有两个面）
+       * 必须先换面再算吸附：吸附候选按「同墙同面」筛邻柜。 */
+      if (target.side === 1 || target.side === -1) cb.side = target.side;
       if (Number.isFinite(Number(target.x))) {
         /* x 允许负值与超墙宽（阳角柜跨出墙端）；只做极端范围保护 */
-        cb.x = Math.round(Math.max(-20000, Math.min(40000, Number(target.x))));
+        let nx = Number(target.x);
+        /* M9/T4.1：拖动吸附 —— 墙两端（转角）/ 同面邻柜边缘，容差 60mm。
+         * 「直柜 + 转角柜贴成连续 L 型」靠的就是墙端吸附。
+         * opts.noSnap=true 时不吸附（程序化精确落位用）。 */
+        if (!opts.noSnap) {
+          const g = snapPlanX(room.walls || [], room.cabinets || [], cb, nx, { tol: opts.snapTol });
+          if (g.hit) {
+            nx = g.x;
+            this.planSnap = { id: cb.id, kind: g.hit, x: g.x, delta: Math.round(g.delta) };
+          } else {
+            this.planSnap = null;
+          }
+        }
+        cb.x = Math.round(Math.max(-20000, Math.min(40000, nx)));
       }
-      /* v3.7：拖到墙的另一侧 → 自动换面（一个墙有两个面） */
-      if (target.side === 1 || target.side === -1) cb.side = target.side;
       this.selection = { type: 'cabinet', id: cb.id };
       return cb;
     },

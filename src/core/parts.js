@@ -18,7 +18,9 @@
  *           w1/w2 = 宽 W 方向的两条长边（边长 L）
  * ============================================================= */
 
-import { bodyOf, plinthOf, cabinetDividerSegments, shelfTypeOf, railsOf, panelAsCell, spanInset } from './cabinet.js';
+import { bodyOf, plinthOf, cabinetDividerSegments, shelfTypeOf, railsOf, panelAsCell, spanInset, cabinetPlanFrame } from './cabinet.js';
+import { outlineUnionArea } from './geometry.js';
+import { floorplanSegments, planOutlineWorld } from './planGeom.js';
 import { doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS } from '../data/materials.js';
 import {
@@ -335,15 +337,27 @@ export function cabinetHardware(cb) {
   return hw;
 }
 
-/* ---------- 投影面积 ----------
- * 定义：柜体（外框矩形）投影到墙面所占的面积 —— 重叠柜体按 union 只算一次。
- * 早期实现是各柜 w×h 直接相加，柜体一重叠（吊柜压立柜等）就会虚高，
- * 甚至超过墙面面积；这里用「Y 轴扫线 + X 区间合并」求矩形并集。
+/* ---------- 投影面积（M9/T4.3：轮廓并集口径） ----------
+ * 定义：柜体投影到**所在墙面**所占的面积 —— 同一面墙上重叠的柜体按并集只算一次。
+ *
+ * 两个入口，口径各自唯一：
+ *   wallProjectionArea(wallView) 单面墙的投影并集（立面 x-y 平面）
+ *   roomProjectionArea(room)     整个空间 = 各面墙分别并集后相加（不同墙的投影面不同，
+ *                                **不能**跨墙合并区间，否则 L 型转角处会互相吃掉）
+ *   roomPlanFootprintArea(room)  平面轮廓并集面积（占地口径，走 outlineUnionArea）
+ *
+ * 旋转柜（cabinet.rotation）的沿墙跨度不是 cb.w，而是 footprint 的 u 跨度
+ * （90° 时沿墙 = 进深 d）—— 统一由 cabinetPlanFrame 给出，别在这里另写一套。
  */
-export function cabinetFootprintArea(wall) {
-  const rects = (wall && wall.cabinets || [])
-    .filter((c) => !c.hidden && c.w > 0 && c.h > 0)
-    .map((c) => ({ x1: c.x, y1: c.y, x2: c.x + c.w, y2: c.y + c.h }));
+export function cabinetFacadeRect(cb) {
+  const fr = cabinetPlanFrame(cb);
+  const x = Number(cb.x) || 0;
+  const y = Number(cb.y) || 0;
+  return { x1: x, y1: y, x2: x + fr.extent.u1, y2: y + Math.max(0, Number(cb.h) || 0) };
+}
+
+/* 矩形并集面积（Y 轴扫线 + X 区间合并），单位 ㎡ */
+function unionRectArea(rects) {
   if (!rects.length) return 0;
   const ys = [...new Set(rects.flatMap((r) => [r.y1, r.y2]))].sort((a, b) => a - b);
   let area = 0;
@@ -351,7 +365,6 @@ export function cabinetFootprintArea(wall) {
     const y1 = ys[i], y2 = ys[i + 1];
     const bandH = y2 - y1;
     if (bandH <= 0) continue;
-    /* 完整覆盖这条 Y 带的柜体，合并 X 区间 */
     const iv = rects
       .filter((r) => r.y1 <= y1 && r.y2 >= y2)
       .map((r) => [r.x1, r.x2])
@@ -366,6 +379,66 @@ export function cabinetFootprintArea(wall) {
     area += (cov / 1000) * (bandH / 1000);
   }
   return Math.round(area * 100) / 100;
+}
+
+/** 单面墙的柜体投影面积（㎡）：重叠柜体取并集 */
+export function wallProjectionArea(wallView) {
+  const rects = ((wallView && wallView.cabinets) || [])
+    .filter((c) => !c.hidden && c.w > 0 && c.h > 0)
+    .map(cabinetFacadeRect)
+    .filter((r) => r.x2 > r.x1 && r.y2 > r.y1);
+  return unionRectArea(rects);
+}
+
+/**
+ * 柜体投影面积（㎡）—— 兼容旧入口 `cabinetFootprintArea(wall)`。
+ * 传入 room（带 walls[]）时按墙分组：每面墙各自并集后相加；
+ * 传入单墙视图（只有 cabinets）时等价于 wallProjectionArea。
+ */
+export function cabinetFootprintArea(wall) {
+  if (!wall) return 0;
+  const walls = Array.isArray(wall.walls) ? wall.walls : null;
+  const cabs = wall.cabinets || [];
+  if (!walls || walls.length <= 1) return wallProjectionArea(wall);
+  const keys = walls.map((w) => w.id);
+  const first = keys[0] || '';
+  const buckets = new Map(keys.map((k) => [k, []]));
+  cabs.forEach((c) => {
+    /* 归属缺失/失效的柜子归到第一面墙，避免「看不见的面积」 */
+    const k = keys.includes(c.wallId) ? c.wallId : first;
+    buckets.get(k).push(c);
+  });
+  let total = 0;
+  keys.forEach((k) => { total += wallProjectionArea({ cabinets: buckets.get(k) }); });
+  return Math.round(total * 100) / 100;
+}
+
+/** 整个空间的投影面积（㎡）= 各墙并集之和 */
+export function roomProjectionArea(room) {
+  return cabinetFootprintArea(room);
+}
+
+/**
+ * 平面轮廓并集面积（㎡）—— 占地口径。
+ * 用每柜的**平面 footprint**（含圆角圆弧采样）在平面世界坐标里求并集，
+ * 转角处两柜交叠只算一次；与墙面投影面积是两个不同口径，别混用。
+ */
+export function roomPlanFootprintArea(room) {
+  const walls = (room && room.walls) || [];
+  if (!walls.length) return 0;
+  const segs = floorplanSegments(room);
+  const byId = new Map(segs.map((sg) => [sg.id, sg]));
+  const fallback = segs[Number((room && room.activeWallIdx) || 0)] || segs[0];
+  const poly = [];
+  ((room && room.cabinets) || []).forEach((cb) => {
+    if (cb.hidden || !(cb.w > 0) || !(cb.d > 0)) return;
+    const sg = byId.get(cb.wallId) || fallback;
+    if (!sg) return;
+    const pts = planOutlineWorld(sg, cb);
+    if (pts && pts.length >= 3) poly.push(pts);
+  });
+  if (!poly.length) return 0;
+  return Math.round((outlineUnionArea(poly) / 1000000) * 100) / 100;
 }
 
 /* ---------- 整墙 BOM ---------- */

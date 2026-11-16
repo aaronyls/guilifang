@@ -1,11 +1,15 @@
 ﻿import { S, PAD } from './constants.js';
 import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
-import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell, cabinetPlanOutline, cabinetPlanFrame } from './cabinet.js';
+import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell } from './cabinet.js';
 import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints, findClosedLoops, wallJointExtends, wallTJoints } from './geometry.js';
+import { findClosedLoops, wallTJoints } from './geometry.js';
+/* M9：平面几何唯一实现（2D 渲染 / 投影面积 / 方案包平面图共用） */
+import {
+  floorplanSegments, planLocalToWorld, cabPlanWorld, planOutlineWorld, planRectWorld, planFootprint,
+} from './planGeom.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -763,37 +767,10 @@ export function drawCabinetPlain(cb, styleIdx, colors, opts = {}) {
 const escXml = (v) => String(v == null ? '' : v)
   .replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-export function floorplanSegments(room) {
-  const walls = (room && room.walls) || [];
-  /* v3.9：端点落在别的墙上（端点或中段）时，沿自身方向**向外延展「宿主墙厚/2」**，
-   * 让它的端头整个贴在宿主墙的侧面上（角部实体闭合，不再各退一步留缺口）。
-   * wall.length 仍是含相交位置的输入长度，只影响绘制。 */
-  const ext = wallJointExtends(walls);
-  return walls.map((w) => {
-    const angle = Number(w.angle) || 0;
-    const a = (angle * Math.PI) / 180;
-    const x = Number(w.x) || 0;
-    const y = Number(w.y) || 0;
-    const len = Math.max(0, Number(w.length) || 0);
-    const t = Math.max(40, Number(w.thickness) || 120);
-    const dx = Math.cos(a);
-    const dy = Math.sin(a);
-    const ex = x + len * dx;
-    const ey = y + len * dy;
-    const tr = ext.get(w.id) || { s: 0, e: 0 };
-    const es = Math.min(Math.max(0, tr.s), len * 0.5);
-    const ee = Math.min(Math.max(0, tr.e), len * 0.5);
-    /* 绘制段 = 中心线端点各向外延展 es / ee：sx/sy = 起点，vx/vy = 终点
-     * （ts/te 恒 0，只为兼容旧调用方） */
-    const sx = x - dx * es;
-    const sy = y - dy * es;
-    const vLen = len + es + ee;
-    return {
-      id: w.id, name: w.name || w.id, angle, x, y, len, t, dx, dy, ex, ey,
-      ts: 0, te: 0, es, ee, vlen: vLen, sx, sy, vx: sx + dx * vLen, vy: sy + dy * vLen,
-    };
-  });
-}
+/* M9：floorplanSegments / planLocalToWorld / cabPlanWorld / planOutlineWorld /
+ * planRectWorld / planFootprint 全部抽到 core/planGeom.js（2D、面积、方案包三处同源）。
+ * 这里保留 re-export，组件层与 QA 的 `render2d.floorplanSegments` 用法不变。 */
+export { floorplanSegments } from './planGeom.js';
 
 /* 平面图取景（mm）：所有墙段端点 ± 墙厚/2 + padding */
 export function floorplanViewport(room, opts = {}) {
@@ -829,67 +806,6 @@ export function floorplanViewport(room, opts = {}) {
   });
   minX -= pad; minY -= pad; maxX += pad; maxY += pad;
   return { minX, minY, vbW: Math.max(800, maxX - minX), vbH: Math.max(800, maxY - minY), segs };
-}
-
-/* 平面局部坐标 (u=沿墙, v=深度) → 世界坐标。
- * M2.2：深度 0 从「墙内表面」起算（+墙厚/2），保证柜子贴墙那条边始终贴墙。 */
-function planLocalToWorld(sg, along0, u, v, side = 1) {
-  /* v3.7：墙有两个面。side=+1 = 法线正侧（原来的「室内侧」），-1 = 另一面。
-   * v 始终是「从所在那一面的表面往外的深度」，翻面只改法线符号。 */
-  const off = (sg.t / 2 + v) * (side < 0 ? -1 : 1);
-  return {
-    x: sg.x + sg.dx * (along0 + u) - sg.dy * off,
-    y: sg.y + sg.dy * (along0 + u) + sg.dx * off,
-  };
-}
-
-/** 柜体本地 (u,v) → 平面世界坐标：先过 cabinetPlanFrame，再按所在面镜像 */
-function cabPlanWorld(sg, cb, along0, u, v) {
-  const fr = cabinetPlanFrame(cb);
-  const side = Number(cb.side) < 0 ? -1 : 1;
-  const q = fr.place(u, v);
-  /* 反面 = 把整块绕竖直轴转 180°：沿墙坐标镜像到同一条占位区间内 */
-  const uu = side > 0 ? q.u : fr.extent.u1 - q.u;
-  return planLocalToWorld(sg, along0, uu, q.v, side);
-}
-
-/* 柜体平面轮廓 → 世界坐标点列（沿墙 x、深度 y；cornerR 圆角按采样折线展开）
- * v3.6：轮廓先过 cabinetPlanFrame（绕轮廓中心旋转 + 贴墙归位），2D/3D/拾取同一口径 */
-function planOutlineWorld(sg, cb) {
-  const outline = cabinetPlanOutline(cb);
-  const along0 = Number(cb.x) || 0;
-  return outlinePoints(outline).map((p) => cabPlanWorld(sg, cb, along0, p.x, p.y));
-}
-
-/* 预留块平面矩形 → 世界坐标角点（块没有轮廓圆角） */
-function planRectWorld(sg, b) {
-  const along0 = Number(b.x) || 0;
-  const w = Math.max(1, Number(b.w) || 0);
-  const d = Math.max(1, Number(b.d) || 600);
-  return [
-    planLocalToWorld(sg, along0, 0, 0),
-    planLocalToWorld(sg, along0, w, 0),
-    planLocalToWorld(sg, along0, w, d),
-    planLocalToWorld(sg, along0, 0, d),
-  ];
-}
-
-/* 柜体/预留块的俯视投影矩形：沿墙偏移 offset、宽 width、向内 depth（可再按 rotation 旋转） */
-function planFootprint(sg, offset, width, depth, rotationDeg = 0, side = 1) {
-  const rot = ((Number(rotationDeg) || 0) * Math.PI) / 180;
-  const cos = Math.cos(rot);
-  const sin = Math.sin(rot);
-  const ux = sg.dx * cos - sg.dy * sin;
-  const uy = sg.dx * sin + sg.dy * cos;
-  const vx = -uy;
-  const vy = ux;
-  const ox = sg.x + sg.dx * offset;
-  const oy = sg.y + sg.dy * offset;
-  const p = (t, d) => {
-    const dd = side < 0 ? -d : d;
-    return `${r2(ox + ux * t + vx * dd)},${r2(oy + uy * t + vy * dd)}`;
-  };
-  return `${p(0, 0)} ${p(width, 0)} ${p(width, depth)} ${p(0, depth)}`;
 }
 
 /* T 型接头标注（v3.8）：接头刻度 + 「到两边」两个距离。

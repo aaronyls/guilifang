@@ -6,7 +6,9 @@ import { MATERIALS } from '../data/index.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf } from './cabinet.js';
 import { backThickness } from './parts.js';
 import { S, PAD } from './constants.js';
-import { drawCabinetPlain } from './render2d.js';
+import { drawCabinetPlain, floorplanViewport } from './render2d.js';
+/* M9：平面几何唯一实现（与 2D 平面图 / 投影面积同源） */
+import { planOutlineWorld, planRectWorld, planWallEdge } from './planGeom.js';
 /* 工程文件的 schema 版本只有 persist.js 一个真相源：
  * 导出侧硬编码会导致「导出 schema:2 → 再导入被旧迁移逻辑重建 walls」的数据丢失。 */
 import { SCHEMA } from './persist.js';
@@ -579,7 +581,9 @@ export function cabinetCellRows(cb) {
 export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
   const wallW = wall.w * S, wallH = wall.h * S;
   const vbW = Math.round(wallW + ANN.L + ANN.R);
-  const vbH = Math.round(wallH + ANN.T + ANN.B);
+  /* M9/T4.2：底部多留 44px —— 矮墙（如 2400 高）时「墙宽」总尺寸线会压到图签上，
+   * 图签固定在底部右下角，把它的位置往下推一档最省事（不影响三视图口径）。 */
+  const vbH = Math.round(wallH + ANN.T + ANN.B) + 44;
   const ox = ANN.L, oy = ANN.T;
   const dx = ox - PAD, dy = oy - PAD;
   const floorY = oy + wallH;
@@ -587,7 +591,10 @@ export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
   const colors = { cFrame: '#7d838d', cBody: '#ffffff', cText: '#8a909a', cGap: '#8a8f98', cGapLine: '#b9bec7', cSeal: '#d5dae2', cRail: '#8fa3bb' };
   const showCellDims = opts.cellDims !== false;
 
-  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
+  /* zoom：只放大 width/height 属性（viewBox 不变）→ 方案包里图更大更清楚，
+   * 矢量信息一点不损失；不影响三视图导出（默认 1）。 */
+  const zoom = Math.min(3, Math.max(0.5, Number(opts.zoom) || 1));
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(vbW * zoom)}" height="${Math.round(vbH * zoom)}" viewBox="0 0 ${vbW} ${vbH}">`;
   s += buildDefs('#d8dbe1');
   s += `<defs><pattern id="p-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#eef0f3"/><line x1="0" y1="0" x2="0" y2="8" stroke="#b9bec7" stroke-width="1" opacity="0.55"/></pattern>`;
   s += `<pattern id="p-rail" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" fill="#eef2f7"/><line x1="0" y1="0" x2="0" y2="6" stroke="#b9c5d3" stroke-width="1.4" opacity="0.9"/></pattern></defs>`;
@@ -609,7 +616,9 @@ export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
   vis.forEach((cb, i) => {
     const bx = ox + cb.x * S;
     const bw = cb.w * S;
-    const label = `G${i + 1}`;
+    const label = typeof opts.tagOf === 'function'
+      ? (opts.tagOf(cb) || `G${i + 1}`)
+      : `G${i + 1}`;
     const name = (cb.name || '').replace(/[<>&"]/g, '');
     const tw = 6.4 * (label.length + (name ? name.length + 1 : 0)) + 18;
     const tagW = Math.min(Math.max(tw, 34), Math.max(bw, 34));
@@ -678,7 +687,190 @@ export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
     <text x="${tbx + 8}" y="${tby + 38}" font-size="8.5" fill="${INK2}">${(wall.name || '墙面').replace(/[<>&"]/g, '')} ｜ 墙面 ${wall.w}×${wall.h} mm</text>
     <text x="${tbx + tbW - 8}" y="${tby + 38}" text-anchor="end" font-size="8.5" fill="${INK2}">柜体 ${vis.length} · ${new Date().toLocaleDateString('zh-CN')}</text>
   </g>`;
-  s += `<text x="14" y="${vbH - 12}" font-size="8.5" fill="#9aa0a8">单位 mm ｜ 编号 G1/G2… 对应参数清单 ｜ 净尺寸 = 格内空（不含板厚）｜ 本图为效果参考，工程图与报价以设计师深化为准</text>`;
+  s += `<text x="14" y="${vbH - 12}" font-size="8.5" fill="#9aa0a8">单位 mm ｜ 编号对应参数清单 ｜ 工程图与报价以设计师深化为准</text>`;
   s += `</svg>`;
   return s;
+}
+
+/* =============================================================
+ * M9 / T4.2 交付闭环：平面图 + 按「墙面 × 面」拆分的展开立面
+ *
+ * 多墙体之后，一张「单墙展开立面」已经不足以表达空间：
+ *   - 需要一张平面图交代空间关系（墙段 / 柜体占位 / 转角圆弧 R）
+ *   - 同一面墙可能两面都有柜（side=±1），必须分开出图，否则会画成互相压盖
+ * ============================================================= */
+
+/** 立面出图用的「面」视图列表：每面墙 × 有柜子的那一面 → 一张图 */
+export function wallFaceViews(room) {
+  const walls = (room && room.walls) || [];
+  const cabs = ((room && room.cabinets) || []).filter((c) => !c.hidden);
+  const out = [];
+  walls.forEach((w) => {
+    [1, -1].forEach((side) => {
+      const list = cabs.filter((c) => {
+        /* 缺 wallId 的只归第一面墙（多墙下不能让同一柜出现在每张图上） */
+        const onWall = c.wallId ? c.wallId === w.id : (walls[0] && walls[0].id) === w.id;
+        return onWall && (Number(c.side) < 0 ? -1 : 1) === side;
+      });
+      if (!list.length) return;
+      out.push({
+        wallId: w.id,
+        wallName: w.name || w.id,
+        side,
+        cabinets: list,
+        /* 合成「一面墙」视图给 buildDesignSheetSVG 用（它只认 w/h/cabinets/name） */
+        wall: {
+          id: w.id,
+          name: side < 0 ? `${w.name || w.id} · 背面` : `${w.name || w.id} · 正面`,
+          w: Math.round(Number(w.length) || 0),
+          h: Math.round(Number(w.height) || 0),
+          cabinets: list,
+        },
+      });
+    });
+  });
+  return out;
+}
+
+/** 柜体编号：整个空间统一 G1..Gn（先按墙序，再按沿墙位置），
+ *  平面图、各面立面、参数表共用同一份编号，避免「图上 G3 表里 G5」。 */
+export function cabinetTagMap(room) {
+  const walls = (room && room.walls) || [];
+  const order = new Map(walls.map((w, i) => [w.id, i]));
+  const list = ((room && room.cabinets) || []).filter((c) => !c.hidden)
+    .slice()
+    .sort((a, b) => {
+      const wa = order.has(a.wallId) ? order.get(a.wallId) : 999;
+      const wb = order.has(b.wallId) ? order.get(b.wallId) : 999;
+      return wa - wb || (Number(a.x) || 0) - (Number(b.x) || 0) || (Number(a.y) || 0) - (Number(b.y) || 0);
+    });
+  const map = new Map();
+  list.forEach((c, i) => map.set(c.id, 'G' + (i + 1)));
+  return map;
+}
+
+/** 平面轮廓描述（参数表用）：旋转角 + 前侧圆角半径汇总 */
+export function planShapeText(cb) {
+  const bits = [];
+  const rot = ((Math.round(Number(cb.rotation) || 0) % 360) + 360) % 360;
+  if (rot) bits.push(`↻${rot}°`);
+  const r = cb.cornerR || {};
+  const rr = [['br', '右前'], ['bl', '左前']]
+    .filter(([k]) => Number(r[k]) > 0)
+    .map(([k, n]) => `${n} R${Math.round(Number(r[k]))}`);
+  if (rr.length) bits.push(rr.join(' / '));
+  return bits.length ? bits.join('｜') : '矩形';
+}
+
+/**
+ * 平面图（交付用，矢量）：墙带 + 墙名/墙长 + 柜体 footprint（含圆弧）+ 柜编号 + 外形总尺寸
+ * @param {object} room
+ * @param {{scale?:number, tags?:Map, showTJoint?:boolean, title?:string}} opts
+ */
+export function buildFloorplanExportSVG(room, opts = {}) {
+  const k = Number(opts.scale) || 0.22;         // mm → px
+  const tags = opts.tags || cabinetTagMap(room);
+  const vp = floorplanViewport(room, { pad: 700 });
+  const ML = 96, MT = 66, MR = 40, MB = 96;
+  const vbW = Math.round(vp.vbW * k) + ML + MR;
+  const vbH = Math.round(vp.vbH * k) + MT + MB;
+  const X = (mm) => ML + (mm - vp.minX) * k;
+  const Y = (mm) => MT + (mm - vp.minY) * k;
+  const segs = vp.segs;
+
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
+  s += `<style>text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}</style>`;
+  s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="#ffffff"/>`;
+  s += `<text x="${ML}" y="22" font-size="12" fill="${INK}" font-weight="700">${(opts.title || '平面布置图').replace(/[<>&"]/g, '')}</text>`;
+  s += `<text x="${ML}" y="38" font-size="8.5" fill="#9aa0a8">墙段按输入长度 + 接头端贴合绘制 ｜ 柜体为平面 footprint（前侧可带圆弧）｜ 单位 mm</text>`;
+
+  /* ---- 墙带 ---- */
+  segs.forEach((sg) => {
+    const x = X(sg.sx), y = Y(sg.sy);
+    const len = Math.max(1, sg.vlen) * k;
+    const th = Math.max(40, sg.t) * k;
+    s += `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${(Number(sg.angle) || 0).toFixed(2)})">
+      <rect x="0" y="${(-th / 2).toFixed(1)}" width="${len.toFixed(1)}" height="${th.toFixed(1)}" fill="#dde1e7" stroke="#a8aeb8" stroke-width="0.8"/>
+    </g>`;
+    /* 墙名 + 输入长度（沿墙方向排字，竖墙转 -90°；写在墙带**外侧**，不压柜体） */
+    const mx = X(sg.x + sg.dx * sg.len / 2), my = Y(sg.y + sg.dy * sg.len / 2);
+    const horiz = Math.abs(sg.dy) < Math.abs(sg.dx);
+    const lx = mx + sg.dy * (th / 2 + 10);
+    const ly = my - sg.dx * (th / 2 + 10);
+    const rot = horiz ? 0 : -90;
+    s += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK2}" transform="rotate(${rot} ${lx.toFixed(1)} ${ly.toFixed(1)})">${(sg.name || sg.id).replace(/[<>&"]/g, '')} · ${Math.round(sg.len)}</text>`;
+  });
+
+  /* ---- 柜体 footprint ---- */
+  const byId = new Map(segs.map((sg) => [sg.id, sg]));
+  const fallback = segs[Number((room && room.activeWallIdx) || 0)] || segs[0];
+  ((room && room.cabinets) || []).forEach((cb) => {
+    if (cb.hidden) return;
+    const sg = byId.get(cb.wallId) || fallback;
+    if (!sg) return;
+    const pts = planOutlineWorld(sg, cb).map((p) => `${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ');
+    s += `<polygon points="${pts}" fill="#ffffff" stroke="#5b6270" stroke-width="1"/>`;
+    /* 贴墙那条边描粗一点：一眼看出朝向（旋转柜的最贴墙边不是第 0 条边） */
+    const b0 = planOutlineWorld(sg, cb);
+    const we = planWallEdge(sg, cb);
+    if (we.length === 2) {
+      s += `<line x1="${X(we[0].x).toFixed(1)}" y1="${Y(we[0].y).toFixed(1)}" x2="${X(we[1].x).toFixed(1)}" y2="${Y(we[1].y).toFixed(1)}" stroke="#3b82f6" stroke-width="2"/>`;
+    }
+    /* 编号（不透明底，压在柜体上仍然可读） */
+    const cx = b0.reduce((a, p) => a + X(p.x), 0) / Math.max(1, b0.length);
+    const cy = b0.reduce((a, p) => a + Y(p.y), 0) / Math.max(1, b0.length);
+    const tag = tags.get(cb.id) || 'G';
+    s += `<rect x="${(cx - 14).toFixed(1)}" y="${(cy - 8).toFixed(1)}" width="28" height="16" rx="3" fill="#3b82f6" opacity="0.92"/>`;
+    s += `<text x="${cx.toFixed(1)}" y="${(cy + 3.6).toFixed(1)}" text-anchor="middle" font-size="9" fill="#ffffff" font-weight="700">${tag}</text>`;
+    /* 旋转角 + 圆弧 R：交付图必须能读出这两件事 */
+    const r = cb.cornerR || {};
+    const notes = [];
+    const rot = ((Math.round(Number(cb.rotation) || 0) % 360) + 360) % 360;
+    if (rot) notes.push(`↻${rot}°`);
+    if (Number(r.br) > 0) notes.push(`R${Math.round(Number(r.br))}`);
+    if (Number(r.bl) > 0) notes.push(`R${Math.round(Number(r.bl))}`);
+    if (notes.length) {
+      const maxY = Math.max(...b0.map((p) => Y(p.y)));
+      s += `<text x="${cx.toFixed(1)}" y="${(maxY + 11).toFixed(1)}" text-anchor="middle" font-size="8" fill="#8a5a00">${notes.join(' ')}</text>`;
+    }
+  });
+
+  /* ---- 预留块（虚线） ---- */
+  ((room && room.blocks) || []).forEach((b) => {
+    const sg = byId.get(b.wallId) || fallback;
+    if (!sg) return;
+    const pts = planRectWorld(sg, b).map((p) => `${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(' ');
+    s += `<polygon points="${pts}" fill="#f4f6f9" stroke="#9aa0a8" stroke-width="0.9" stroke-dasharray="5 4"/>`;
+  });
+
+  /* ---- 外形总尺寸 ---- */
+  const xs = segs.flatMap((sg) => [sg.x, sg.ex]);
+  const ys = segs.flatMap((sg) => [sg.y, sg.ey]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs);
+  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  if (Number.isFinite(minX)) {
+    s += dimH(X(minX), X(maxX), MT + vp.vbH * k + 26, `外形宽 ${Math.round(maxX - minX)}`, INK, { witnessFrom: MT + vp.vbH * k - 6 });
+    s += dimV(ML - 46, Y(minY), Y(maxY), `外形深 ${Math.round(maxY - minY)}`, INK, { witnessFrom: ML - 8 });
+  }
+
+  /* ---- 图签 ---- */
+  const tbW = 232, tbH = 44;
+  const tbx = vbW - tbW - 10, tby = vbH - tbH - 10;
+  s += `<g>
+    <rect x="${tbx}" y="${tby}" width="${tbW}" height="${tbH}" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
+    <line x1="${tbx}" y1="${tby + 22}" x2="${tbx + tbW}" y2="${tby + 22}" stroke="${INK2}" stroke-width="0.5"/>
+    <text x="${tbx + 8}" y="${tby + 15}" font-size="9.5" fill="${INK}" font-weight="700">柜立方 · 平面布置图</text>
+    <text x="${tbx + 8}" y="${tby + 36}" font-size="8" fill="${INK2}">${((room && room.name) || '空间').replace(/[<>&"]/g, '')} ｜ 墙 ${segs.length} 面</text>
+  </g>`;
+  s += `<text x="12" y="${vbH - 12}" font-size="8" fill="#9aa0a8">蓝色粗边 = 柜体贴墙面 ｜ G 编号对应参数清单 ｜ ↻ = 柜体旋转角，R = 前侧圆弧半径</text>`;
+  s += `</svg>`;
+  return s;
+}
+
+/** 单面墙（某一面）的展开立面：复用 buildDesignSheetSVG，编号走全空间映射 */
+export function buildWallFaceSVG(room, view, styleIdx = 0, opts = {}) {
+  const tags = opts.tags || cabinetTagMap(room);
+  return buildDesignSheetSVG(view.wall, styleIdx, {
+    zoom: 1.6, ...opts, tagOf: (cb) => tags.get(cb.id),
+  });
 }

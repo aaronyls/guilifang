@@ -5,13 +5,14 @@ import { useDesignStore } from '../store/design.js';
 import { getThreeApi } from '../core/sceneBridge.js';
 import { renderWallSVG } from '../core/render2d.js';
 import {
-  buildThreeViewSVG, buildProjectJSON, svgToPngDataUrl, downloadDataUrl, downloadText, stamp,
+  buildThreeViewSVG, buildProjectJSON, buildFloorplanExportSVG,
+  svgToPngDataUrl, downloadDataUrl, downloadText, stamp,
 } from '../core/exporters.js';
 import { partsToCSV } from '../core/parts.js';
 import { downloadDesignerPack } from '../core/designerPack.js';
 
 const store = useDesignStore();
-const checks = ref(['designPack', 'effect', 'views', 'project']);
+const checks = ref(['designPack', 'plan', 'effect', 'views', 'project']);
 const scale = ref(2);
 const exporting = ref(false);
 
@@ -22,6 +23,7 @@ const visible = computed({
 
 const OPTIONS = [
   { key: 'designPack', name: '设计师方案包', desc: '一个文件全打包：带标注立面图 + 柜体参数与\n分格明细 + 3D 效果图 + 粗估汇总，可打印 PDF\n或直接发给设计师', tag: 'HTML', hot: true },
+  { key: 'plan', name: '平面布置图', desc: '多墙体空间俯视图：墙段 / 柜体占位 / 旋转与\n圆弧半径标注，带外形总尺寸，可打印', tag: 'PNG' },
   { key: 'effect', name: '3D 渲染效果图', desc: '当前视角的立体效果，PNG 位图', tag: 'PNG' },
   { key: 'views', name: '施工三视图', desc: '含柜门 / 无柜门各一张（无门版暴露内部格局），\n每格中心标注净宽×高，带尺寸标尺，可打印深化', tag: 'PNG' },
   { key: 'elevation', name: '2D 立面图', desc: '当前墙面的立面排版图，无网格背景', tag: 'PNG' },
@@ -40,6 +42,13 @@ async function doExport() {
   try {
     if (has('designPack')) {
       await downloadDesignerPack(store, { scale: scale.value });
+      ok++; await sleep(260);
+    }
+    if (has('plan')) {
+      /* M9/T4.2：多墙体之后，平面图是交付里交代空间关系的第一张图 */
+      const svg = buildFloorplanExportSVG(store.room, { scale: 0.22 });
+      const png = await svgToPngDataUrl(svg, scale.value);
+      downloadDataUrl(png, `${base}-平面布置图.png`);
       ok++; await sleep(260);
     }
     if (has('effect')) {

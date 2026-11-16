@@ -62,10 +62,13 @@ const status = computed(() => {
   }
 
   /* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次） */
-  const area = cabinetFootprintArea(wall);
+  const area = cabinetFootprintArea(store.room);
+  /* M9/T4.1：平面干涉（跨墙/跨面穿模）才提示，同墙同面压柜是正常做法 */
+  const clash = (store.planInterferences || []).filter((x) => x.kind === 'crossFace');
+  const planSnap = store.planSnap && store.planSnap.kind ? store.planSnap : null;
   const boards = wall.cabinets.reduce((a, c) => a + c.cells.length, 0);
   const bom = store.bom.summary;
-  return { selName, info, area, boards, pieces: bom.pieces, sheets: bom.sheets };
+  return { selName, info, area, boards, pieces: bom.pieces, sheets: bom.sheets, clash, planSnap };
 });
 </script>
 
@@ -77,6 +80,12 @@ const status = computed(() => {
       <span>面板 {{ status.boards }}</span>
       <span>板件 {{ status.pieces }} / 板材 {{ status.sheets }} 张</span>
       <span>投影面积 {{ status.area.toFixed(2) }} ㎡</span>
+      <span v-if="status.clash.length" class="warn" :title="status.clash.map(c => c.a + ' ↔ ' + c.b).join('\n')">
+        平面干涉 {{ status.clash.length }} 处
+      </span>
+      <span v-else-if="status.planSnap" class="snap">
+        已吸附{{ status.planSnap.kind === 'wallStart' ? '墙起点' : (status.planSnap.kind === 'wallEnd' ? '墙末端' : '相邻柜体') }}
+      </span>
       <span>视图 {{ store.viewMode.toUpperCase() }}</span>
       <span>缩放 {{ Math.round(store.zoom * 100) }}%</span>
     </span>
@@ -84,6 +93,8 @@ const status = computed(() => {
 </template>
 
 <style scoped>
+.statusbar .warn { color: #b45309; font-weight: 600; }
+.statusbar .snap { color: var(--primary, #2563eb); }
 .statusbar {
   height: var(--statusbar-h);
   background: var(--panel);

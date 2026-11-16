@@ -13,7 +13,7 @@ import { ElMessage } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
 import { MATERIALS } from '../data/index.js';
 import { BOARD_TYPES, HARDWARE_PRICE } from '../data/prices.js';
-import { cabinetFootprintArea, COST_CAT_NAMES } from '../core/parts.js';
+import { cabinetFootprintArea, roomPlanFootprintArea, COST_CAT_NAMES } from '../core/parts.js';
 
 const store = useDesignStore();
 
@@ -27,9 +27,13 @@ const summary = computed(() => store.bom.summary);
 const money = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
 const num = (n, d = 0) => Number(n || 0).toFixed(d);
 
-const cabCount = computed(() => store.wall.cabinets.filter((c) => !c.hidden).length);
-/* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次） */
-const projArea = computed(() => cabinetFootprintArea(store.wall));
+const cabCount = computed(() => (store.room.cabinets || []).filter((c) => !c.hidden).length);
+/* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次）
+ * M9/T4.3：整个空间口径 —— 多墙时各面墙分别并集后相加（跨墙不能合并区间）；
+ * 旋转柜的沿墙跨度由 cabinetPlanFrame 给出。 */
+const projArea = computed(() => cabinetFootprintArea(store.room));
+/* 占地：平面轮廓并集（转角柜/旋转柜真实占的地面，与投影面积是两个口径） */
+const planArea = computed(() => roomPlanFootprintArea(store.room));
 
 const boardOptions = Object.keys(BOARD_TYPES).map((k) => ({
   value: k,
@@ -189,6 +193,10 @@ function openBom() {
           <span>板件 / 板材</span>
           <b>{{ summary.pieces }}<i>块</i> · {{ summary.sheets }}<i>张</i></b>
         </div>
+        <div class="q-metric">
+          <span>占地（平面轮廓并集）</span>
+          <b>{{ num(planArea, 2) }}<i>㎡</i></b>
+        </div>
       </div>
     </div>
 
@@ -272,7 +280,8 @@ function openBom() {
     <div class="q-note" v-if="shelfLine">工艺构成：{{ shelfLine }}</div>
     <div class="q-note dim">
       计价口径：板件按净锯面积（成品尺寸 − 封边厚度）× 所选板材类型单价 × 厚度系数；柜体 / 柜门板材分开计价，面板贴皮饰面不另计价；
-      板材按 1220×2440、利用率 82% 折算张数。投影面积 = 柜体投影到墙面所占的面积（重叠部分只算一次）。
+      板材按 1220×2440、利用率 82% 折算张数。投影面积 = 柜体投影到墙面所占的面积（同一面墙重叠部分只算一次）；
+      占地 = 平面 footprint 并集（转角 / 旋转柜真实占的地面），两者口径不同，不能互相比较。
       不含台面、五金升级、现场安装与上楼费，实际以工厂复尺报价为准。
     </div>
 
