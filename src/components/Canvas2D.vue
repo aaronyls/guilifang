@@ -6,7 +6,7 @@ import {
   hitDivider, hitCellHandle, cabOrigin, bodyOrigin, hitDecor, hitDecorAnywhere, pickAt2D,
 } from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
-import { overlaps, resolvePosition, snapMove } from '../core/geometry.js';
+import { overlaps, resolvePosition, snapMove, snapToWallNetwork } from '../core/geometry.js';
 import { cellIndexAt, panelAt, cabinetPlanFrame } from '../core/cabinet.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { TYPE_NAMES } from '../data/index.js';
@@ -33,6 +33,8 @@ const svgString = computed(() => {
       dragWall: (store.drag && store.drag.type === 'wallEnd')
         ? { id: store.drag.wallId, end: store.drag.end }
         : null,
+      /* v3.8：画墙草稿（虚线墙带 + 长度 + 落到宿主墙上的两点距离） */
+      draftWall: store.planDraft || null,
     });
   }
   return renderWallSVG(
@@ -141,6 +143,56 @@ function selectWall(wallId) {
 const CLICK_SLOP = 4;
 const beyondSlop = (drag, ev) => Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) > CLICK_SLOP;
 
+/* ================= v3.8 画墙工具 =================
+ * 按下（墙上任意位置 / 空白处都行）→ 拉一条新墙 → 松开落墙。
+ * 起止点都吸附到「已有墙的中线上任意位置」（T 型接头）或墙端点（L 型转角）；
+ * 终点没吸到墙时再按 45° 倍数吸附角度。落在宿主墙中段时立刻显示「到两边的距离」。 */
+const DRAW_MIN = 100;
+
+function draftThickness() {
+  const walls = (store.room && store.room.walls) || [];
+  return Number(walls[0] && walls[0].thickness) || 120;
+}
+
+/* 由「起点 + 指针」算出草稿（含吸附信息），落墙时复用同一份数据 */
+function buildDraft(a, pt) {
+  const walls = (store.room && store.room.walls) || [];
+  const sn2 = snapToWallNetwork(walls, pt, { tolEnd: 200, tolLine: 160 });
+  let x2 = sn2 ? sn2.x : pt.x;
+  let y2 = sn2 ? sn2.y : pt.y;
+  if (!sn2) {
+    const dx = x2 - a.x;
+    const dy = y2 - a.y;
+    const L0 = Math.hypot(dx, dy);
+    if (L0 > 1) {
+      const raw = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const near = Math.round(raw / 45) * 45;
+      const diff = Math.abs((((raw - near) % 360) + 540) % 360 - 180);
+      const L = Math.max(DRAW_MIN, Math.round(L0 / 10) * 10);
+      const rr = ((diff <= 8 ? near : raw) * Math.PI) / 180;
+      x2 = a.x + Math.cos(rr) * L;
+      y2 = a.y + Math.sin(rr) * L;
+    }
+  }
+  return {
+    x1: a.x, y1: a.y, x2, y2,
+    t: draftThickness(),
+    snap1: a.snap || null,
+    snap2: sn2 || null,
+  };
+}
+
+function startWallDraw(ev, ctm, vp) {
+  const pt = ptFromMatrix(ev, ctm);
+  if (!pt) return;
+  const walls = (store.room && store.room.walls) || [];
+  const sn = snapToWallNetwork(walls, pt, { tolEnd: 200, tolLine: 160 });
+  const a = { x: sn ? sn.x : Math.round(pt.x), y: sn ? sn.y : Math.round(pt.y), snap: sn };
+  store.drag = { type: 'wallDraw', a, ctm, vp };
+  store.planDraft = buildDraft(a, a);
+  cursor.value = 'crosshair';
+}
+
 /* 平面图 pointerdown（M2.2）：
  *  柜体角手柄 → 拖拽调前侧圆角（br/bl；贴墙侧 tl/tr 由 store 拒绝）
  *  墙端点     → ≤4px 单击 = 从该端点 +90° 续接新墙；>4px = 拖拽改墙长
@@ -154,6 +206,9 @@ function onFloorplanDown(ev) {
   /* 拖拽期冻结取景（M3）：平面图 viewBox 随墙长/柜体位置变化实时重算会让画面轻微重排 */
   const vp = floorplanViewport(room);
   const withVp = (o) => ({ ...o, vp });
+
+  /* 0) 画墙工具：最优先（此时点击任何位置都是「起笔」） */
+  if (store.wallDraw) { startWallDraw(ev, ctm, vp); return; }
 
   /* 1) 柜体前侧角手柄 → 拖圆角（角点/半径算法见 planCornerRadius） */
   if (cornerEl) {
@@ -241,6 +296,12 @@ function nearestPlanWall(pt) {
 
 function onFloorplanMove(ev, svg) {
   const drag = store.drag;
+  if (drag && drag.type === 'wallDraw') {
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (pt) store.planDraft = buildDraft(drag.a, pt);
+    cursor.value = 'crosshair';
+    return;
+  }
   if (drag && drag.type === 'wallEnd') {
     if (!drag.moved) {
       if (!beyondSlop(drag, ev)) return;   // 还没到拖拽阈值：保持单击语义
@@ -294,6 +355,7 @@ function onFloorplanMove(ev, svg) {
     return;
   }
   /* 无拖拽：手柄给抓手，柜体给手型，墙体本体给移动光标 */
+  if (store.wallDraw) { cursor.value = 'crosshair'; return; }
   const { wallEl, endEl, cabEl, cornerEl } = floorplanTarget(ev);
   if (cornerEl || endEl) cursor.value = 'grab';
   else if (cabEl) cursor.value = 'pointer';
@@ -345,6 +407,7 @@ function planCornerRadius(cb, corner, pt) {
 /* 双击墙体 → 选中该墙并切到 3D（v3.7：立面已移除，3D 成为柜体编辑主场） */
 function onDblClick(ev) {
   if (store.canvasMode !== 'floorplan') return;
+  if (store.wallDraw) return;
   const { wallEl } = floorplanTarget(ev);
   if (!wallEl) return;
   const wallId = wallEl.getAttribute('data-wall');
@@ -361,6 +424,14 @@ function onEscKey(ev) {
   const tag = t && t.tagName ? String(t.tagName).toLowerCase() : '';
   if (tag === 'input' || tag === 'select' || tag === 'textarea' || (t && t.isContentEditable)) return;
   ev.preventDefault();
+  /* v3.8：画墙模式下 Esc 先退出画墙 */
+  if (store.wallDraw) {
+    if (store.drag && store.drag.type === 'wallDraw') store.clearDrag();
+    store.setWallDraw(false);
+    store.planDraft = null;
+    cursor.value = 'default';
+    return;
+  }
   store.setSelection({ type: 'wall' });
   store.hover = null;
 }
@@ -650,6 +721,21 @@ function addWallFromEnd(drag) {
 
 function onMouseUp() {
   const drag = store.drag;
+  /* 画墙：松开即落墙（太短视为误触，什么都不做） */
+  if (drag && drag.type === 'wallDraw') {
+    const df = store.planDraft;
+    store.clearDrag();
+    store.planDraft = null;
+    cursor.value = store.wallDraw ? 'crosshair' : 'default';
+    if (df) {
+      const L = Math.hypot(df.x2 - df.x1, df.y2 - df.y1);
+      if (L >= DRAW_MIN) {
+        const seg = store.addWallDrawn({ x1: df.x1, y1: df.y1, x2: df.x2, y2: df.y2 });
+        if (seg) ElMessage.success(`已新建「${seg.name}」 ${Math.round(seg.length)} mm`);
+      }
+    }
+    return;
+  }
   /* 端点单击 → 建墙（拖拽路径在 pointermove 里已经处理过长度，不会走到这里） */
   if (drag && drag.type === 'wallEnd' && !drag.moved) {
     store.clearDrag();

@@ -502,61 +502,167 @@ export function findClosedLoops(segments, tol = 2) {
 }
 
 /* =============================================================
- * 墙体接头（v3.7）
+ * 墙体接头（v3.8 重写：端点「依附」到任意墙的中线，含 T 型接头）
  *
- * 平面图里墙是「以中心线为轴、宽度=墙厚」的带子。两面墙在端点相交时，
- * 若各自都按「室内净长」往里扣，画出来的两面墙都会短于用户输入的长度，
- * 与实际尺寸对不上（M4 当时是各扣掉「对方墙厚/2」）。
+ * 平面图里墙是「以中心线为轴、宽度 = 墙厚」的带子。只要一条墙的**端点**落在
+ * 另一条墙的中线上（端点也行、中段也行），两条带子就会在接头处交叉重叠 ——
+ * 看起来像两根墙戳在一起，既挡视线也让人没法按真实长度摆柜子。
  *
- * 现在的口径：**墙按输入长度整段画满，交合处补一个「墙柱」**。
- * 柱 = 每面墙在接头端各向外延伸 墙厚/2、宽 墙厚 的一小段；
- * 两面等厚墙 90° 相交时，这两段的并集正好是一个 墙厚 × 墙厚 的方柱
- * （10cm 墙 → 10×10cm 柱），正是工地上看到的样子。
+ * 口径（用户 2026-11-16 确认）：**wall.length 是「含相交位置」的输入长度**
+ * （= 中心线长度，转角处量到对方中心线），**显示时让两面墙边缘相互贴合**：
+ *   - 搭接方的端点沿自己的方向缩回「宿主墙厚 / 2」→ 正好停在宿主墙的外表面；
+ *   - 宿主墙**不裁**（T 型里那面贯穿墙保持整段）。
+ *   - 共线续接（一面长墙被拆成两段）不算接头，不裁。
  *
- * 只处理「端点重合且不共线」的接头；共线续接（一面长墙拆成两段）不补柱。
- * @returns {Array<{x:number,y:number,t:number,ends:Array<{id,end,angle,t}>}>}
+ * 同时记下「端点落在宿主墙上的位置」：along = 到宿主起点的距离，
+ * d1 = along、d2 = 宿主长度 − along，供平面图标注「端点到两边的距离」。
  * ============================================================= */
-export function wallJoints(walls) {
-  const list = (walls || []).filter(Boolean);
-  const ends = [];
-  list.forEach((w) => {
-    const a = ((Number(w.angle) || 0) * Math.PI) / 180;
-    const L = Math.max(0, Number(w.length) || 0);
-    const x = Number(w.x) || 0;
-    const y = Number(w.y) || 0;
-    const t = Math.max(0, Number(w.thickness) || 120);
-    ends.push({ id: w.id, end: 's', x, y, a, t });
-    ends.push({ id: w.id, end: 'e', x: x + L * Math.cos(a), y: y + L * Math.sin(a), a, t });
-  });
-  const groups = [];
-  ends.forEach((p) => {
-    let g = groups.find((k) => Math.hypot(k.x - p.x, k.y - p.y) <= 2);
-    if (!g) {
-      g = { x: p.x, y: p.y, t: 0, ends: [] };
-      groups.push(g);
-    }
-    g.ends.push(p);
-    g.t = Math.max(g.t, p.t);
-  });
-  return groups.filter((g) => {
-    if (new Set(g.ends.map((e) => e.id)).size < 2) return false;
-    /* 至少有一对方向不共线（夹角 > ~9°）才算接头 */
-    for (let i = 0; i < g.ends.length; i++) {
-      for (let j = i + 1; j < g.ends.length; j++) {
-        if (Math.abs(Math.sin(g.ends[i].a - g.ends[j].a)) >= 0.15) return true;
-      }
-    }
-    return false;
-  });
+
+/** 墙段端点（与 floorplanSegments 同口径，纯几何） */
+function wallEndsOf(w) {
+  const a = ((Number(w && w.angle) || 0) * Math.PI) / 180;
+  const L = Math.max(0, Number(w && w.length) || 0);
+  const x = Number(w && w.x) || 0;
+  const y = Number(w && w.y) || 0;
+  return [
+    { x, y },
+    { x: x + L * Math.cos(a), y: y + L * Math.sin(a) },
+  ];
 }
 
-/** 某面墙的两端是不是接头（3D 建墙柱用） */
-export function wallJointEnds(walls, wallId) {
-  const out = { s: null, e: null };
-  wallJoints(walls).forEach((g) => {
-    g.ends.forEach((en) => {
-      if (en.id === wallId) out[en.end] = g;
+/**
+ * 每条墙两个端点的依附关系。
+ * @returns {Map<string, {s: Attach|null, e: Attach|null}>}
+ *   Attach = { hostId, hostName, hostAngle, along, d1, d2, t, mid }
+ *   mid=true 表示落在宿主墙中段（T 型），false = 落在宿主端点上（L 型转角）
+ */
+export function wallAttachments(walls, opts = {}) {
+  const list = (walls || []).filter(Boolean);
+  const tol = opts.tol != null ? opts.tol : 3;
+  const out = new Map();
+  list.forEach((w) => out.set(w.id, { s: null, e: null }));
+  list.forEach((A) => {
+    const aa = ((Number(A.angle) || 0) * Math.PI) / 180;
+    const aLen = Math.max(0, Number(A.length) || 0);
+    wallEndsOf(A).forEach((p, pi) => {
+      let best = null;
+      list.forEach((B) => {
+        if (B.id === A.id) return;
+        const ba = ((Number(B.angle) || 0) * Math.PI) / 180;
+        const bLen = Math.max(0, Number(B.length) || 0);
+        if (bLen <= 0) return;
+        /* 共线：同一条线上的两段（长墙断开 / 续接）→ 不算接头，不裁 */
+        if (Math.abs(Math.sin(aa - ba)) < 0.15) return;
+        const bx = Number(B.x) || 0;
+        const by = Number(B.y) || 0;
+        const pr = projectOnSegment(p.x, p.y, bx, by, bx + bLen * Math.cos(ba), by + bLen * Math.sin(ba));
+        if (pr.dist > tol) return;
+        const along = pr.t * bLen;
+        const t = Math.max(0, Number(B.thickness) || 120);
+        const cand = {
+          hostId: B.id,
+          hostName: B.name || B.id,
+          hostAngle: Number(B.angle) || 0,
+          along,
+          d1: along,
+          d2: Math.max(0, bLen - along),
+          t,
+          /* 落在宿主端点 40mm 内算「转角」，否则算「T 型中段」 */
+          mid: along > 40 && bLen - along > 40,
+        };
+        /* 同一端点被多条墙穿过时，按宿主墙厚取最大（缩回量取最大才不穿插） */
+        if (!best || cand.t > best.t || (cand.t === best.t && cand.mid && !best.mid)) best = cand;
+      });
+      out.get(A.id)[pi === 0 ? 's' : 'e'] = best;
     });
   });
   return out;
+}
+
+/** 所有「端点到两边距离」的标注点（只取中段依附 / T 型，转角没意义） */
+export function wallTJoints(walls) {
+  const atts = wallAttachments(walls);
+  const list = [];
+  (walls || []).filter(Boolean).forEach((w) => {
+    const rec = atts.get(w.id);
+    if (!rec) return;
+    wallEndsOf(w).forEach((p, pi) => {
+      const att = rec[pi === 0 ? 's' : 'e'];
+      if (!att || !att.mid) return;
+      list.push({ wallId: w.id, end: pi === 0 ? 's' : 'e', x: p.x, y: p.y, ...att });
+    });
+  });
+  return list;
+}
+
+/**
+ * 每面墙两端应该缩回多少（mm）—— 让墙「边缘相互贴合」。
+ * @returns {Map<string, {s:number, e:number}>}
+ */
+export function wallJointTrims(walls) {
+  const list = (walls || []).filter(Boolean);
+  const atts = wallAttachments(walls);
+  const out = new Map();
+  list.forEach((w) => {
+    const rec = atts.get(w.id) || { s: null, e: null };
+    const L = Math.max(0, Number(w.length) || 0);
+    const s = rec.s ? rec.s.t / 2 : 0;
+    const e = rec.e ? rec.e.t / 2 : 0;
+    let ss = Math.min(s, L);
+    let ee = Math.min(e, Math.max(0, L - ss));
+    /* 安全夹取：两端缩回之和不超过墙长八成（极短墙也不会被裁没） */
+    const sum = ss + ee;
+    if (sum > L * 0.8 && sum > 0) {
+      const k = (L * 0.8) / sum;
+      ss = Math.round(ss * k);
+      ee = Math.round(ee * k);
+    }
+    out.set(w.id, { s: ss, e: ee });
+  });
+  return out;
+}
+
+/**
+ * 指针点 → 吸附到墙体网络（画墙 / 拖端点 / 整墙平移都走这里）。
+ * 优先级：别的墙端点（转角） > 任何墙的中线（T 型）。
+ * @returns {null | {x,y,kind:'end'|'line',wallId,along,d1,d2,t,mid}}
+ */
+export function snapToWallNetwork(walls, pt, opts = {}) {
+  const list = (walls || []).filter(Boolean);
+  if (!list.length || !pt) return null;
+  const skip = opts.excludeWallId;
+  const tolEnd = opts.tolEnd != null ? opts.tolEnd : 180;
+  const tolLine = opts.tolLine != null ? opts.tolLine : 150;
+  let endBest = null;
+  let lineBest = null;
+  list.forEach((w) => {
+    if (skip && w.id === skip) return;
+    const a = ((Number(w.angle) || 0) * Math.PI) / 180;
+    const L = Math.max(0, Number(w.length) || 0);
+    const bx = Number(w.x) || 0;
+    const by = Number(w.y) || 0;
+    const t = Math.max(0, Number(w.thickness) || 120);
+    wallEndsOf(w).forEach((p) => {
+      const d = Math.hypot(pt.x - p.x, pt.y - p.y);
+      if (d <= tolEnd && (!endBest || d < endBest.d)) {
+        endBest = {
+          x: Math.round(p.x), y: Math.round(p.y), kind: 'end', wallId: w.id, d, t,
+          hostAngle: Number(w.angle) || 0, along: 0, d1: 0, d2: L, mid: false,
+        };
+      }
+    });
+    if (L <= 0) return;
+    const pr = projectOnSegment(pt.x, pt.y, bx, by, bx + L * Math.cos(a), by + L * Math.sin(a));
+    if (pr.dist > tolLine) return;
+    const along = Math.round(pr.t * L);
+    if (!lineBest || pr.dist < lineBest.d) {
+      lineBest = {
+        x: Math.round(pr.x), y: Math.round(pr.y), kind: 'line', wallId: w.id, d: pr.dist, t,
+        hostAngle: Number(w.angle) || 0,
+        along, d1: along, d2: Math.max(0, L - along),
+        mid: along > 40 && L - along > 40,
+      };
+    }
+  });
+  return endBest || lineBest;
 }

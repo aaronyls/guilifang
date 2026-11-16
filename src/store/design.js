@@ -3,7 +3,7 @@ import { ElMessage } from 'element-plus';
 import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
 import { DECOR_BY_ID } from '../data/decor.js';
-import { findFreePosFor, computeFreeRect, resolvePosition, overlaps } from '../core/geometry.js';
+import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork } from '../core/geometry.js';
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
   cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
@@ -376,6 +376,11 @@ export const useDesignStore = defineStore('design', {
       canvasMode: 'floorplan',
       zoom: 1,
       drag: null,
+      /* v3.8：画墙工具（平面图）。true 时在画布上按下 → 拉出一条新墙；
+       * 起点/终点会吸附到已有墙的中线任意位置（T 型接头） */
+      wallDraw: false,
+      /* 画墙草稿（不进历史，move 时整对象替换以保证响应式） */
+      planDraft: null,
       snapLines: [],           // 拖动时命中的吸附参考线
       genTargetId: null,
       exportVisible: false,
@@ -732,6 +737,53 @@ export const useDesignStore = defineStore('design', {
       this.drag = null;
       return true;
     },
+    /* v3.8：画墙工具开关（平面图）。打开后画布上按下 = 拉新墙 */
+    setWallDraw(on) {
+      this.wallDraw = !!on;
+      if (!this.wallDraw) this.planDraft = null;
+    },
+    /* v3.8：按「平面图两点」直接落一面新墙（画墙工具的提交入口）。
+     * 端点是否落在别的墙上由调用方（Canvas2D 的吸附）决定，这里只负责建段。 */
+    addWallDrawn(seg2, opts = {}) {
+      const room = this.room;
+      const walls = room.walls || [];
+      const x1 = Number(seg2 && seg2.x1) || 0;
+      const y1 = Number(seg2 && seg2.y1) || 0;
+      const x2 = Number(seg2 && seg2.x2) || 0;
+      const y2 = Number(seg2 && seg2.y2) || 0;
+      const len = Math.round(Math.hypot(x2 - x1, y2 - y1));
+      if (len < 100) return null;
+      let maxN = 0;
+      walls.forEach((s) => {
+        const m = /^w(\d+)$/.exec(s.id || '');
+        if (m) maxN = Math.max(maxN, Number(m[1]));
+      });
+      const ref = walls[0] || {};
+      /* 角度保留 2 位小数：整数度在 3m 长的墙上会偏 5mm，端点就落不到墙中线上（v3.8） */
+      const angRaw = ((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI + 360) % 360;
+      const ang = Math.round(angRaw * 100) / 100;
+      this.commit();
+      const seg = {
+        ...makeWall(
+          'w' + (maxN + 1),
+          len,
+          seg2.height != null ? seg2.height : (Number(ref.height) || ROOM_H),
+          seg2.name || `墙 ${walls.length + 1}`,
+        ),
+        angle: ang,
+        x: Math.round(x1),
+        y: Math.round(y1),
+        thickness: seg2.thickness != null ? seg2.thickness : (Number(ref.thickness) || WALL_THICKNESS),
+      };
+      walls.push(seg);
+      room.activeWallIdx = walls.length - 1;
+      this._applyActiveWall(seg);
+      this.canvasMode = 'floorplan';
+      this.selection = { type: 'wall', wallId: seg.id };
+      this.drag = null;
+      if (!opts.keepDraft) this.planDraft = null;
+      return seg;
+    },
     /* 新增墙段并切为活动墙：默认接在最后一面墙末端、转 90°（形成 L/U 型） */
     addWall(opts = {}) {
       const room = this.room;
@@ -893,26 +945,17 @@ export const useDesignStore = defineStore('design', {
         y: start.y + (Number(seg.length) || 0) * Math.sin(ar),
       };
       const SNAP = 220;
-      const others = [];
-      walls.forEach((w, wi) => {
-        if (wi === i) return;
-        const wa = ((Number(w.angle) || 0) * Math.PI) / 180;
-        others.push({ x: Number(w.x) || 0, y: Number(w.y) || 0 });
-        others.push({
-          x: (Number(w.x) || 0) + (Number(w.length) || 0) * Math.cos(wa),
-          y: (Number(w.y) || 0) + (Number(w.length) || 0) * Math.sin(wa),
-        });
+      /* v3.8：不再只吸附「别的墙的端点」，而是吸附整条墙中线 ——
+       * 端点落在任何一面墙的中段都能形成 T 型接头（装修里最常见的构造）。 */
+      const snapOf = (p) => snapToWallNetwork(walls, p, {
+        excludeWallId: seg.id, tolEnd: SNAP, tolLine: 160,
       });
-      const nearest = (p) => {
-        let best = null;
-        let bd = SNAP;
-        others.forEach((o) => {
-          const d = Math.hypot(o.x - p.x, o.y - p.y);
-          if (d <= bd) { bd = d; best = o; }
-        });
-        return best;
+      /* 方向角保留 2 位小数：吸附到墙上时，端点必须**精确**落在墙中线上，
+       * 取整到 1° 会在 3m 长的墙上偏 5mm，接头就判不出来了（v3.8）。 */
+      const dirAngle = (from, to) => {
+        const v = ((Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI + 360) % 360;
+        return Math.round(v * 100) / 100;
       };
-      const dirAngle = (from, to) => ((Math.round((Math.atan2(to.y - from.y, to.x - from.x) * 180) / Math.PI) % 360) + 360) % 360;
       const snapAngle = (raw, current) => {
         /* 只在吸附容差内改角度：0/45/90/…；偏离 >8° 时保持原角度、只改长度 */
         const near = Math.round(raw / 45) * 45;
@@ -921,7 +964,7 @@ export const useDesignStore = defineStore('design', {
         return diff <= 8 ? ((near % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
       };
       if (end === 'end') {
-        const hit = nearest(pt);
+        const hit = snapOf(pt);
         const ang = hit ? dirAngle(start, hit)
           : snapAngle((Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI, angle);
         const nar = (ang * Math.PI) / 180;
@@ -939,7 +982,7 @@ export const useDesignStore = defineStore('design', {
           next.y = Math.round(newEnd.y);
         }
       } else {
-        const hit = nearest(pt);
+        const hit = snapOf(pt);
         const ang = hit ? dirAngle(hit, oldEnd)
           : snapAngle((Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI, angle);
         const nar = (ang * Math.PI) / 180;
@@ -949,8 +992,15 @@ export const useDesignStore = defineStore('design', {
         len = Math.max(300, Math.min(20000, len));
         seg.angle = ang;
         seg.length = len;
-        seg.x = Math.round(oldEnd.x - len * Math.cos(nar));
-        seg.y = Math.round(oldEnd.y - len * Math.sin(nar));
+        /* 吸附到墙上时起点必须**直接落在吸附点**上：用 oldEnd − len·dir 反算会因长度取整
+         * 把起点推离墙中线 1mm，T 型接头就断了（v3.8）。自由拖拽仍按长度反算。 */
+        if (hit) {
+          seg.x = Math.round(hit.x);
+          seg.y = Math.round(hit.y);
+        } else {
+          seg.x = Math.round(oldEnd.x - len * Math.cos(nar));
+          seg.y = Math.round(oldEnd.y - len * Math.sin(nar));
+        }
         /* 共享角点：上一面墙原来终点就在旧起点 → 只改它的长度（角度不变） */
         const prev = walls[i - 1];
         if (prev) {
@@ -972,8 +1022,10 @@ export const useDesignStore = defineStore('design', {
       }
       return seg;
     },
-    /* M2.2：整面墙体拖拽。起点/终点双向吸附到其它墙端点；
-     * 两端都吸附时按两点重定角度与长度 → 可拼出闭合区域。 */
+    /* M2.2：整面墙体拖拽。起点/终点双向吸附（v3.8：吸附到别的墙中线任意位置，
+     * 两端都吸附时按两点重定角度与长度 → 可拼出闭合区域）。
+     * 注意：拖动宿主墙**不会**带着依附在它身上的墙一起走（和 M2 以来「各墙独立」的口径一致）；
+     * 接头靠坐标重合判定，所以拖远了接头就自然断开 —— 需要时把端点重新拖回去吸附。 */
     moveWall(wallId, pt, opts = {}) {
       const room = this.room;
       const walls = room.walls || [];
@@ -986,33 +1038,17 @@ export const useDesignStore = defineStore('design', {
       const len = Math.max(300, Number(seg.length) || 3000);
       const dir = { x: Math.cos(ar), y: Math.sin(ar) };
       const SNAP = 220;
-      const others = [];
-      walls.forEach((w, wi) => {
-        if (wi === i) return;
-        const wa = ((Number(w.angle) || 0) * Math.PI) / 180;
-        others.push({ x: Number(w.x) || 0, y: Number(w.y) || 0 });
-        others.push({
-          x: (Number(w.x) || 0) + (Number(w.length) || 0) * Math.cos(wa),
-          y: (Number(w.y) || 0) + (Number(w.length) || 0) * Math.sin(wa),
-        });
+      const snapOf = (p) => snapToWallNetwork(walls, p, {
+        excludeWallId: seg.id, tolEnd: SNAP, tolLine: 160,
       });
-      const nearest = (p) => {
-        let best = null;
-        let bd = SNAP;
-        others.forEach((o) => {
-          const d = Math.hypot(o.x - p.x, o.y - p.y);
-          if (d <= bd) { bd = d; best = o; }
-        });
-        return best;
-      };
       let start = { x: Math.round(Number(pt.x) || 0), y: Math.round(Number(pt.y) || 0) };
       let end = { x: start.x + len * dir.x, y: start.y + len * dir.y };
-      const sHit = nearest(start);
+      const sHit = snapOf(start);
       if (sHit) {
         start = { x: sHit.x, y: sHit.y };
         end = { x: start.x + len * dir.x, y: start.y + len * dir.y };
       }
-      const eHit = nearest(end);
+      const eHit = snapOf(end);
       if (eHit) {
         const d = Math.hypot(eHit.x - start.x, eHit.y - start.y);
         if (d >= 300) {
@@ -1027,7 +1063,7 @@ export const useDesignStore = defineStore('design', {
         room.h = seg.height;
       }
       return seg;
-    },    /* 切换当前立面编辑的墙（先把旧墙的镜像尺寸写回） */
+    },
     switchActiveWall(i) {
       const room = this.room;
       if (!Array.isArray(room.walls) || i < 0 || i >= room.walls.length) return null;

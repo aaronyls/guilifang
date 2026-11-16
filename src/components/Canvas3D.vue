@@ -4,7 +4,7 @@ import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
-import { outlinePoints, wallJointEnds } from '../core/geometry.js';
+import { outlinePoints } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -1398,16 +1398,10 @@ function rebuild() {
       wallEdge.userData = { kind: 'wall', wallId: seg.id };
       wg.add(wallEdge);
 
-      /* v3.7：接头墙柱 —— 在接头端向外延伸「墙厚/2 × 墙厚」的一小段。
-       * 两面等厚墙 90° 相交时，两段并集正好是一个「墙厚 × 墙厚」的方柱，
-       * 于是墙可以按输入长度整段画满，不用互相扣长度。 */
-      const je = wallJointEnds(roomWalls(), seg.id);
-      const half = wallTW / 2;
-      [['s', -1], ['e', 1]].forEach(([k, dir]) => {
-        if (!je[k]) return;
-        const capX = dir > 0 ? ww / 2 + half / 2 : -ww / 2 - half / 2;
-        addBox(wg, half, wh, wallTW, capX, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wallJoint', wallId: seg.id });
-      });
+      /* v3.8：墙按输入长度整段画，**不补墙柱也不裁** ——
+       * 3D 里墙身整个在「室内面」之后（z ∈ [-t, 0]），L 角两面墙在中心线处
+       * 自然首尾贴合，看不出交叉；2D 才需要按「宿主墙厚/2」缩回显示。
+       * T 型接头处的重叠藏在实体内部，同样不可见。 */
     }
 
     /* 墙脚基准线 */
@@ -1887,7 +1881,7 @@ function initScene() {
       wallVisible: !!store.showWall3d,
       /* M3：实体墙面网格数（每面墙一块，墙体显隐开关的守门断言） */
       wallMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wall') n++; }); return n; })(),
-      /* v3.7：接头墙柱网格数（与实体墙分开计） */
+      /* v3.7：接头墙柱网格数（v3.8 起墙柱已下线，恒为 0；字段保留给旧断言） */
       jointMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wallJoint') n++; }); return n; })(),
       wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,

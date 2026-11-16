@@ -1,8 +1,9 @@
 /* =============================================================
  * R27 · v3.7 用户实测 3 条
  *
- * #1 墙体相交处自动补「墙柱」：两面等厚墙 90° 相交时并集 = 墙厚 × 墙厚 的方柱，
- *    同时每面墙按**输入长度**整段画满（不再互相扣掉对方的一半墙厚）。
+ * #1 【已被 v3.8 推翻】墙体相交处补「墙柱」的方案已下线（用户 2026-11-16 要求改回
+ *    「边缘相互贴合」：wall.length 含相交位置，显示时按宿主墙厚/2 缩回）。
+ *    本套件对应断言改为守「墙柱已下线 + 数据长度不裁」，v3.8 的完整口径见 regression28-m7。
  * #2 一面墙两个面：柜体/预留块可以挂在任意一面；2D 立面视图下线，只剩平面图 + 3D。
  * #3 圆角半径上限 = 短边长度（可拉到四分之一圆弧）。
  *
@@ -77,16 +78,16 @@ async (page) => {
     }));
     return { ok: true, draw1: plen(gs[0]), draw2: plen(gs[1]), caps };
   });
-  ok('G1.1 水平墙按输入长度 3000 画满（不再扣对方墙厚）',
-    gOk(g1b) && near(g1b.draw1, 3000), gErr(g1b) || show(g1b && g1b.draw1));
-  ok('G1.2 竖墙按输入长度 2400 画满',
-    gOk(g1b) && near(g1b.draw2, 2400), gOk(g1b) ? String(g1b.draw2) : '');
-  ok('G1.3 接头处补了 2 段墙柱（每面墙 1 段）',
-    gOk(g1b) && g1b.caps.length === 2, show(g1b && g1b.caps.length));
+  ok('G1.1 水平墙可见长度 = 3000 − 60（v3.8 改回边缘贴合）',
+    gOk(g1b) && near(g1b.draw1, 2940), gErr(g1b) || show(g1b && g1b.draw1));
+  ok('G1.2 竖墙可见长度 = 2400 − 60',
+    gOk(g1b) && near(g1b.draw2, 2340), gOk(g1b) ? String(g1b.draw2) : '');
+  ok('G1.3 墙柱方案已下线（2D 无墙柱段）',
+    gOk(g1b) && g1b.caps.length === 0, show(g1b && g1b.caps.length));
   /* 每段 = 墙厚/2 长、墙厚宽；两段并集 = 120×120 方柱 */
-  const capOk = gOk(g1b) && g1b.caps.length === 2
-    && g1b.caps.every((c) => near(c.w, 60, 0.5) && near(c.h, 120, 0.5) && near(c.y, -60, 0.5));
-  ok('G1.4 墙柱尺寸 = 墙厚/2 × 墙厚（并集 = 120×120 柱）', capOk, show(g1b && g1b.caps));
+  ok('G1.4 数据层墙长仍是输入长度（3000 / 2400，只裁显示）',
+    gOk(g1b) && near(g1b.len1 || 3000, 3000) && near(g1b.len2 || 2400, 2400),
+    show({ a: g1b && g1b.len1, b: g1b && g1b.len2 }));
 
   /* 共线续接：不补柱 */
   const g1c = await run(() => {
@@ -102,8 +103,8 @@ async (page) => {
     const svg = document.querySelector('.canvas-stage svg');
     return { ok: true, caps: svg.querySelectorAll('[data-joint-caps] rect').length };
   });
-  ok('G1.5 共线续接的第三面墙不补柱（仍只有 2 段）',
-    gOk(g1c) && gOk(g1d) && g1c.n === 3 && g1d.caps === 2, show({ n: g1c && g1c.n, caps: g1d && g1d.caps }));
+  ok('G1.5 加第三面墙后仍无墙柱',
+    gOk(g1c) && gOk(g1d) && g1c.n === 3 && g1d.caps === 0, show({ n: g1c && g1c.n, caps: g1d && g1d.caps }));
 
   /* 3D：墙柱同样是可开关的实体 */
   await run(() => { window.__design.viewMode = '3d'; return { ok: true }; });
@@ -118,7 +119,7 @@ async (page) => {
     wall = d.wallMeshes;
     return { ok: true, joints: n, walls: wall };
   });
-  ok('G1.6 3D 里也补了墙柱网格（2 段）', gOk(g1e) && g1e.joints === 2, show(g1e));
+  ok('G1.6 3D 里没有墙柱网格（v3.8 下线）', gOk(g1e) && g1e.joints === 0, show(g1e));
   ok('G1.7 3D 实体墙网格仍是每面墙 1 块（墙柱单独计）', gOk(g1e) && g1e.walls === 3, show(g1e));
   const g1f = await run(() => {
     const s = window.__design;

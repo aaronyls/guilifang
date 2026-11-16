@@ -5,7 +5,7 @@ import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints, findClosedLoops, wallJoints } from './geometry.js';
+import { outlinePoints, findClosedLoops, wallJointTrims, wallTJoints } from './geometry.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -765,8 +765,9 @@ const escXml = (v) => String(v == null ? '' : v)
 
 export function floorplanSegments(room) {
   const walls = (room && room.walls) || [];
-  /* v3.7：墙不再互相扣长度 —— 每面墙按输入长度整段画满，交合处由墙柱补全
-   *（见 geometry.wallJoints）。ts/te 保留字段恒为 0，老调用方不用改。 */
+  /* v3.8：端点落在别的墙上（端点或中段）时，按「宿主墙厚/2」缩回显示，
+   * 让两面墙**边缘相互贴合**而不是交叉重叠。wall.length 仍是含相交位置的输入长度。 */
+  const trims = wallJointTrims(walls);
   return walls.map((w) => {
     const angle = Number(w.angle) || 0;
     const a = (angle * Math.PI) / 180;
@@ -778,8 +779,9 @@ export function floorplanSegments(room) {
     const dy = Math.sin(a);
     const ex = x + len * dx;
     const ey = y + len * dy;
-    const ts = 0;
-    const te = 0;
+    const tr = trims.get(w.id) || { s: 0, e: 0 };
+    const ts = Math.min(Math.max(0, tr.s), len);
+    const te = Math.min(Math.max(0, tr.e), Math.max(0, len - ts));
     /* 可见段（裁掉接头之后的起止点）：sx/sy = 起点，vx/vy = 终点 */
     const sx = x + dx * ts;
     const sy = y + dy * ts;
@@ -888,6 +890,38 @@ function planFootprint(sg, offset, width, depth, rotationDeg = 0, side = 1) {
   return `${p(0, 0)} ${p(width, 0)} ${p(width, depth)} ${p(0, depth)}`;
 }
 
+/* T 型接头标注（v3.8）：接头刻度 + 「到两边」两个距离。
+ * m = { x, y, hostAngle, t（宿主墙厚）, d1（到宿主起点）, d2（到宿主终点） }
+ * row：同一面墙上多个接头时错行，避免尺寸线与数字叠在一起。
+ * 旋转到宿主墙方向，尺寸线画在墙带外侧（与墙名同侧，但墙名会被推到更外侧）。 */
+function tMarkSvg(m, cAccent, cText, strong = false, row = 0) {
+  const t = Math.max(40, Number(m.t) || 120);
+  const d1 = Math.max(0, Number(m.d1) || 0);
+  const d2 = Math.max(0, Number(m.d2) || 0);
+  const off = t / 2 + 60;
+  const dim = off + 90 + row * 200;
+  const fs = strong ? 116 : 104;
+  let s = `<g data-tmark="1" data-d1="${Math.round(d1)}" data-d2="${Math.round(d2)}" transform="translate(${r2(m.x)} ${r2(m.y)}) rotate(${r2(Number(m.hostAngle) || 0)})">`;
+  /* 接头刻度：一根穿过墙带的短线，标出「接在这里」 */
+  s += `<line x1="0" y1="${r2(-off - 40)}" x2="0" y2="${r2(off + 40)}" stroke="${cAccent}" stroke-width="${strong ? 26 : 18}" opacity="0.9"/>`;
+  const seg = (x1, x2) => {
+    if (Math.abs(x2 - x1) < 30) return '';
+    let o = `<line x1="${r2(x1)}" y1="${r2(-dim)}" x2="${r2(x2)}" y2="${r2(-dim)}" stroke="${cAccent}" stroke-width="14" stroke-dasharray="56 40" opacity="0.75"/>`;
+    o += `<line x1="${r2(x1)}" y1="${r2(-dim - 44)}" x2="${r2(x1)}" y2="${r2(-dim + 44)}" stroke="${cAccent}" stroke-width="14" opacity="0.75"/>`;
+    o += `<line x1="${r2(x2)}" y1="${r2(-dim - 44)}" x2="${r2(x2)}" y2="${r2(-dim + 44)}" stroke="${cAccent}" stroke-width="14" opacity="0.75"/>`;
+    return o;
+  };
+  s += seg(0, -d1);
+  s += seg(0, d2);
+  const label = (cx, val) => (Math.abs(val) >= 30
+    ? `<text x="${r2(cx)}" y="${r2(-dim - 70)}" text-anchor="middle" font-size="${fs}" fill="${cAccent}">${Math.round(val)}</text>`
+    : '');
+  s += label(-d1 / 2, d1);
+  s += label(d2 / 2, d2);
+  s += '</g>';
+  return s;
+}
+
 export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) {
   const dark = theme === 'dark';
   const cBg = dark ? '#1f2126' : '#f6f7f9';
@@ -973,6 +1007,18 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   });
 
   /* ---- 墙段（线宽 = 墙厚；选中蓝 / 活动墙深色；端点手柄只给活动/选中墙） ---- */
+  /* v3.8：T 型接头（端点落在别的墙中段）→ 标出「端点到两边的距离」。
+   * 先按宿主墙分组，同一面墙上的多个接头「错行」，墙名再被推到更外侧，三者不打架。 */
+  const tmarks = Array.isArray(opts.tMarks) ? opts.tMarks : wallTJoints(planRoom.walls || []);
+  const trowOf = new Map();          /* `${wallId}#${k}` → row 序号 */
+  const tcountOf = new Map();        /* hostId → 该墙上的接头数 */
+  tmarks.forEach((m) => {
+    const k = tcountOf.get(m.hostId) || 0;
+    tcountOf.set(m.hostId, k + 1);
+    trowOf.set(m, k);
+  });
+  const labelLift = (hostId) => (tcountOf.get(hostId) || 0) * 200;
+
   segs.forEach((sg) => {
     const isActive = sg.id === activeId;
     const isSel = sg.id === selWallId;
@@ -988,7 +1034,7 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     if (!draggingThis) {
       const mx = (sg.sx + sg.vx) / 2;
       const my = (sg.sy + sg.vy) / 2;
-      s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90)}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
+      s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90 - labelLift(sg.id))}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
     }
     if (isActive || isSel) {
       s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="start" cx="${r2(sg.x)}" cy="${r2(sg.y)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
@@ -997,24 +1043,9 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     s += `</g>`;
   });
 
-  /* v3.7：墙体接头补「墙柱」。每面墙在接头端各向外延伸 墙厚/2、宽 墙厚，
-   * 两面等厚墙 90° 相交时并集正好是一个「墙厚 × 墙厚」的方柱（10cm 墙 → 10×10cm），
-   * 所以墙可以按输入长度整段画满，不用再互相扣掉对方的一半墙厚。 */
-  const joints = Array.isArray(opts.joints) ? opts.joints : wallJoints(planRoom.walls || []);
-  if (joints.length) {
-    s += '<g data-joint-caps="1" style="pointer-events:none">';
-    joints.forEach((j) => {
-      j.ends.forEach((en) => {
-        const isSel = en.id === selWallId;
-        const isAct = en.id === activeId;
-        const fill = isSel ? cSel : (isAct ? cWallActive : cWall);
-        const dir = en.end === 'e' ? 1 : -1;
-        const half = en.t / 2;
-        s += `<g transform="translate(${r2(en.x)} ${r2(en.y)}) rotate(${r2((en.a * 180) / Math.PI)})">`;
-        s += `<rect x="${r2(dir > 0 ? 0 : -half)}" y="${r2(-half)}" width="${r2(half)}" height="${r2(en.t)}" fill="${fill}" opacity="${isSel || isAct ? 1 : 0.85}"/>`;
-        s += `</g>`;
-      });
-    });
+  if (tmarks.length) {
+    s += '<g data-tjoint="1" style="pointer-events:none">';
+    tmarks.forEach((m) => { s += tMarkSvg(m, cSel, cText, false, trowOf.get(m) || 0); });
     s += '</g>';
   }
 
@@ -1037,6 +1068,44 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
       s += `<text x="0" y="${r2(my - 88)}" text-anchor="middle" font-size="128" fill="#ffffff" style="pointer-events:none">${tx}</text>`;
       s += `</g>`;
     }
+  }
+
+  /* 画墙草稿（v3.8）：从起点拖到当前指针 —— 虚线墙带 + 长度/角度气泡。
+   * opts.draftWall = { x1,y1,x2,y2, t, snap1, snap2 }
+   *   snap1/snap2：起点/终点吸附到的宿主墙（用于画「到两边的距离」） */
+  const df = opts.draftWall;
+  if (df && Number.isFinite(df.x1) && Number.isFinite(df.x2)) {
+    const ddx = df.x2 - df.x1;
+    const ddy = df.y2 - df.y1;
+    const L = Math.hypot(ddx, ddy);
+    const ang = (Math.atan2(ddy, ddx) * 180) / Math.PI;
+    const t = Math.max(40, Number(df.t) || 120);
+    s += '<g data-wall-draft="1" style="pointer-events:none">';
+    if (L > 1) {
+      s += `<line x1="${r2(df.x1)}" y1="${r2(df.y1)}" x2="${r2(df.x2)}" y2="${r2(df.y2)}" stroke="${cSel}" stroke-width="${r2(t)}" stroke-linecap="butt" opacity="0.32"/>`;
+      s += `<line x1="${r2(df.x1)}" y1="${r2(df.y1)}" x2="${r2(df.x2)}" y2="${r2(df.y2)}" stroke="${cSel}" stroke-width="${r2(t)}" stroke-dasharray="90 70" fill="none" opacity="0.9"/>`;
+      const cx = (df.x1 + df.x2) / 2;
+      const cy = (df.y1 + df.y2) / 2;
+      const tx = `${Math.round(L)}`;
+      const bw = Math.max(300, tx.length * 78 + 90);
+      const off = -t / 2 - 190;
+      s += `<g transform="translate(${r2(cx)} ${r2(cy)}) rotate(${r2(ang)})">`;
+      s += `<rect x="${r2(-bw / 2)}" y="${r2(off - 20)}" width="${r2(bw)}" height="170" rx="26" fill="${cSel}" opacity="0.96"/>`;
+      s += `<text x="${r2(0)}" y="${r2(off + 102)}" text-anchor="middle" font-size="128" fill="#ffffff">${tx}</text>`;
+      s += '</g>';
+    }
+    [[df.x1, df.y1], [df.x2, df.y2]].forEach(([px, py]) => {
+      s += `<circle cx="${r2(px)}" cy="${r2(py)}" r="${r2(handleR * 0.8)}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}"/>`;
+    });
+    /* 端点落在宿主墙中段 → 立刻显示「到两边的距离」（错一行，避开墙名） */
+    [df.snap1, df.snap2].forEach((sn) => {
+      if (!sn || sn.kind !== 'line' || !sn.mid) return;
+      s += tMarkSvg({
+        x: sn.x, y: sn.y, hostAngle: sn.hostAngle != null ? sn.hostAngle : 0,
+        t: sn.t || t, d1: sn.d1, d2: sn.d2,
+      }, cSel, cText, true, 1);
+    });
+    s += '</g>';
   }
 
   s += `</svg>`;

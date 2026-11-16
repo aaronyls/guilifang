@@ -48,6 +48,11 @@ function addBlock() { store.addBlock(); }
 function gen() { if (store.curBlock) store.genTargetId = store.curBlock.id; }
 function split(axis) { store.openSplit(axis); }
 function del() { store.deleteSelection(); }
+/* v3.8：画墙工具（只在平面图里有意义） */
+const canDrawWall = computed(() => store.canvasMode === 'floorplan');
+function toggleWallDraw() {
+  store.setWallDraw(!store.wallDraw);
+}
 
 /* 陈设朝向：快捷条上直接 ±90°，角度与属性面板、3D 模型同一个 store 字段 */
 const decorRot = computed(() => {
@@ -192,6 +197,13 @@ onBeforeUnmount(() => {
 
     <div class="ctx-actions">
       <button v-if="kind === 'wall'" class="act primary" @click="addBlock">＋ 添加柜体块</button>
+      <button
+        v-if="kind === 'wall' && canDrawWall"
+        class="act"
+        :class="{ on: store.wallDraw }"
+        title="在平面图上按下并拖拽，拉出一面新墙；起点/终点可落在任意墙的中段（T 型接头）"
+        @click="toggleWallDraw"
+      >{{ store.wallDraw ? '✕ 结束画墙' : '✎ 画墙' }}</button>
       <button v-if="kind === 'wall' && store.wall.cabinets.length === 0 && store.wall.blocks.length === 0" class="act" @click="store.addCanvas()">＋ 新建画布</button>
 
       <button v-if="kind === 'block'" class="act primary" @click="gen">生成柜子</button>
@@ -297,6 +309,7 @@ onBeforeUnmount(() => {
 .act:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .act.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
 .act.primary:hover:not(:disabled) { background: var(--primary-dark); color: var(--on-primary); }
+.act.on { background: var(--primary-soft, rgba(37,99,235,0.12)); border-color: var(--primary); color: var(--primary); }
 .act.danger { color: var(--danger); }
 .act.danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
 .act:disabled { opacity: 0.42; cursor: not-allowed; }
