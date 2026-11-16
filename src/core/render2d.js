@@ -5,7 +5,7 @@ import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS, STYLES } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
-import { outlinePoints, findClosedLoops, wallJointTrims, wallTJoints } from './geometry.js';
+import { outlinePoints, findClosedLoops, wallJointExtends, wallTJoints } from './geometry.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -765,9 +765,10 @@ const escXml = (v) => String(v == null ? '' : v)
 
 export function floorplanSegments(room) {
   const walls = (room && room.walls) || [];
-  /* v3.8：端点落在别的墙上（端点或中段）时，按「宿主墙厚/2」缩回显示，
-   * 让两面墙**边缘相互贴合**而不是交叉重叠。wall.length 仍是含相交位置的输入长度。 */
-  const trims = wallJointTrims(walls);
+  /* v3.9：端点落在别的墙上（端点或中段）时，沿自身方向**向外延展「宿主墙厚/2」**，
+   * 让它的端头整个贴在宿主墙的侧面上（角部实体闭合，不再各退一步留缺口）。
+   * wall.length 仍是含相交位置的输入长度，只影响绘制。 */
+  const ext = wallJointExtends(walls);
   return walls.map((w) => {
     const angle = Number(w.angle) || 0;
     const a = (angle * Math.PI) / 180;
@@ -779,16 +780,17 @@ export function floorplanSegments(room) {
     const dy = Math.sin(a);
     const ex = x + len * dx;
     const ey = y + len * dy;
-    const tr = trims.get(w.id) || { s: 0, e: 0 };
-    const ts = Math.min(Math.max(0, tr.s), len);
-    const te = Math.min(Math.max(0, tr.e), Math.max(0, len - ts));
-    /* 可见段（裁掉接头之后的起止点）：sx/sy = 起点，vx/vy = 终点 */
-    const sx = x + dx * ts;
-    const sy = y + dy * ts;
-    const vLen = Math.max(0, len - ts - te);
+    const tr = ext.get(w.id) || { s: 0, e: 0 };
+    const es = Math.min(Math.max(0, tr.s), len * 0.5);
+    const ee = Math.min(Math.max(0, tr.e), len * 0.5);
+    /* 绘制段 = 中心线端点各向外延展 es / ee：sx/sy = 起点，vx/vy = 终点
+     * （ts/te 恒 0，只为兼容旧调用方） */
+    const sx = x - dx * es;
+    const sy = y - dy * es;
+    const vLen = len + es + ee;
     return {
       id: w.id, name: w.name || w.id, angle, x, y, len, t, dx, dy, ex, ey,
-      ts, te, vlen: vLen, sx, sy, vx: sx + dx * vLen, vy: sy + dy * vLen,
+      ts: 0, te: 0, es, ee, vlen: vLen, sx, sy, vx: sx + dx * vLen, vy: sy + dy * vLen,
     };
   });
 }

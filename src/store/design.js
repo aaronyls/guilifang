@@ -3,7 +3,7 @@ import { ElMessage } from 'element-plus';
 import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
 import { DECOR_BY_ID } from '../data/decor.js';
-import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork } from '../core/geometry.js';
+import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
   cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
@@ -957,20 +957,27 @@ export const useDesignStore = defineStore('design', {
         return Math.round(v * 100) / 100;
       };
       const snapAngle = (raw, current) => {
-        /* 只在吸附容差内改角度：0/45/90/…；偏离 >8° 时保持原角度、只改长度 */
+        /* 只在吸附容差内改角度：0/45/90/…；偏离 >10° 时保持原角度、只改长度 */
         const near = Math.round(raw / 45) * 45;
         const diff = Math.abs((((raw - near) % 360) + 540) % 360 - 180);
         const cur = Number(current) || 0;
-        return diff <= 8 ? ((near % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
+        return diff <= 10 ? ((near % 360) + 360) % 360 : ((Math.round(cur) % 360) + 360) % 360;
       };
       if (end === 'end') {
         const hit = snapOf(pt);
-        const ang = hit ? dirAngle(start, hit)
-          : snapAngle((Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI, angle);
+        const rawAng = hit
+          ? dirAngle(start, hit)
+          : (Math.atan2(pt.y - start.y, pt.x - start.x) * 180) / Math.PI;
+        /* v3.9：接到墙上时把方向拉直到 0/90/180（相对宿主墙）。
+         * 手拖得到的 88.4° / 91.7° 会变成斜插，看起来「墙永远拉不直」。 */
+        const straight = hit ? straightenOntoWall(walls, hit.wallId, start, rawAng) : null;
+        const ang = straight ? straight.ang : (hit ? rawAng : snapAngle(rawAng, angle));
         const nar = (ang * Math.PI) / 180;
-        let len = hit
-          ? Math.round(Math.hypot(hit.x - start.x, hit.y - start.y))
-          : Math.round(((pt.x - start.x) * Math.cos(nar) + (pt.y - start.y) * Math.sin(nar)) / 10) * 10;
+        let len;
+        if (straight && straight.keep) len = Math.round(Math.hypot(hit.x - start.x, hit.y - start.y));
+        else if (straight) len = straight.len;
+        else if (hit) len = Math.round(Math.hypot(hit.x - start.x, hit.y - start.y));
+        else len = Math.round(((pt.x - start.x) * Math.cos(nar) + (pt.y - start.y) * Math.sin(nar)) / 10) * 10;
         len = Math.max(300, Math.min(20000, len));
         seg.angle = ang;
         seg.length = len;
@@ -983,18 +990,30 @@ export const useDesignStore = defineStore('design', {
         }
       } else {
         const hit = snapOf(pt);
-        const ang = hit ? dirAngle(hit, oldEnd)
-          : snapAngle((Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI, angle);
+        const rawAng = hit
+          ? dirAngle(hit, oldEnd)
+          : (Math.atan2(oldEnd.y - pt.y, oldEnd.x - pt.x) * 180) / Math.PI;
+        /* 拉直：以固定终点 oldEnd 为 anchor，方向取「oldEnd → start」= rawAng + 180 */
+        const backDir = ((rawAng + 180) % 360 + 360) % 360;
+        const straight = hit ? straightenOntoWall(walls, hit.wallId, oldEnd, backDir) : null;
+        const ang = straight
+          ? ((straight.ang + 180) % 360)
+          : (hit ? rawAng : snapAngle(rawAng, angle));
         const nar = (ang * Math.PI) / 180;
-        let len = hit
-          ? Math.round(Math.hypot(oldEnd.x - hit.x, oldEnd.y - hit.y))
-          : Math.round(Math.hypot(oldEnd.x - pt.x, oldEnd.y - pt.y) / 10) * 10;
+        let len;
+        if (straight && straight.keep) len = Math.round(Math.hypot(oldEnd.x - hit.x, oldEnd.y - hit.y));
+        else if (straight) len = straight.len;
+        else if (hit) len = Math.round(Math.hypot(oldEnd.x - hit.x, oldEnd.y - hit.y));
+        else len = Math.round(Math.hypot(oldEnd.x - pt.x, oldEnd.y - pt.y) / 10) * 10;
         len = Math.max(300, Math.min(20000, len));
         seg.angle = ang;
         seg.length = len;
         /* 吸附到墙上时起点必须**直接落在吸附点**上：用 oldEnd − len·dir 反算会因长度取整
          * 把起点推离墙中线 1mm，T 型接头就断了（v3.8）。自由拖拽仍按长度反算。 */
-        if (hit) {
+        if (straight && !straight.keep) {
+          seg.x = straight.x;
+          seg.y = straight.y;
+        } else if (hit) {
           seg.x = Math.round(hit.x);
           seg.y = Math.round(hit.y);
         } else {

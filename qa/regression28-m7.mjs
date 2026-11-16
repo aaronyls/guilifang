@@ -100,10 +100,10 @@ async (page) => {
   await page.waitForTimeout(700);
 
   const g1b = await wallLens();
-  ok('G1.1 水平墙可见长度 2940（缩回宿主墙厚/2 = 60）',
-    gOk(g1b) && near(g1b.lens[0], 2940), gErr(g1b) || show(g1b && g1b.lens));
-  ok('G1.2 竖墙可见长度 2340（同样缩回 60）',
-    gOk(g1b) && near(g1b.lens[1], 2340), gErr(g1b) || show(g1b && g1b.lens));
+  ok('G1.1 水平墙绘制长度 3060（v3.9 延展宿主墙厚/2 = 60）',
+    gOk(g1b) && near(g1b.lens[0], 3060), gErr(g1b) || show(g1b && g1b.lens));
+  ok('G1.2 竖墙绘制长度 2460（同样延展 60）',
+    gOk(g1b) && near(g1b.lens[1], 2460), gErr(g1b) || show(g1b && g1b.lens));
   ok('G1.3 墙柱已下线（2D 无 data-joint-caps）', gOk(g1b) && g1b.caps === 0, show(g1b && g1b.caps));
 
   const g1c = await run(() => {
@@ -163,8 +163,8 @@ async (page) => {
   await page.waitForTimeout(400);
 
   const g2d = await wallLens();
-  ok('G2.6 宿主墙不裁（仍 2940），T 墙被裁 60（900 → 840）',
-    gOk(g2d) && near(g2d.lens[0], 2940) && near(g2d.lens[2], 840), gErr(g2d) || show(g2d && g2d.lens));
+  ok('G2.6 宿主墙不裁（3060），T 墙延展 60（900 → 960，端面贴到宿主外表面）',
+    gOk(g2d) && near(g2d.lens[0], 3060) && near(g2d.lens[2], 960), gErr(g2d) || show(g2d && g2d.lens));
   ok('G2.7 落墙后平面图留着 T 型接头标注（1500 / 1500）',
     gOk(g2d) && g2d.tmarks.length === 1 && g2d.tmarks[0].d1 === 1500 && g2d.tmarks[0].d2 === 1500,
     show(g2d && g2d.tmarks));

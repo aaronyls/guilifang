@@ -6,7 +6,7 @@ import {
   hitDivider, hitCellHandle, cabOrigin, bodyOrigin, hitDecor, hitDecorAnywhere, pickAt2D,
 } from '../core/render2d.js';
 import { S, PAD } from '../core/constants.js';
-import { overlaps, resolvePosition, snapMove, snapToWallNetwork } from '../core/geometry.js';
+import { overlaps, resolvePosition, snapMove, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 import { cellIndexAt, panelAt, cabinetPlanFrame } from '../core/cabinet.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { TYPE_NAMES } from '../data/index.js';
@@ -160,7 +160,27 @@ function buildDraft(a, pt) {
   const sn2 = snapToWallNetwork(walls, pt, { tolEnd: 200, tolLine: 160 });
   let x2 = sn2 ? sn2.x : pt.x;
   let y2 = sn2 ? sn2.y : pt.y;
-  if (!sn2) {
+  let snap2 = sn2;
+  if (sn2) {
+    /* v3.9：终点落在墙上时，如果方向接近与宿主成 0/90/180°，直接拉直 ——
+     * 手拖很难摆正，88°/92° 的斜插看起来就是「拉不直」。 */
+    const raw = (Math.atan2(y2 - a.y, x2 - a.x) * 180) / Math.PI;
+    const st = straightenOntoWall(walls, sn2.wallId, { x: a.x, y: a.y }, raw);
+    if (st && st.keep) {
+      /* 共线续接：只校准角度，长度取到吸附点（起点在中线上，所以终点也在） */
+      const L = Math.hypot(sn2.x - a.x, sn2.y - a.y);
+      const rr = (st.ang * Math.PI) / 180;
+      x2 = a.x + Math.cos(rr) * L;
+      y2 = a.y + Math.sin(rr) * L;
+    } else if (st) {
+      x2 = st.x;
+      y2 = st.y;
+      snap2 = {
+        ...sn2, x: st.x, y: st.y, along: st.along,
+        d1: st.d1, d2: st.d2, mid: st.mid, t: st.t, hostAngle: st.hostAngle,
+      };
+    }
+  } else {
     const dx = x2 - a.x;
     const dy = y2 - a.y;
     const L0 = Math.hypot(dx, dy);
@@ -169,7 +189,7 @@ function buildDraft(a, pt) {
       const near = Math.round(raw / 45) * 45;
       const diff = Math.abs((((raw - near) % 360) + 540) % 360 - 180);
       const L = Math.max(DRAW_MIN, Math.round(L0 / 10) * 10);
-      const rr = ((diff <= 8 ? near : raw) * Math.PI) / 180;
+      const rr = ((diff <= 10 ? near : raw) * Math.PI) / 180;
       x2 = a.x + Math.cos(rr) * L;
       y2 = a.y + Math.sin(rr) * L;
     }
@@ -178,7 +198,7 @@ function buildDraft(a, pt) {
     x1: a.x, y1: a.y, x2, y2,
     t: draftThickness(),
     snap1: a.snap || null,
-    snap2: sn2 || null,
+    snap2,
   };
 }
 

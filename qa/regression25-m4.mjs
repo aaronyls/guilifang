@@ -86,13 +86,14 @@ async (page) => {
       caps: svg.querySelectorAll('[data-joint-caps] rect').length,
     };
   });
-  /* v3.8 口径回到「边缘相互贴合」：wall.length 是含相交位置的输入长度（量到对方中心线），
-   * 显示时每条墙在接头端缩回「宿主墙厚/2」→ 3000 画成 2940、2000 画成 1940；
-   * 墙柱方案已下线（用户 2026-11-16 确认改回）。 */
-  ok('G1.1 水平墙可见长度 = 3000 − 60（缩回宿主墙厚/2）', gOk(g1b) && near(g1b.draw1, 2940), gErr(g1b) || show(g1b && g1b.draw1));
-  ok('G1.2 竖墙可见长度 = 2000 − 60', gOk(g1b) && near(g1b.draw2, 1940), show(g1b && g1b.draw2));
-  ok('G1.3 水平墙画到宿主墙表面（x=3000 − 60 = 2940，不越过对方墙带）',
-    gOk(g1b) && near(g1b.x2, 2940), show(g1b && g1b.x2));
+  /* v3.9 口径：wall.length 是含相交位置的输入长度（量到对方中心线），
+   * 绘制时搭接方**向外延展「宿主墙厚/2」** → 端面整个贴在宿主墙的外表面上
+   * （3000 画成 3060、2000 画成 2060）。既不留缝，也不「换一条边相交」。 */
+  ok('G1.1 水平墙绘制长度 = 3000 + 60（延展到宿主外表面）',
+    gOk(g1b) && near(g1b.draw1, 3060), gErr(g1b) || show(g1b && g1b.draw1));
+  ok('G1.2 竖墙绘制长度 = 2000 + 60', gOk(g1b) && near(g1b.draw2, 2060), show(g1b && g1b.draw2));
+  ok('G1.3 水平墙画到宿主外表面（x=3000 + 60 = 3060）',
+    gOk(g1b) && near(g1b.x2, 3060), show(g1b && g1b.x2));
   ok('G1.3b 墙柱方案已下线（2D 不再画 data-joint-caps）',
     gOk(g1b) && g1b.caps === 0, show(g1b && g1b.caps));
   ok('G1.4 转角不再画补圆（circle 数 = 手柄数）', gOk(g1b) && g1b.circles === g1b.handles,
@@ -128,9 +129,9 @@ async (page) => {
       len3: idx >= 0 ? r.walls[idx].length : null,
     };
   });
-  /* v3.8：第三面墙同样在接头端缩回「宿主墙厚/2」→ 画 1940 / 数据 2000 */
-  ok('G1.6 第三面墙同样缩回 60（画 1940，数据仍是 2000）',
-    gOk(g1c) && g1c.n === 3 && near(g1c.draw3, g1c.len3 - 60), gErr(g1c) || show(g1c));
+  /* v3.9：第三面墙同样在接头端延展「宿主墙厚/2」→ 画 2060 / 数据 2000 */
+  ok('G1.6 第三面墙同样延展 60（画 2060，数据仍是 2000）',
+    gOk(g1c) && g1c.n === 3 && near(g1c.draw3, g1c.len3 + 60), gErr(g1c) || show(g1c));
 
   /* ================= G2 拖墙端点：实时伸缩 + 实时长度 ================= */
   const g2setup = await run(() => {

@@ -4,7 +4,7 @@ import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
-import { outlinePoints } from '../core/geometry.js';
+import { outlinePoints, wallAttachments } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -1372,6 +1372,8 @@ function rebuild() {
   const roomCabs = (room && room.cabinets) || [];
   const roomBlocks = (room && room.blocks) || [];
   const firstId = walls[0] ? walls[0].id : null;
+  /* v3.9：接头延展量（端点落在别的墙上时，墙身沿自身方向穿到对方外表面） */
+  const wallAtts = wallAttachments(walls);
   walls.forEach((seg) => {
     const ww = (Number(seg.length) || 0) * SCALE;
     const wh = (Number(seg.height) || 0) * SCALE;
@@ -1386,22 +1388,25 @@ function rebuild() {
 
     /* 实体墙面：**长度 = 墙段真实长度、厚度 = 墙厚**（M4 修正）。
      * 背面在 z<0、正面贴 z=0：墙身整个在「室内面」之后，柜体背板贴 z=0。
-     * 因为墙身都在各自室内面之后，L 角两面墙在中心线处自然首尾贴合，
-     * 既不会互相穿插，也不用像 2D 那样做接头裁剪（2D 的墙带是以中心线对称的）。
-     * 早先两端各外扩 150mm，会让 3D 墙比 2D 长 300mm（用户实测反馈 #4）。 */
+     * 早先两端各外扩 150mm，会让 3D 墙比 2D 长 300mm（用户实测反馈 #4）。
+     *
+     * v3.9（用户实测）：墙身整个在中心线一侧（z ∈ [-t, 0]），L 角两面墙的墙身
+     * 各在「背离自己室内侧」的方向，角部会空出一个 t×t 的方块 → 看起来是两块端面
+     * 错开一条缝。现在每个接头端再把墙身**向外延展「宿主墙厚」**，正好穿到相邻墙的
+     * 外表面 —— 一面墙的端头整个贴在另一面墙的侧面上，角部实体闭合。 */
     const wallTW = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
+    const att = wallAtts.get(seg.id) || { s: null, e: null };
+    const extS = att.s ? att.s.t * SCALE : 0;
+    const extE = att.e ? att.e.t * SCALE : 0;
+    const wallLen = ww + extS + extE;
+    const wallCx = (extE - extS) / 2;
     if (store.showWall3d) {
-      addBox(wg, ww, wh, wallTW, 0, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wall', wallId: seg.id });
-      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(ww, wh, wallTW));
+      addBox(wg, wallLen, wh, wallTW, wallCx, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wall', wallId: seg.id });
+      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(wallLen, wh, wallTW));
       const wallEdge = new THREE.LineSegments(edgeGeo, MAT.axis);
-      wallEdge.position.set(0, wh / 2, -wallTW / 2);
+      wallEdge.position.set(wallCx, wh / 2, -wallTW / 2);
       wallEdge.userData = { kind: 'wall', wallId: seg.id };
       wg.add(wallEdge);
-
-      /* v3.8：墙按输入长度整段画，**不补墙柱也不裁** ——
-       * 3D 里墙身整个在「室内面」之后（z ∈ [-t, 0]），L 角两面墙在中心线处
-       * 自然首尾贴合，看不出交叉；2D 才需要按「宿主墙厚/2」缩回显示。
-       * T 型接头处的重叠藏在实体内部，同样不可见。 */
     }
 
     /* 墙脚基准线 */

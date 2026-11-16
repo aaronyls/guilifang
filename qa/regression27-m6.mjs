@@ -78,14 +78,13 @@ async (page) => {
     }));
     return { ok: true, draw1: plen(gs[0]), draw2: plen(gs[1]), caps };
   });
-  ok('G1.1 水平墙可见长度 = 3000 − 60（v3.8 改回边缘贴合）',
-    gOk(g1b) && near(g1b.draw1, 2940), gErr(g1b) || show(g1b && g1b.draw1));
-  ok('G1.2 竖墙可见长度 = 2400 − 60',
-    gOk(g1b) && near(g1b.draw2, 2340), gOk(g1b) ? String(g1b.draw2) : '');
+  ok('G1.1 水平墙绘制长度 = 3000 + 60（v3.9 延展到宿主外表面）',
+    gOk(g1b) && near(g1b.draw1, 3060), gErr(g1b) || show(g1b && g1b.draw1));
+  ok('G1.2 竖墙绘制长度 = 2400 + 60',
+    gOk(g1b) && near(g1b.draw2, 2460), gOk(g1b) ? String(g1b.draw2) : '');
   ok('G1.3 墙柱方案已下线（2D 无墙柱段）',
     gOk(g1b) && g1b.caps.length === 0, show(g1b && g1b.caps.length));
-  /* 每段 = 墙厚/2 长、墙厚宽；两段并集 = 120×120 方柱 */
-  ok('G1.4 数据层墙长仍是输入长度（3000 / 2400，只裁显示）',
+  ok('G1.4 数据层墙长仍是输入长度（3000 / 2400，只影响绘制）',
     gOk(g1b) && near(g1b.len1 || 3000, 3000) && near(g1b.len2 || 2400, 2400),
     show({ a: g1b && g1b.len1, b: g1b && g1b.len2 }));
 

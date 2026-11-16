@@ -509,10 +509,12 @@ export function findClosedLoops(segments, tol = 2) {
  * 看起来像两根墙戳在一起，既挡视线也让人没法按真实长度摆柜子。
  *
  * 口径（用户 2026-11-16 确认）：**wall.length 是「含相交位置」的输入长度**
- * （= 中心线长度，转角处量到对方中心线），**显示时让两面墙边缘相互贴合**：
- *   - 搭接方的端点沿自己的方向缩回「宿主墙厚 / 2」→ 正好停在宿主墙的外表面；
- *   - 宿主墙**不裁**（T 型里那面贯穿墙保持整段）。
- *   - 共线续接（一面长墙被拆成两段）不算接头，不裁。
+ * （= 中心线长度，转角处量到对方中心线）；**几何上让搭接方延展到宿主墙的外表面**
+ * （`wallJointExtends`），于是转角处是「一面墙的端头整个贴在另一面墙的侧面上」，
+ * 实体完整、不缺口、不换边。
+ *   - 搭接方的端点沿自身方向**向外延展「宿主墙厚 / 2」** → 端面落在宿主外表面；
+ *   - 宿主墙**不动**（T 型里那面贯穿墙保持整段）。
+ *   - 共线续接（一面长墙被拆成两段）不算接头，不延展。
  *
  * 同时记下「端点落在宿主墙上的位置」：along = 到宿主起点的距离，
  * d1 = along、d2 = 宿主长度 − along，供平面图标注「端点到两边的距离」。
@@ -596,28 +598,31 @@ export function wallTJoints(walls) {
 }
 
 /**
- * 每面墙两端应该缩回多少（mm）—— 让墙「边缘相互贴合」。
- * @returns {Map<string, {s:number, e:number}>}
+ * 每个接头端应该**向外延展**多少（mm）。
+ *
+ * 墙带以中心线为轴对称（宽 = 墙厚）。搭接方的端点是从宿主墙中线上取的，
+ * 所以只要沿自身方向**向外延展「宿主墙厚 / 2」**，它的端面就正好落在宿主墙的
+ * 外表面上 —— 视觉上就是「一面墙的端头整个贴在另一面墙的侧面上」（用户 2026-11-16
+ * 实测要求的效果），而不是各自退让、在角上换一条边相接。
+ *
+ * 宿主墙自己不动：T 型里贯穿墙保持整段；L 角里两面墙各自延展对方的半厚，
+ * 两条带子的并集是一个完整的 L 形实体（外角被填满，没有缺口）。
+ *
+ * 共线续接不算接头 → 不延展（否则两段重叠面积大，3D 里会 z-fighting）。
+ * @returns {Map<string, {s:number, e:number}>} 正值 = 向外延展
  */
-export function wallJointTrims(walls) {
+export function wallJointExtends(walls) {
   const list = (walls || []).filter(Boolean);
   const atts = wallAttachments(walls);
   const out = new Map();
   list.forEach((w) => {
     const rec = atts.get(w.id) || { s: null, e: null };
     const L = Math.max(0, Number(w.length) || 0);
-    const s = rec.s ? rec.s.t / 2 : 0;
-    const e = rec.e ? rec.e.t / 2 : 0;
-    let ss = Math.min(s, L);
-    let ee = Math.min(e, Math.max(0, L - ss));
-    /* 安全夹取：两端缩回之和不超过墙长八成（极短墙也不会被裁没） */
-    const sum = ss + ee;
-    if (sum > L * 0.8 && sum > 0) {
-      const k = (L * 0.8) / sum;
-      ss = Math.round(ss * k);
-      ee = Math.round(ee * k);
-    }
-    out.set(w.id, { s: ss, e: ee });
+    /* 夹取到半墙长：极短墙（<2×延展量）也不会首尾翻折 */
+    const cap = L * 0.5;
+    const es = rec.s ? Math.min(rec.s.t / 2, cap) : 0;
+    const ee = rec.e ? Math.min(rec.e.t / 2, cap) : 0;
+    out.set(w.id, { s: es, e: ee });
   });
   return out;
 }
@@ -665,4 +670,63 @@ export function snapToWallNetwork(walls, pt, opts = {}) {
     }
   });
   return endBest || lineBest;
+}
+
+/**
+ * 端点接到宿主墙后「拉直」（v3.9）。
+ *
+ * 手拖很难精确摆出直角：直接取「吸附点 → 另一端」的方向，得到的往往是 88.4° /
+ * 91.7° 这种斜插，视觉上就是「墙永远拉不直」、「接上去是歪的」。
+ * 这里在**方向接近与宿主成 0°/90°/180°**（容差 tol 度）时，把角度吸附到那个整角，
+ * 并把端点重新算成「从固定端沿该角度射向宿主中线的交点」——
+ * 角度是正的直角/平行，端点又仍然落在宿主中线上，接头不会断。
+ *
+ * @param {Array} walls 全部墙（用来查宿主）
+ * @param {string} hostId 宿主墙 id
+ * @param {{x:number,y:number}} anchor 固定端（墙的另一头）
+ * @param {number} dir 当前方向角（度，从 anchor 指向待求端点）
+ * @param {number} tol 容差（度）
+ * @returns {null|{ang,x,y,len,d1,d2,along,t,hostAngle,mid}}
+ */
+export function straightenOntoWall(walls, hostId, anchor, dir, tol = 12) {
+  const host = (walls || []).find((w) => w && w.id === hostId);
+  if (!host || !anchor || !Number.isFinite(Number(dir))) return null;
+  const hostDeg = Number(host.angle) || 0;
+  const hostA = (hostDeg * Math.PI) / 180;
+  const u = { x: Math.cos(hostA), y: Math.sin(hostA) };
+  const bx = Number(host.x) || 0;
+  const by = Number(host.y) || 0;
+  const hostLen = Math.max(0, Number(host.length) || 0);
+  if (hostLen <= 0) return null;
+  /* 相对宿主的角度，归一到 [-180, 180) */
+  const rel = ((((Number(dir) - hostDeg) % 360) + 540) % 360) - 180;
+  const near = Math.round(rel / 90) * 90;
+  if (Math.abs(rel - near) > tol) return null;
+  const ang = (((hostDeg + near) % 360) + 360) % 360;
+  const ar = (ang * Math.PI) / 180;
+  const v = { x: Math.cos(ar), y: Math.sin(ar) };
+  /* anchor + s·v 与宿主中线求交（den = cross(v, u)） */
+  const den = v.x * u.y - v.y * u.x;
+  if (Math.abs(den) < 1e-6) {
+    /* 方向与宿主平行 = 共线续接：没有交点，只校准角度（端点保持吸附点）。
+     * 但要求固定端本来就在宿主中线上，否则永远接不上。 */
+    const off = Math.abs((anchor.x - bx) * u.y - (anchor.y - by) * u.x);
+    if (off > 5) return null;
+    return { ang: Math.round(ang * 100) / 100, x: null, y: null, len: 0, keep: true };
+  }
+  const s = ((bx - anchor.x) * u.y - (by - anchor.y) * u.x) / den;
+  if (!(s >= 50)) return null;
+  const x = anchor.x + s * v.x;
+  const y = anchor.y + s * v.y;
+  const along = (x - bx) * u.x + (y - by) * u.y;
+  /* 交点必须落在宿主墙身上（拉到墙的延长线上就是悬空了） */
+  if (along < -5 || along > hostLen + 5) return null;
+  return {
+    ang: Math.round(ang * 100) / 100,
+    x: Math.round(x), y: Math.round(y), len: Math.round(s),
+    along: Math.round(along), d1: Math.round(along), d2: Math.round(hostLen - along),
+    t: Math.max(0, Number(host.thickness) || 120),
+    hostAngle: hostDeg,
+    mid: along > 40 && hostLen - along > 40,
+  };
 }
