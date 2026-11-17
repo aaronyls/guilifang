@@ -282,6 +282,19 @@ function ensureStaticMats() {
     MAT.outlineHover = new THREE.LineBasicMaterial({ color: 0x7ea6dc, transparent: true, opacity: 0.85 });
     MAT.outlineDiv = new THREE.LineBasicMaterial({ color: 0xa16207 });
     MAT.handle = new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.3, metalness: 0.78 });
+    /* M10：3D 分格抓手（常态蓝 / 悬停亮蓝 / 拖动预览半透明琥珀） */
+    MAT.divHandle = new THREE.MeshStandardMaterial({
+      color: 0x3b82f6, roughness: 0.35, metalness: 0.05, transparent: true, opacity: 0.72,
+      depthWrite: false,
+    });
+    MAT.divHandleHot = new THREE.MeshStandardMaterial({
+      color: 0x93c5fd, roughness: 0.25, metalness: 0.05, transparent: true, opacity: 0.95,
+      depthWrite: false,
+    });
+    MAT.divGhost = new THREE.MeshStandardMaterial({
+      color: 0xd97706, roughness: 0.5, metalness: 0, transparent: true, opacity: 0.42,
+      depthWrite: false, side: THREE.DoubleSide,
+    });
     MAT.shadow = new THREE.MeshStandardMaterial({ color: 0x2b2d33, roughness: 0.95 });
   }
   // 墙面：浅色主题接近纯白，深色主题改成浅灰（否则一片黑看不出体量）
@@ -1269,8 +1282,250 @@ function refreshOutline() {
       if (outlineHover) outlineRoot.add(outlineHover);
     }
   }
+  /* M10：分格抓手跟着选中对象走（同一层 overlay，不触发场景重建） */
+  refreshDivHandles();
   updateAnchor();
 }
+
+/* =============================================================
+ * M10：3D 直改分格（拖层板线 / 拖中竖板线）
+ *
+ * 背景：v3.7 下线 2D 立面后，分格只能靠属性面板填数字 —— 这里把「直接拖」补回 3D。
+ * 选中柜体时，在每条分格线（cabinetDividerSegments）的前沿画一根抓手：
+ *   - 水平线（层板）→ 拖动手柄上下移动
+ *   - 竖直线（中竖板）→ 拖动左右移动
+ * 松手才写数据（store.dragDivider + 一次 commit），拖拽过程只移动抓手 + 半透明预览板，
+ * 避免每帧整场重建。
+ *
+ * 坐标：柜体本地 (u = 沿柜宽, v = 进深) + 绝对高度 → 世界，
+ *       与 decorWorldPos / 陈设摆放走同一套 cabPlanToWall + toWorld（旋转柜、墙背面都成立）。
+ * 拖动量：把屏幕位移投影到「该轴在屏幕上的单位向量」再除以该轴的 px/mm ——
+ *       斜视角下跟手，也不必往某个平面上反投影。
+ * ============================================================= */
+let divRoot = null;
+const divHandles = [];     // { mesh, ghost, dir, pos, a, b, axis }
+let divHover = null;
+let divDrag = null;
+let divGhost = null;      // 拖动中的半透明预览板（松手即销毁）
+
+/** 柜体本地坐标 → 世界坐标（hAbsMM = 距地面高度 mm） */
+function cabWorldAbs(cb, uMM, vMM, hAbsMM) {
+  const seg = wallSegOf(cb);
+  const ww = (Number(seg && seg.length) || 0) * SCALE;
+  const m = cabPlanToWall(cb, uMM, vMM);
+  return toWorld(seg ? seg.id : null, m.u * SCALE - ww / 2, hAbsMM * SCALE, m.z * SCALE);
+}
+
+/** 该点的三个轴向单位向量（世界）与位置 */
+function cabAxes(cb, uMM, vMM, hAbsMM) {
+  const p = cabWorldAbs(cb, uMM, vMM, hAbsMM);
+  const u0 = cabWorldAbs(cb, uMM - 80, vMM, hAbsMM);
+  const u1 = cabWorldAbs(cb, uMM + 80, vMM, hAbsMM);
+  const v0 = cabWorldAbs(cb, uMM, vMM - 80, hAbsMM);
+  const v1 = cabWorldAbs(cb, uMM, vMM + 80, hAbsMM);
+  const dirU = new THREE.Vector3(u1.x - u0.x, u1.y - u0.y, u1.z - u0.z).normalize();
+  const dirV = new THREE.Vector3(v1.x - v0.x, v1.y - v0.y, v1.z - v0.z).normalize();
+  return { p: new THREE.Vector3(p.x, p.y, p.z), dirU, dirV };
+}
+
+/** 抓手朝向：X = 沿柜宽，Y = 世界竖直，Z = 进深 */
+function orientDivBox(mesh, dirU) {
+  const x = new THREE.Vector3(dirU.x, 0, dirU.z);
+  if (x.lengthSq() < 1e-8) x.set(1, 0, 0);
+  x.normalize();
+  const y = new THREE.Vector3(0, 1, 0);
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  const m4 = new THREE.Matrix4().makeBasis(x, y, z);
+  mesh.quaternion.setFromRotationMatrix(m4);
+}
+
+function clearDivHandles() {
+  if (!divRoot) return;
+  divHandles.forEach((h) => {
+    divRoot.remove(h.mesh);
+    if (h.mesh.geometry) h.mesh.geometry.dispose();
+  });
+  divHandles.length = 0;
+  divHover = null;
+}
+
+/** 选中柜体时重建抓手层（不进场景 group，避免整场重建） */
+function refreshDivHandles() {
+  if (!THREE || !divRoot) return;
+  clearDivHandles();
+  const sel = store.selection;
+  if (!sel || !sel.id) return;
+  /* 选中柜体、面板、分格线时都显示 —— 调分格是这一层的共同目的 */
+  const cb = store.cabinetById(sel.id);
+  if (!cb || cb.hidden) return;
+
+  const body = bodyOf(cb);
+  const seg = wallSegOf(cb);
+  const wallH = Number(seg && seg.height) || 0;
+  const segs = cabinetDividerSegments(cb);
+  const vFront = (Number(cb.d) || 600) + 12;      // 抓手贴在前脸外侧一点，门板也挡不住
+  const tk = 0.22;                                 // 抓手厚度 22mm
+  const dp = 0.34;
+
+  const mk = (dir, pos, a, b) => {
+    const lenMM = Math.max(30, b - a);
+    const isH = dir === 'h';
+    const hAbs = wallH - (Number(cb.y) || 0) - body.top - (isH ? pos : (a + b) / 2);
+    const uMM = isH ? (a + b) / 2 : pos;
+    /* 横竖两条线在「交叉点」处中心重合 → 竖线抓手再往外 10mm，
+     * 交叉处点下去稳定拿到竖线；横线沿长度方向点即可，不会互相抢。 */
+    const axes = cabAxes(cb, uMM, vFront + (isH ? 0 : 10), hAbs);
+    /* 抓手几何：h = 沿柜宽的一根横条；v = 竖直的一根竖条 */
+    const gw = (isH ? lenMM * SCALE : tk);
+    const gh = (isH ? tk : lenMM * SCALE);
+    const geo = new THREE.BoxGeometry(Math.max(0.04, gw), Math.max(0.04, gh), dp);
+    const mesh = new THREE.Mesh(geo, MAT.divHandle);
+    mesh.position.copy(axes.p);
+    orientDivBox(mesh, axes.dirU);
+    mesh.renderOrder = 990;
+    mesh.userData = {
+      kind: 'divHandle', id: cb.id, dir, pos, segA: a, segB: b,
+    };
+    divRoot.add(mesh);
+    const item = { mesh, dir, pos, a, b, cbId: cb.id, axes, lenMM };
+    divHandles.push(item);
+    return item;
+  };
+
+  segs.h.forEach((s) => mk('h', s.pos, s.a, s.b));
+  segs.v.forEach((s) => mk('v', s.pos, s.a, s.b));
+}
+
+/** 相邻两条线太近时优先取离光标近的（靠 raycaster 的最近命中即可） */
+function pickDiv(e) {
+  if (!THREE || !divRoot || !divRoot.children.length) return null;
+  const rc = raycaster();
+  if (!rc) return null;
+  const p = ndcFromEvent(e);
+  rc.setFromCamera(new THREE.Vector2(p.x, p.y), camera);
+  const hits = rc.intersectObjects(divRoot.children, false);
+  for (const h of hits) {
+    const u = h.object.userData;
+    if (u && u.kind === 'divHandle') return { ...u, object: h.object, point: h.point };
+  }
+  return null;
+}
+
+/** 悬停高亮：返回 true 表示命中了抓手（调用方据此改光标并跳过普通 hover） */
+function setDivHover(hit) {
+  const key = hit ? `${hit.id}:${hit.dir}:${hit.pos}` : '';
+  const old = divHover ? `${divHover.id}:${divHover.dir}:${divHover.pos}` : '';
+  if (key === old && !hit) return false;
+  divHandles.forEach((h) => { h.mesh.material = MAT.divHandle; });
+  divHover = hit ? { id: hit.id, dir: hit.dir, pos: hit.pos } : null;
+  if (hit && hit.object) hit.object.material = MAT.divHandleHot;
+  return !!hit;
+}
+
+/** 屏幕位移 → 轴向 mm：先把轴向单位长度投影到屏幕求 px/mm，再投影光标位移 */
+function divDragAxis(cb, item, hAbs) {
+  const isH = item.dir === 'h';
+  const uMM = isH ? (item.a + item.b) / 2 : item.pos;
+  const vFront = (Number(cb.d) || 600) + 12;
+  const a0 = cabWorldAbs(cb, uMM, vFront, hAbs);
+  /* 轴向：h 线沿世界竖直；v 线沿柜宽 */
+  const a1 = isH
+    ? { x: a0.x, y: a0.y + 0.1, z: a0.z }
+    : cabWorldAbs(cb, uMM + 10, vFront, hAbs);
+  const p0 = screenOf(a0);
+  const p1 = screenOf(a1);
+  let dx = p1.x - p0.x;
+  let dy = p1.y - p0.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const mmPerPx = 10 / len;      // 10mm 对应多少像素
+  return { ux: dx / len, uy: dy / len, mmPerPx, p0 };
+}
+
+function screenOf(o) {
+  const el = renderer.domElement;
+  const W = el.clientWidth || 1;
+  const H = el.clientHeight || 1;
+  const v = new THREE.Vector3(o.x, o.y, o.z).project(camera);
+  return { x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H };
+}
+
+function startDivDrag(e, hit) {
+  const cb = store.cabinetById(hit.id);
+  if (!cb) return;
+  const body = bodyOf(cb);
+  const seg = wallSegOf(cb);
+  const wallH = Number(seg && seg.height) || 0;
+  const hAbs = wallH - (Number(cb.y) || 0) - body.top - (hit.dir === 'h' ? hit.pos : (hit.segA + hit.segB) / 2);
+  const item = divHandles.find((h) => h.mesh === hit.object) || {
+    dir: hit.dir, pos: hit.pos, a: hit.segA, b: hit.segB, mesh: hit.object,
+  };
+  const axis = divDragAxis(cb, item, hAbs);
+  store.setSelection({ type: 'divider', id: cb.id, dir: hit.dir, pos: hit.pos });
+  divDrag = {
+    id: cb.id, dir: hit.dir, orig: hit.pos, cur: hit.pos,
+    a: hit.segA, b: hit.segB,
+    px: e.clientX, py: e.clientY,
+    ux: axis.ux, uy: axis.uy, mmPerPx: axis.mmPerPx,
+    item, hAbs, moved: false,
+  };
+  renderer.domElement.style.cursor = hit.dir === 'h' ? 'ns-resize' : 'ew-resize';
+}
+
+function moveDivDrag(e) {
+  const d = divDrag;
+  const cb = store.cabinetById(d.id);
+  if (!cb) return;
+  const along = ((e.clientX - d.px) * d.ux + (e.clientY - d.py) * d.uy) * d.mmPerPx;
+  /* 屏幕轴向 = 「竖直向上」/「沿柜宽正方向」，都要换算成 cell 坐标的增量 */
+  const delta = d.dir === 'h' ? -along : along;
+  const want = Math.round(d.orig + delta);
+  d.cur = want;
+  d.moved = Math.abs(want - d.orig) >= 1;
+  /* 只移动抓手（真实层板数据松手才改），并给一块半透明预览板 */
+  const body = bodyOf(cb);
+  const seg = wallSegOf(cb);
+  const wallH = Number(seg && seg.height) || 0;
+  const isH = d.dir === 'h';
+  const hAbs = wallH - (Number(cb.y) || 0) - body.top - (isH ? want : (d.a + d.b) / 2);
+  const uMM = isH ? (d.a + d.b) / 2 : want;
+  const vFront = (Number(cb.d) || 600) + 12;
+  const axes = cabAxes(cb, uMM, vFront, hAbs);
+  if (d.item && d.item.mesh) {
+    d.item.mesh.position.copy(axes.p);
+    orientDivBox(d.item.mesh, axes.dirU);
+  }
+  if (!divGhost) {
+    const geoH = new THREE.BoxGeometry(
+      Math.max(0.04, isH ? Math.max(30, d.b - d.a) * SCALE : 0.18),
+      Math.max(0.04, isH ? 0.18 : Math.max(30, d.b - d.a) * SCALE),
+      Math.max(0.1, (Number(cb.d) || 600) * SCALE),
+    );
+    divGhost = new THREE.Mesh(geoH, MAT.divGhost);
+    divGhost.renderOrder = 985;
+    divRoot.add(divGhost);
+  }
+  divGhost.position.copy(axes.p);
+  divGhost.position.addScaledVector(axes.dirV, -(Number(cb.d) || 600) * SCALE / 2);
+  orientDivBox(divGhost, axes.dirU);
+  divGhost.visible = true;
+}
+
+function endDivDrag() {
+  const d = divDrag;
+  divDrag = null;
+  if (divGhost) { divRoot.remove(divGhost); if (divGhost.geometry) divGhost.geometry.dispose(); divGhost = null; }
+  if (!d) return;
+  if (d.moved && d.cur !== d.orig) {
+    store.commit();
+    const np = store.dragDivider(d.id, d.dir, d.orig, d.cur - d.orig);
+    if (np !== d.orig) {
+      store.setSelection({ type: 'divider', id: d.id, dir: d.dir, pos: np });
+      queueRebuild();
+    }
+  }
+  if (renderer) renderer.domElement.style.cursor = 'grab';
+}
+
 
 /* =============================================================
  * 把「当前选中的对象」的世界包围盒投影到屏幕坐标，
@@ -1696,9 +1951,12 @@ function initScene() {
   /* 轮廓层独立于 group：重建场景时不会把它一起清掉 */
   if (!outlineRoot) {
     outlineRoot = new THREE.Group();
+    divRoot = new THREE.Group();
     outlineRoot.name = 'outline-overlay';
+    divRoot.name = 'divider-handles';
   }
   scene.add(outlineRoot);
+  scene.add(divRoot);
 
   rebuild();
   frameScene();
@@ -1953,6 +2211,27 @@ function initScene() {
       });
       return out;
     },
+    /* M10 调试：3D 分格抓手清单（自动化/人眼都用它确认「抓手画出来了」）
+     * 每项：{ dir:'h'|'v', pos(分格线坐标 mm), a/b(线段范围 mm), 世界位置 } */
+    divHandles: () => divHandles.map((h) => ({
+      dir: h.dir, pos: Math.round(h.pos), a: Math.round(h.a), b: Math.round(h.b),
+      world: [h.axes.p.x, h.axes.p.y, h.axes.p.z].map((v) => Math.round(v * 1000) / 1000),
+    })),
+    /* 调试：当前分格拖动状态（回归用它判断「按下是否抓到了抓手」） */
+    divDragInfo: () => (divDrag ? {
+      id: divDrag.id, dir: divDrag.dir, orig: divDrag.orig, cur: divDrag.cur,
+      moved: divDrag.moved, mmPerPx: Math.round(divDrag.mmPerPx * 1000) / 1000,
+      ux: Math.round(divDrag.ux * 100) / 100, uy: Math.round(divDrag.uy * 100) / 100,
+    } : null),
+    /* 调试：把某个抓手的世界坐标投影到画布像素，回归脚本用它算点击位置 */
+    divHandleScreen: (idx = 0) => {
+      const h = divHandles[idx];
+      if (!h || !renderer || !camera) return null;
+      const el = renderer.domElement;
+      const r = el.getBoundingClientRect();
+      const s = screenOf(h.axes.p);
+      return { x: r.left + s.x, y: r.top + s.y, dir: h.dir, pos: Math.round(h.pos) };
+    },
   };
   registerThree(api);
   /* 便于自动化回归检查场景状态 */
@@ -2044,6 +2323,9 @@ function pointOnWall(e) {
 function onPointerDown(e) {
   if (e.button === 2) { orbit = { x: e.clientX, y: e.clientY }; return; }
   if (e.button !== 0) return;
+  /* M10：分格抓手优先于柜体本体（抓手就在柜体前脸） */
+  const dh = pickDiv(e);
+  if (dh) { startDivDrag(e, dh); return; }
   const hit = pick(e);
 
   if (!hit || hit.kind === 'wall' || hit.kind === 'floor') {
@@ -2163,6 +2445,7 @@ function dragScaleAt(obj, worldZ) {
 }
 
 function onPointerMove(e) {
+  if (divDrag) { moveDivDrag(e); return; }
   if (orbit) {
     const dx = e.clientX - orbit.x;
     const dy = e.clientY - orbit.y;
@@ -2205,8 +2488,15 @@ function onPointerMove(e) {
     store.moveObject(objDrag.kind, objDrag.id, objDrag.orig.x + dx, objDrag.orig.y + dy);
     return;
   }
-  const hit = pick(e);
   const el = renderer.domElement;
+  /* M10：悬停在分格抓手上 → 换光标并跳过普通 hover（否则会高亮整格） */
+  const dh = pickDiv(e);
+  if (setDivHover(dh)) {
+    el.style.cursor = dh.dir === 'h' ? 'ns-resize' : 'ew-resize';
+    store.setHover(null);
+    return;
+  }
+  const hit = pick(e);
   let tip = '';
   if (hit && hit.kind !== 'wall' && hit.kind !== 'floor') {
     el.style.cursor = hit.kind === 'decor' && e.altKey ? 'ew-resize'
@@ -2225,6 +2515,7 @@ function onPointerMove(e) {
 }
 
 function onPointerUp() {
+  if (divDrag) { endDivDrag(); orbit = null; return; }
   orbit = null;
   /* 深度拖动结束 → 吸附到墙面 / 柜体表面 */
   if (objDrag && objDrag.kind === 'decor' && objDrag.axis === 'z') {
