@@ -628,72 +628,123 @@ export function wallJointExtends(walls) {
 }
 
 /**
- * 3D 墙身延展量（mm）—— **口径与 2D 的 wallJointExtends 不同，别混用**。
+ * 3D 墙身端头的**斜接切割**（口径与 2D 的 wallJointExtends 不同，别混用）。
  *
- * 2D 墙带以中心线为轴对称，所以端头只要落在宿主墙带范围内，看起来就是齐平的；
- * 3D 墙身整个压在中心线一侧（z ∈ [-t, 0]），端头没越过宿主中线就会漏一条**真实的缝**
- * （0 ~ 宿主墙厚）。用户实测：350 的隔墙端头停在宿主内表面附近 —— 2D 严丝合缝，
- * 3D 却整体错开半个墙厚。
+ * 背景：3D 墙身整个压在中心线一侧（d ∈ [0, t]，d 是沿墙法线的进深），
+ * 而 2D 墙带以中心线对称。端头没越过宿主中线就会漏一条真实的缝（0 ~ 宿主墙厚），
+ * 所以 3D 必须自己算「端面切成什么样」。
  *
- * 所以这里判定放宽到「端点在宿主墙带内」（到中线距离 ≤ t/2 + tol），并把墙身延展到
- * **盖住宿主整条墙带**（垂直相交时就是穿到宿主外表面）。端点精确落在中线上的正常情形
- * 算出来仍是整厚 t，与 M8 的既有口径一致（既有断言不变）。
+ * 这里返回的是**端边在平面上的两个角点**，而不是一个延展长度 —— 因为斜墙用方头端面
+ * 永远做不对：延展少了在锐角侧漏缝，延展多了在钝角侧凸出墙外（用户实测：斜墙把相邻
+ * 正交墙也拉长了，墙头整体凸出）。正确做法是把端面**沿宿主外表面斜切**：
+ * 垂直相交时斜切退化成方头（= 原来的整厚延展，M8/M11 数值不变），斜交时是一条斜边，
+ * 既不漏缝也不越出宿主外表面。
  *
- * 几何推导（平面坐标，mm）：
- *   - 墙身受重在 n = (sinθ, -cosθ) 一侧，d ∈ [0, t]
- *   - 把宿主的墙带投影到「本墙端头的外法线轴」上，得到区间 [s0, s0 + t/k]
- *   - 本墙墙身只占 s ≥ 0，所以要往回收 -min(区间两端) 才盖满
- * @returns {Map<string, {s:number, e:number}>} 正值 = 向外延展
+ * 局部坐标：s 沿墙（相对墙中心）、d 进深（0 = 靠室内那面，t = 背面）。
+ * 宿主墙带：0 ≤ (q − P)·n_H ≤ t_H（n_H = (sinθ_H, −cosθ_H)），外表面是其中离我们更远的那面。
+ *
+ * @returns {Map<string, {quad: Array<[number,number]>, s: object, e: object}>}
+ *   quad = 墙身平面四边形（4 个 [s, d]，顺序：起点 d0 → 终点 d0 → 终点 dt → 起点 dt）
+ *   s/e  = 端头切割信息（s0/s1 为两侧的沿墙坐标、cut 表示是否被斜接、ext 为最大外延量）
  */
-export function wallJoinExtends3d(walls, opts = {}) {
+export function wallJoinSolids(walls, opts = {}) {
   const list = (walls || []).filter(Boolean);
   const tol = opts.tol != null ? opts.tol : 3;
   const out = new Map();
   list.forEach((w) => {
     const L = Math.max(0, Number(w.length) || 0);
-    const a = ((Number(w.angle) || 0) * Math.PI) / 180;
+    const tw = Math.max(0, Number(w.thickness) || 120);
+    const th = ((Number(w.angle) || 0) * Math.PI) / 180;
+    const u = { x: Math.cos(th), y: Math.sin(th) };
+    const n = { x: Math.sin(th), y: -Math.cos(th) };
     const wx = Number(w.x) || 0;
     const wy = Number(w.y) || 0;
-    const u = { x: Math.cos(a), y: Math.sin(a) };
-    const ends = [
-      { p: { x: wx, y: wy }, outward: { x: -u.x, y: -u.y } },
-      { p: { x: wx + L * u.x, y: wy + L * u.y }, outward: u },
-    ];
-    const res = { s: 0, e: 0 };
-    ends.forEach((end, pi) => {
-      let ext = 0;
-      /* 延展上限：至少给到自身长度（极短墙 40 也要够得着 120 厚的宿主），
-       * 但不超过「自身长度 / 宿主墙厚」里的较大值，避免数值异常时无限外扩 */
-      let cap = L;
+    const C = { x: wx + (L / 2) * u.x, y: wy + (L / 2) * u.y };
+    const cap = Math.max(tw, 400) * 2.5;
+    const rec = {};
+    [
+      { key: 's', E: { x: wx, y: wy }, outward: { x: -u.x, y: -u.y }, base: -L / 2 },
+      { key: 'e', E: { x: wx + L * u.x, y: wy + L * u.y }, outward: u, base: L / 2 },
+    ].forEach((end) => {
+      /* 挑宿主：越垂直越优先（斜墙不能去抢正交墙的接头，否则会把正交墙拉长凸出） */
+      let best = null;
       list.forEach((h) => {
         if (h.id === w.id) return;
         const hl = Math.max(0, Number(h.length) || 0);
         if (hl <= 0) return;
         const ha = ((Number(h.angle) || 0) * Math.PI) / 180;
-        /* 共线续接不算接头（两段本就在一条线上，延展会互相插进去） */
-        if (Math.abs(Math.sin(a - ha)) < 0.15) return;
+        /* a = u·n_H = sin(θ_H − θ_w)：把宿主墙带投影到本墙轴上的系数 */
+        const a = Math.sin(ha - th);
+        /* 共线 / 近平行：不算接头（两段本就在一条线上，切开反而插进去） */
+        if (Math.abs(a) < 0.12) return;
         const ht = Math.max(0, Number(h.thickness) || 120);
         const hx = Number(h.x) || 0;
         const hy = Number(h.y) || 0;
-        const hu = { x: Math.cos(ha), y: Math.sin(ha) };
         const hn = { x: Math.sin(ha), y: -Math.cos(ha) };
-        const off = (end.p.x - hx) * hn.x + (end.p.y - hy) * hn.y;
-        if (Math.abs(off) > ht / 2 + tol) return;
-        /* 还要落在宿主的长度范围内（端点 / 中段都算），排除「只是靠近延长线」 */
-        const along = (end.p.x - hx) * hu.x + (end.p.y - hy) * hu.y;
-        if (along < -tol || along > hl + tol) return;
-        const d = { x: -end.outward.x, y: -end.outward.y };
-        const k = d.x * hn.x + d.y * hn.y;
-        if (Math.abs(k) < 0.15) return;
-        const s0 = -off / k;
-        const far = s0 + ht / k;
-        const need = Math.max(0, -Math.min(s0, far));
-        if (need > ext) ext = need;
-        if (ht > cap) cap = ht;
+        const hu = { x: Math.cos(ha), y: Math.sin(ha) };
+        const dx = end.E.x - hx;
+        const dy = end.E.y - hy;
+        const off = dx * hn.x + dy * hn.y;
+        if (Math.abs(off) > ht / 2 + tol) return;          // 不在宿主墙带内
+        const along = dx * hu.x + dy * hu.y;
+        if (along < -tol || along > hl + tol) return;      // 超出宿主长度范围
+        const score = Math.abs(a);
+        if (!best || score > best.score) best = { score, hn, ht, hx, hy, a };
       });
-      res[pi === 0 ? 's' : 'e'] = Math.min(Math.round(ext * 100) / 100, cap);
+      if (!best) {
+        rec[end.key] = { s0: end.base, s1: end.base, cut: false, ext: 0 };
+        return;
+      }
+      const { hn, ht, hx, hy, a } = best;
+      const b = n.x * hn.x + n.y * hn.y;
+      /* 端头往里 12mm、墙身中深处的参考点：判断我们从宿主墙带的哪一侧过来 */
+      const ref = {
+        x: end.E.x - 12 * end.outward.x + (tw / 2) * n.x,
+        y: end.E.y - 12 * end.outward.y + (tw / 2) * n.y,
+      };
+      const v = (ref.x - hx) * hn.x + (ref.y - hy) * hn.y;
+      /* 外表面：从墙带这一侧看过去最远的那一面（0 或 t_H） */
+      const face = v < ht / 2 ? ht : 0;
+      /* 局部直线：sinΔ·s + cosΔ·d = face − (C − P)·n_H */
+      const cc = face - ((C.x - hx) * hn.x + (C.y - hy) * hn.y);
+      const clampS = (x) => Math.max(end.base - cap, Math.min(end.base + cap, x));
+      let s0 = clampS(cc / a);
+      let s1 = clampS((cc - tw * b) / a);
+      /* **只外延、不回切**：墙面已经埋进宿主墙带里（= 转角本来就被对方盖住）时，
+       * 切到「远面」反而会把墙削短一截 —— 那才是用户说的「墙被吃掉/错开」。 */
+      const beyond = end.key === 's'
+        ? Math.max(s0, s1) <= end.base + 0.5
+        : Math.min(s0, s1) >= end.base - 0.5;
+      if (!beyond) {
+        rec[end.key] = { s0: end.base, s1: end.base, cut: false, ext: 0 };
+        return;
+      }
+      const ext = end.key === 's'
+        ? Math.max(0, -Math.min(s0, s1) - L / 2)
+        : Math.max(0, Math.max(s0, s1) - L / 2);
+      rec[end.key] = { s0, s1, cut: true, ext };
     });
-    out.set(w.id, res);
+    /* 两端切割不能互相穿过（极短墙 + 斜接才会遇到）：越界就退回方头 */
+    if (rec.s.s0 >= rec.e.s0 - 1 || rec.s.s1 >= rec.e.s1 - 1) {
+      if (rec.s.cut && rec.e.cut) {
+        if (rec.e.s0 - rec.s.s0 < rec.e.s1 - rec.s.s1) rec.s = { s0: -L / 2, s1: -L / 2, cut: false, ext: 0 };
+        else rec.e = { s0: L / 2, s1: L / 2, cut: false, ext: 0 };
+      } else if (rec.s.cut) rec.s = { s0: -L / 2, s1: -L / 2, cut: false, ext: 0 };
+      else rec.e = { s0: L / 2, s1: L / 2, cut: false, ext: 0 };
+    }
+    rec.quad = [
+      [rec.s.s0, 0], [rec.e.s0, 0], [rec.e.s1, tw], [rec.s.s1, tw],
+    ];
+    out.set(w.id, rec);
+  });
+  return out;
+}
+
+/** 兼容旧调用：只要「每端最多外延多少」（mm）。数值 = 斜接切割的最大外扩量 */
+export function wallJoinExtends3d(walls, opts = {}) {
+  const out = new Map();
+  wallJoinSolids(walls, opts).forEach((r, id) => {
+    out.set(id, { s: Math.round(r.s.ext * 100) / 100, e: Math.round(r.e.ext * 100) / 100 });
   });
   return out;
 }

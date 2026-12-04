@@ -158,6 +158,40 @@ async (page) => {
   const stub3 = gOk(d4) ? d4.frames.find((f) => f.wmm === 350) : null;
   ok('G4.1 L 角：隔墙延展整厚 120（总长 470）', !!stub3 && stub3.len3d === 470, show(stub3));
 
+  /* ---------- G4.5 斜墙：正交墙不被拉长/削短，端边沿宿主外表面斜接 ---------- */
+  const oblique = await run(() => {
+    const s = window.__design;
+    const r = s.room;
+    r.walls.splice(1);
+    Object.assign(r.walls[0], { x: 0, y: 0, length: 3000, angle: 0, thickness: 120, height: 2000, name: '底墙' });
+    r.activeWallIdx = 0; r.w = 3000; r.h = 2000;
+    const w2 = JSON.parse(JSON.stringify(r.walls[0]));
+    Object.assign(w2, { id: 'w2', name: '右墙', x: 3000, y: 0, length: 1600, angle: 90 });
+    r.walls.push(w2);
+    const w3 = JSON.parse(JSON.stringify(r.walls[0]));
+    /* 45° 斜墙：终点正好落在 L 角点 (3000,0) */
+    Object.assign(w3, { id: 'w3', name: '斜墙', x: 2175, y: 825, length: 1167, angle: 315 });
+    r.walls.push(w3);
+    return { ok: true, n: r.walls.length };
+  });
+  ok('G4.5 斜墙场景建好（3 面墙）', gOk(oblique) && oblique.n === 3, gErr(oblique) || show(oblique));
+  await page.waitForTimeout(1500);
+  const dOb = await run(() => ({ ok: true, frames: window.__three.debug().wallFrames, solids: window.__three.wallSolids() }));
+  const ob = gOk(dOb) ? dOb.frames : [];
+  const f1 = ob.find((f) => f.wmm === 3000);
+  const f2 = ob.find((f) => f.wmm === 1600);
+  const f3 = ob.find((f) => f.wmm === 1167);
+  ok('G4.6 正交墙不被斜墙带偏（仍是整厚 120 的延展）',
+    !!f1 && f1.ext[1] === 120 && !!f2 && f2.ext[0] === 120,
+    show({ a: f1 && f1.ext, b: f2 && f2.ext }));
+  ok('G4.7 墙身绝不被削短（每面墙 len3d ≥ 输入长度）',
+    ob.every((f) => f.len3d >= f.wmm), show(ob.map((f) => [f.wallId, f.wmm, f.len3d])));
+  ok('G4.8 斜墙端头补到了墙带外表面（延展 169 = 120/sin45）',
+    !!f3 && f3.ext[1] >= 165 && f3.ext[1] <= 172, show(f3 && f3.ext));
+  ok('G4.9 墙身网格都是挤出体（斜接靠平面四边形，不是方盒子）',
+    gOk(dOb) && dOb.solids.every((x) => x.geo === 'ExtrudeGeometry'),
+    show(gOk(dOb) ? dOb.solids.map((x) => x.geo) : []));
+
   /* ---------- G5 显隐开关 / 零报错 ---------- */
   const hide = await run(() => {
     const s = window.__design;
@@ -171,7 +205,7 @@ async (page) => {
   await run(() => { window.__design.showWall3d = true; return { ok: true }; });
   await page.waitForTimeout(700);
   const shown = await run(() => ({ ok: true, n: window.__three.debug().wallMeshes }));
-  ok('G5.2 再打开恢复 2 块', gOk(shown) && shown.n === 2, show(shown));
+  ok('G5.2 再打开恢复（每面墙一块）', gOk(shown) && shown.n === 3, show(shown));
   ok('G5.3 全程零 pageerror', errs.length === 0, errs.slice(0, 3).join(' / '));
 
   /* 与 r29~r31 一致：把 PASS/FAIL 行返回给 runner 统计（自己别 print，否则会重复计数） */

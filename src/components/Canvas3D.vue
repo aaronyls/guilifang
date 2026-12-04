@@ -4,7 +4,7 @@ import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
-import { outlinePoints, wallJoinExtends3d } from '../core/geometry.js';
+import { outlinePoints, wallJoinSolids } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -13,13 +13,6 @@ import { decorZOf, zFrameOf, dzOf, cabinetInnerZ } from '../core/decorPlace.js';
 import { SCALE, roomAnchor, wallFrame, localToWorld, worldToLocal, spaceBounds, inwardNormal } from '../core/frame3d.js';
 
 const store = useDesignStore();
-
-/* 空态：按整个空间判断（多墙下别的墙有柜也不该提示「暂无柜体」） */
-const roomEmpty = computed(() => {
-  const r = store.room;
-  if (!r) return true;
-  return ((r.cabinets || []).length === 0) && ((r.blocks || []).length === 0);
-});
 
 
 const container = ref(null);
@@ -50,7 +43,7 @@ const MAT = {};         // 复用材质（墙/地/块/线框），避免重建�
  * 内部几何仍用「墙段局部坐标」计算（= M2 的单墙公式），因此单墙空间零变化。
  * wallFrames: wallId → { frame, seg, ww, wh, group }（重建时刷新） */
 const wallFrames = new Map();
-const wallExtMap = new Map();   // M11：每面墙两端的 3D 墙身延展量（mm），debug 用
+const wallSolidMap = new Map(); // M12：每面墙的墙身平面四边形（斜接切割），debug 用
 /* 正在构建的墙段：buildCabinet 里的包围盒登记靠它判断「在哪面墙上」 */
 let buildSeg = null;
 /* 空间内最大墙厚（世界单位）：墙面用各自的 thickness，取景/地面用最大值 */
@@ -107,6 +100,22 @@ function addBox(parent, w, h, d, cx, cy, cz, material, userData) {
   const geo = new THREE.BoxGeometry(Math.max(0.001, w), Math.max(0.001, h), Math.max(0.001, d));
   const mesh = new THREE.Mesh(geo, material);
   mesh.position.set(cx, cy, cz);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  if (userData) mesh.userData = userData;
+  parent.add(mesh);
+  return mesh;
+}
+
+/* M12：墙身实体 —— 平面四边形（可斜接）沿 Y 挤出。
+ * quad 是局部坐标 [s, d]（s 沿墙、相对墙中心；d 进深 0..t），走 ExtrudeGeometry
+ * 是为了让斜墙的端面能沿宿主外表面斜切：方头端面在斜角下必然一边漏缝、一边凸出。 */
+function addWallPrism(parent, quad, thick, wh, material, userData) {
+  const shape = new THREE.Shape(quad.map(([ss, dd]) => new THREE.Vector2(ss * SCALE, dd * SCALE)));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: wh, bevelEnabled: false, steps: 1 });
+  /* Extrude 沿 +Z 出来 → 绕 X 转 -90° 立起来：(x,y,z) → (x, z, -y) */
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, material);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   if (userData) mesh.userData = userData;
@@ -1604,7 +1613,7 @@ function rebuild() {
   const single = walls.length <= 1;
   const anchor = roomAnchor(walls);
   wallFrames.clear();
-  wallExtMap.clear();
+  wallSolidMap.clear();
 
   /* 单墙：沿用 M2 的取景/地面口径（像素级等价，既有回归零破坏） */
   const wall0 = walls[0] || { length: (room && room.w) || 0, height: (room && room.h) || 0 };
@@ -1629,11 +1638,12 @@ function rebuild() {
   const roomCabs = (room && room.cabinets) || [];
   const roomBlocks = (room && room.blocks) || [];
   const firstId = walls[0] ? walls[0].id : null;
-  /* v3.9：接头延展量（端点落在别的墙上时，墙身沿自身方向穿到对方外表面）
-   * M11：判定放宽到「端点在宿主墙带内」—— 2D 墙带对称看不出来，3D 墙身单侧压在中线
-   * 一侧，端点没越过中点就会漏一条 0~t 的真缝（用户实测：350 隔墙错开半个墙厚）。 */
-  const wallExt = wallJoinExtends3d(walls);
-  wallExt.forEach((v, k) => wallExtMap.set(k, v));
+  /* v3.9 / M11 / M12：墙身端头几何
+   * 3D 墙身单侧压在中线一侧（d ∈ [0, t]），端头没越过宿主中线就会漏真缝；
+   * 斜墙又必须**沿宿主外表面斜切**（方头端面在斜角下必然一边漏缝一边凸出）。
+   * 统一由 wallJoinSolids 给出每面墙的平面四边形。 */
+  const wallSolids = wallJoinSolids(walls);
+  wallSolids.forEach((v, k) => wallSolidMap.set(k, v));
   walls.forEach((seg) => {
     const ww = (Number(seg.length) || 0) * SCALE;
     const wh = (Number(seg.height) || 0) * SCALE;
@@ -1655,16 +1665,16 @@ function rebuild() {
      * 错开一条缝。现在每个接头端再把墙身**向外延展「宿主墙厚」**，正好穿到相邻墙的
      * 外表面 —— 一面墙的端头整个贴在另一面墙的侧面上，角部实体闭合。 */
     const wallTW = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
-    const ex = wallExt.get(seg.id) || { s: 0, e: 0 };
-    const extS = (Number(ex.s) || 0) * SCALE;
-    const extE = (Number(ex.e) || 0) * SCALE;
-    const wallLen = ww + extS + extE;
-    const wallCx = (extE - extS) / 2;
+    const solid = wallSolids.get(seg.id);
+    const quad = solid ? solid.quad : [[-ww / SCALE / 2, 0], [ww / SCALE / 2, 0], [ww / SCALE / 2, wallTW / SCALE], [-ww / SCALE / 2, wallTW / SCALE]];
+    const sVals = quad.map((q) => q[0]);
+    const lenMM = Math.round(Math.max(...sVals) - Math.min(...sVals));
     if (store.showWall3d) {
-      addBox(wg, wallLen, wh, wallTW, wallCx, wh / 2, -wallTW / 2, MAT.wall, { kind: 'wall', wallId: seg.id });
-      const edgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(wallLen, wh, wallTW));
-      const wallEdge = new THREE.LineSegments(edgeGeo, MAT.axis);
-      wallEdge.position.set(wallCx, wh / 2, -wallTW / 2);
+      addWallPrism(wg, quad, wallTW, wh, MAT.wall, {
+        kind: 'wall', wallId: seg.id, len3d: lenMM, thick3d: Math.round(wallTW / SCALE),
+      });
+      const wm = wg.children[wg.children.length - 1];
+      const wallEdge = new THREE.LineSegments(new THREE.EdgesGeometry(wm.geometry, 25), MAT.axis);
       wallEdge.userData = { kind: 'wall', wallId: seg.id };
       wg.add(wallEdge);
     }
@@ -2102,7 +2112,7 @@ function initScene() {
       wallFrames: [...wallFrames.entries()].map(([id, m]) => {
         /* 直接量墙体网格：长度/厚度必须与 2D 的墙段一致（M4 反馈 #4 的守门断言） */
         const wm = m.group.children.find((c) => c.isMesh && c.userData && c.userData.kind === 'wall');
-        const pr = wm && wm.geometry && wm.geometry.parameters ? wm.geometry.parameters : null;
+        const ud = (wm && wm.userData) || {};
         return {
           wallId: id,
           angle: Number(m.seg.angle) || 0,
@@ -2110,12 +2120,13 @@ function initScene() {
           pos: [+m.frame.tx.toFixed(3), +m.frame.tz.toFixed(3)],
           wmm: Math.round(m.ww / SCALE),
           hmm: Math.round(m.wh / SCALE),
-          len3d: pr ? Math.round(pr.width / SCALE) : null,
-          thick3d: pr ? Math.round(pr.depth / SCALE) : null,
+          len3d: ud.len3d != null ? ud.len3d : null,
+          thick3d: ud.thick3d != null ? ud.thick3d : null,
           /* M11：两端延展量（mm），回归用它验证「接头闭合」而不是只看总长 */
           ext: (() => {
-            const ex = wallExtMap.get(id) || { s: 0, e: 0 };
-            return [Math.round(ex.s), Math.round(ex.e)];
+            const r = wallSolidMap.get(id);
+            if (!r) return [0, 0];
+            return [Math.round(r.s.ext), Math.round(r.e.ext)];
           })(),
           children: m.group.children.length,
         };
@@ -2189,6 +2200,26 @@ function initScene() {
           frontMinX = Math.min(frontMinX, v.x);
         }
         out.push({ kind: o.userData.m22, verts: attr.count, minX, maxX, minZ, maxZ, frontMinX, frontMaxX });
+      });
+      return out;
+    },
+    /* M12 调试：墙身网格（世界包围盒，mm）—— 回归用来确认斜接后的墙身真的落在墙带里 */
+    wallSolids: () => {
+      const out = [];
+      if (!group) return out;
+      group.traverse((o) => {
+        if (!o.isMesh || !o.userData || o.userData.kind !== 'wall') return;
+        o.updateWorldMatrix(true, false);
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        const bb = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
+        out.push({
+          id: o.userData.wallId,
+          geo: o.geometry.type,
+          len3d: o.userData.len3d,
+          thick3d: o.userData.thick3d,
+          box: [bb.min.x, bb.max.x, bb.min.z, bb.max.z]
+            .map((v) => Math.round((v / SCALE) * 100) / 100),
+        });
       });
       return out;
     },
@@ -2703,9 +2734,6 @@ onBeforeUnmount(() => {
     <div v-else-if="loadingEngine" class="d3-loading">
       <span class="spin" /> 正在载入 3D 引擎…
     </div>
-    <div v-if="!errorMsg && roomEmpty" class="d3-empty">
-      暂无柜体 · 点右上角「＋ 添加柜体块」或从右侧选预置柜子
-    </div>
     <!-- 模型加载进度：占位件已经在画面上了，这里只告诉用户「真模型正在来」 -->
     <div v-if="modelProgress.loading + modelProgress.queued > 0" class="d3-models">
       模型加载中 {{ modelProgress.ready }}/{{ modelProgress.total }}
@@ -2745,7 +2773,6 @@ onBeforeUnmount(() => {
   cursor: grab;
   touch-action: none;
 }
-.d3-empty,
 .d3-error {
   position: absolute;
   pointer-events: none;
