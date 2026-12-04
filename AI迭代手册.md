@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v3.9 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具（T 型接头 + 两点距离）** + **M8 接头端面贴侧面 / 接墙角度吸附**（M4 交付闭环待做） |
-| 验证水位 | 在线 **933 PASS / 0 FAIL**（27 套）= 187（9 套主口径）+ 30（r10）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 31（r25 墙体几何）+ 26（r26 柜体旋转）+ 29（r27 双面墙/四分之一圆弧）+ 25（r28 画墙/T 接头）+ **21（r29 端面贴合/角度吸附）** + 127（dim/geom/handle/outline 单测）+ 36（unit-frame3d）+ **40（unit-walljoint 延展 + 拉直）** + 39（unit-cabrot）；离线 **23 + 8 = 31 PASS / 0 FAIL**、构建自检 15 项 |
-| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6（双面墙/四分之一圆弧/2D 立面下线）→ M7（画墙工具）→ **M8（端面贴侧面 + 角度吸附）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§20） |
+| 当前版本 | v4.2 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** |
+| 验证水位 | 在线 **1054 PASS / 0 FAIL**（32 套）= 1016（v4.1 基线）+ **15（r32 M11）** + **23（unit-walljoin3d）**；离线 **23 PASS / 0 FAIL**、构建自检 15 项 |
+| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§23） |
 
 ---
 
@@ -67,12 +67,17 @@ src/
   store/design.js       ★ 唯一数据中枢（Pinia）：state/getters/actions/undo
   core/
     cabinet.js          分格引擎：splitCells/removeDivider/bodyOf/ensureSpecs + 平面轮廓生成器 makePlanOutline/cabinetPlanOutline
-    parts.js            BOM/开料/报价：buildBOM/summarizeParts/cabinetFootprintArea（顶封板出三块）
+    parts.js            BOM/开料/报价：buildBOM/summarizeParts + 面积三口径
+                        （cabinetFacadeRect / wallProjectionArea / cabinetFootprintArea / roomPlanFootprintArea）
     render2d.js         2D 渲染：renderWallSVG / renderFloorplanSVG（含闭合区域）/ renderMiniPlanSVG / drawCabinet / pickAt2D
-    geometry.js         几何：矩形运算 + outline 轮廓（path/命中/面积/并集/投影，二次贝塞尔近似）
+    planGeom.js         ★ M9 平面几何唯一实现：floorplanSegments / planLocalToWorld / cabPlanWorld /
+                        planOutlineWorld / planWallEdge / snapPlanX（转角吸附）/ roomInterferences（干涉检测）
+    geometry.js         几何：矩形运算 + outline 轮廓（path/命中/面积/并集/投影，二次贝塞尔近似）+ 接头判定
+
     frame3d.js          ★ M3 3D 空间坐标系：墙段中心/锚点/墙变换(绕Y -angle+平移)/局部↔世界/空间包围盒/内侧法线
     decorPlace.js       陈设挂载：mount(inside/top/face/floor/wall)+dz+rotY
-    exporters.js        导出：三视图/标注立面/CSV/JSON
+    exporters.js        导出：三视图/标注立面/CSV/JSON + M9 平面布置图(buildFloorplanExportSVG) +
+                        按面拆分的展开立面(wallFaceViews/buildWallFaceSVG)+ 全空间编号(cabinetTagMap)
     designerPack.js     设计师方案包（自包含 HTML，含 3D 截图 captureShot）
     assets3d.js         3D 模型：REGISTRY/懒加载/进度/__decorModelState
     persist.js          持久化：SCHEMA=3/normalizeProject/snapshot/幂等迁移（判据=walls 是否存在）
@@ -81,12 +86,12 @@ src/
   components/
     Canvas2D.vue        2D 画布：立面 / 平面图 两模式 + 全部指针交互（墙体拖拽、柜体圆角、跨墙拖柜）
     MiniPlan.vue        画布左上角半透明迷你平面图（点击切平面图）
-    Canvas3D.vue        ★ 3D 场景（v-if 按需挂载，1900 行，单墙映射）
+    Canvas3D.vue        ★ 3D 场景（v-if 按需挂载）：多墙 group / 拾取拖动 / 分格抓手(divRoot) / 轮廓层(outlineRoot)
     LeftPanel/RightPanel/TopBar/StatusBar  图层（画布→墙→对象三级）/属性/顶栏/底栏
     ExportModal/QuoteModal/BomModal/HelpModal/GenModal/SplitModal  各类弹窗
   data/                 presets/styles/decor/prices/materials/index
 scripts/                构建 + 模型生成（Python：pack/optimize/gen-parametric）
-qa/                     ★ 回归脚本 28 个 + 统一 runner `qa/_runner.mjs` + verify-offline
+qa/                     ★ 回归脚本 30 套（含 unit-*）+ 统一 runner `qa/_runner.mjs` + verify-offline
 index.html             启动 Loading（#glf-boot 遮罩）
 ```
 
@@ -477,27 +482,41 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. src/store/design.js（数据中枢：state/getters/actions）
 2. src/core/parts.js（开料/报价/投影面积）
 3. src/core/render2d.js（2D 渲染与拾取：立面 + 平面图（含闭合区域）+ 迷你平面图）
-4. src/core/geometry.js（矩形几何 + outline 轮廓）
-5. src/components/Canvas2D.vue（2D 画布：canvasMode = elevation | floorplan）+ MiniPlan.vue（左上角迷你平面图）+ CanvasPanel 顶部 Tab（2D 立面/平面图/3D）
-6. src/components/Canvas3D.vue（3D 场景，v-if 按需挂载）
-5. src/core/persist.js（持久化，SCHEMA=3）
+4. src/core/planGeom.js（**平面几何唯一实现**：墙段定位 → 世界坐标、柜体 footprint、转角吸附、干涉检测）
+5. src/core/geometry.js（矩形几何 + outline 轮廓）
+6. src/components/Canvas2D.vue（2D 画布：canvasMode = elevation | floorplan）+ MiniPlan.vue（左上角迷你平面图）+ CanvasPanel 顶部 Tab（平面图 / 3D 效果）
+7. src/components/Canvas3D.vue（3D 场景，v-if 按需挂载）
+8. src/core/persist.js（持久化，SCHEMA=3）
 
 【核心约定】
 - 三套坐标系勿混：store 墙/柜体（mm，Y 向下）、柜身（mm，Y 向下）、3D 世界（SCALE=0.01，Y 向上）
 - 数据模型是「空间 room（canvases[i]）→ 墙段 walls[]」；`wall` getter 单墙返回 room 本体、多墙返回 wallId 过滤视图；写操作一律走 room/actions
-- 报价：投影面积=柜体对墙面矩形并集（parts.cabinetFootprintArea）；板件净面积≠投影面积
+- **平面换算只有一个入口**：`core/planGeom.js`（2D 渲染 / 投影面积 / 方案包平面图三处同源，别再各写一份）
+- **墙带两套口径（M11，必须分清）**：2D 墙带以中心线**对称**（`wallJointExtends` → 延展 t/2）；
+  3D 墙身**单侧**压在中线一侧（z ∈ [-t, 0]，`wallJoinExtends3d` → 端点在宿主墙带内就延展到盖满整带）。
+  2D 判定 3mm / 3D 判定 t/2+3mm —— **任何算墙长或接头闭合的代码，先想清楚走哪套**，
+  混用就会出现「2D 齐平、3D 错开半个墙厚」
+- **面积三口径**（M9 起，别混）：
+  ① 投影面积 = 每面墙各自「柜体投影矩形并集」后**相加**（`parts.cabinetFootprintArea(room)`）；
+     跨墙不能合并 X 区间；旋转柜的沿墙跨度取 `cabinetPlanFrame(cb).extent.u1`（90° 时 = 进深）
+  ② 占地 = 平面 footprint 并集（`parts.roomPlanFootprintArea(room)`，走 `outlineUnionArea`）
+  ③ 板件净面积 = 展开用料，与①②无关
 - 异形柜 outline 是**平面 footprint**（x 沿墙、y 深度），不是立面轮廓；2D 立面不按 outline 裁切
 - 顶封板=前/左/右三面围合中空（开料单 topFill + topFillL/topFillR）
 - 板材按类型计价（prices.BOARD_TYPES），面板贴皮不计价差
 - 3D 模型懒加载，验证用 window.__decorModelState()（别数网格）
+- 交付物：方案包 = 平面布置图 + **每面墙按正/背面拆分的展开立面**（side=±1 分开出图）+ 3D + 参数表（含旋转 ↻ / 圆弧 R）
+- 平面拖动默认吸附墙端/同面邻柜边缘（容差 60mm，`opts.noSnap` 关掉）；转角两柜互相侵占用 `roomInterferences` **报告**，不自动改数据
+- 3D 改分格走「抓手」：`Canvas3D` 的 divRoot 层（不进 group，不触发整场重建），
+  位置用 `cabPlanToWall + toWorld` 换算（旋转柜/墙背面通用），拖动量用「屏幕位移投影到轴向」算；
+  **松手才写数据**（一次 commit），拖动中只移动抓手 + 半透明预览板
 
 【改代码后的验证（必做）】
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
-   node qa/_runner.mjs qa/regression4.js … qa/regression22-ux.mjs qa/unit-outline.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （933 PASS = 187 主口径 + 30 r10 + 66 r20 + 79 r21 + 80 r22 + 58 r23 + 45 r24 + 31 r25 + 26 r26 + 29 r27 + 25 r28 + 21 r29
-      + 127 单测 + 36 frame3d + 40 walljoint + 39 cabrot；
-      r21~r29 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
+   node qa/_runner.mjs qa/regression4.js … qa/regression30-m9.mjs qa/unit-*.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
+   （1054 PASS = 1016（v4.1 基线）+ 15 r32 M11 + 23 unit-walljoin3d；
+      r21~r32 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 15 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

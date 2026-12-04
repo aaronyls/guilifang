@@ -628,6 +628,77 @@ export function wallJointExtends(walls) {
 }
 
 /**
+ * 3D 墙身延展量（mm）—— **口径与 2D 的 wallJointExtends 不同，别混用**。
+ *
+ * 2D 墙带以中心线为轴对称，所以端头只要落在宿主墙带范围内，看起来就是齐平的；
+ * 3D 墙身整个压在中心线一侧（z ∈ [-t, 0]），端头没越过宿主中线就会漏一条**真实的缝**
+ * （0 ~ 宿主墙厚）。用户实测：350 的隔墙端头停在宿主内表面附近 —— 2D 严丝合缝，
+ * 3D 却整体错开半个墙厚。
+ *
+ * 所以这里判定放宽到「端点在宿主墙带内」（到中线距离 ≤ t/2 + tol），并把墙身延展到
+ * **盖住宿主整条墙带**（垂直相交时就是穿到宿主外表面）。端点精确落在中线上的正常情形
+ * 算出来仍是整厚 t，与 M8 的既有口径一致（既有断言不变）。
+ *
+ * 几何推导（平面坐标，mm）：
+ *   - 墙身受重在 n = (sinθ, -cosθ) 一侧，d ∈ [0, t]
+ *   - 把宿主的墙带投影到「本墙端头的外法线轴」上，得到区间 [s0, s0 + t/k]
+ *   - 本墙墙身只占 s ≥ 0，所以要往回收 -min(区间两端) 才盖满
+ * @returns {Map<string, {s:number, e:number}>} 正值 = 向外延展
+ */
+export function wallJoinExtends3d(walls, opts = {}) {
+  const list = (walls || []).filter(Boolean);
+  const tol = opts.tol != null ? opts.tol : 3;
+  const out = new Map();
+  list.forEach((w) => {
+    const L = Math.max(0, Number(w.length) || 0);
+    const a = ((Number(w.angle) || 0) * Math.PI) / 180;
+    const wx = Number(w.x) || 0;
+    const wy = Number(w.y) || 0;
+    const u = { x: Math.cos(a), y: Math.sin(a) };
+    const ends = [
+      { p: { x: wx, y: wy }, outward: { x: -u.x, y: -u.y } },
+      { p: { x: wx + L * u.x, y: wy + L * u.y }, outward: u },
+    ];
+    const res = { s: 0, e: 0 };
+    ends.forEach((end, pi) => {
+      let ext = 0;
+      /* 延展上限：至少给到自身长度（极短墙 40 也要够得着 120 厚的宿主），
+       * 但不超过「自身长度 / 宿主墙厚」里的较大值，避免数值异常时无限外扩 */
+      let cap = L;
+      list.forEach((h) => {
+        if (h.id === w.id) return;
+        const hl = Math.max(0, Number(h.length) || 0);
+        if (hl <= 0) return;
+        const ha = ((Number(h.angle) || 0) * Math.PI) / 180;
+        /* 共线续接不算接头（两段本就在一条线上，延展会互相插进去） */
+        if (Math.abs(Math.sin(a - ha)) < 0.15) return;
+        const ht = Math.max(0, Number(h.thickness) || 120);
+        const hx = Number(h.x) || 0;
+        const hy = Number(h.y) || 0;
+        const hu = { x: Math.cos(ha), y: Math.sin(ha) };
+        const hn = { x: Math.sin(ha), y: -Math.cos(ha) };
+        const off = (end.p.x - hx) * hn.x + (end.p.y - hy) * hn.y;
+        if (Math.abs(off) > ht / 2 + tol) return;
+        /* 还要落在宿主的长度范围内（端点 / 中段都算），排除「只是靠近延长线」 */
+        const along = (end.p.x - hx) * hu.x + (end.p.y - hy) * hu.y;
+        if (along < -tol || along > hl + tol) return;
+        const d = { x: -end.outward.x, y: -end.outward.y };
+        const k = d.x * hn.x + d.y * hn.y;
+        if (Math.abs(k) < 0.15) return;
+        const s0 = -off / k;
+        const far = s0 + ht / k;
+        const need = Math.max(0, -Math.min(s0, far));
+        if (need > ext) ext = need;
+        if (ht > cap) cap = ht;
+      });
+      res[pi === 0 ? 's' : 'e'] = Math.min(Math.round(ext * 100) / 100, cap);
+    });
+    out.set(w.id, res);
+  });
+  return out;
+}
+
+/**
  * 指针点 → 吸附到墙体网络（画墙 / 拖端点 / 整墙平移都走这里）。
  * 优先级：别的墙端点（转角） > 任何墙的中线（T 型）。
  * @returns {null | {x,y,kind:'end'|'line',wallId,along,d1,d2,t,mid}}

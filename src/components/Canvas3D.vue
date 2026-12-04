@@ -4,7 +4,7 @@ import { useDesignStore, mountOf } from '../store/design.js';
 import { STYLES } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
-import { outlinePoints, wallAttachments } from '../core/geometry.js';
+import { outlinePoints, wallJoinExtends3d } from '../core/geometry.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -50,6 +50,7 @@ const MAT = {};         // 复用材质（墙/地/块/线框），避免重建�
  * 内部几何仍用「墙段局部坐标」计算（= M2 的单墙公式），因此单墙空间零变化。
  * wallFrames: wallId → { frame, seg, ww, wh, group }（重建时刷新） */
 const wallFrames = new Map();
+const wallExtMap = new Map();   // M11：每面墙两端的 3D 墙身延展量（mm），debug 用
 /* 正在构建的墙段：buildCabinet 里的包围盒登记靠它判断「在哪面墙上」 */
 let buildSeg = null;
 /* 空间内最大墙厚（世界单位）：墙面用各自的 thickness，取景/地面用最大值 */
@@ -1603,6 +1604,7 @@ function rebuild() {
   const single = walls.length <= 1;
   const anchor = roomAnchor(walls);
   wallFrames.clear();
+  wallExtMap.clear();
 
   /* 单墙：沿用 M2 的取景/地面口径（像素级等价，既有回归零破坏） */
   const wall0 = walls[0] || { length: (room && room.w) || 0, height: (room && room.h) || 0 };
@@ -1627,8 +1629,11 @@ function rebuild() {
   const roomCabs = (room && room.cabinets) || [];
   const roomBlocks = (room && room.blocks) || [];
   const firstId = walls[0] ? walls[0].id : null;
-  /* v3.9：接头延展量（端点落在别的墙上时，墙身沿自身方向穿到对方外表面） */
-  const wallAtts = wallAttachments(walls);
+  /* v3.9：接头延展量（端点落在别的墙上时，墙身沿自身方向穿到对方外表面）
+   * M11：判定放宽到「端点在宿主墙带内」—— 2D 墙带对称看不出来，3D 墙身单侧压在中线
+   * 一侧，端点没越过中点就会漏一条 0~t 的真缝（用户实测：350 隔墙错开半个墙厚）。 */
+  const wallExt = wallJoinExtends3d(walls);
+  wallExt.forEach((v, k) => wallExtMap.set(k, v));
   walls.forEach((seg) => {
     const ww = (Number(seg.length) || 0) * SCALE;
     const wh = (Number(seg.height) || 0) * SCALE;
@@ -1650,9 +1655,9 @@ function rebuild() {
      * 错开一条缝。现在每个接头端再把墙身**向外延展「宿主墙厚」**，正好穿到相邻墙的
      * 外表面 —— 一面墙的端头整个贴在另一面墙的侧面上，角部实体闭合。 */
     const wallTW = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
-    const att = wallAtts.get(seg.id) || { s: null, e: null };
-    const extS = att.s ? att.s.t * SCALE : 0;
-    const extE = att.e ? att.e.t * SCALE : 0;
+    const ex = wallExt.get(seg.id) || { s: 0, e: 0 };
+    const extS = (Number(ex.s) || 0) * SCALE;
+    const extE = (Number(ex.e) || 0) * SCALE;
     const wallLen = ww + extS + extE;
     const wallCx = (extE - extS) / 2;
     if (store.showWall3d) {
@@ -2107,6 +2112,11 @@ function initScene() {
           hmm: Math.round(m.wh / SCALE),
           len3d: pr ? Math.round(pr.width / SCALE) : null,
           thick3d: pr ? Math.round(pr.depth / SCALE) : null,
+          /* M11：两端延展量（mm），回归用它验证「接头闭合」而不是只看总长 */
+          ext: (() => {
+            const ex = wallExtMap.get(id) || { s: 0, e: 0 };
+            return [Math.round(ex.s), Math.round(ex.e)];
+          })(),
           children: m.group.children.length,
         };
       }),
