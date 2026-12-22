@@ -5,6 +5,7 @@ import { MATERIALS, MATERIAL_KEYS, PRESETS, PRESET_SVGS, TYPE_NAMES, PANEL_TYPES
 import { DECOR_TABS, decorOf, decorCardSvg } from '../data/decor.js';
 import { matSwatchBg } from '../utils/color.js';
 import { bodyOf, plinthOf, shelfTypeOf, railsOf, mergeCandidates } from '../core/cabinet.js';
+import { LAYOUTS, SCENES } from '../core/layouts.js';
 import { decorZoneOf, MOUNT_NAMES } from '../store/design.js';
 import DimInput from './DimInput.vue';
 import { HANDLE_TYPES } from '../core/handles.js';
@@ -81,6 +82,9 @@ function setCabSize(key, v) { store.setCabinetSize(cb.value, key, v); }
 function setGap(key, v) { store.setCabinetGap(cb.value, key, v); }
 /* 收口件 / 封边 / 柜身板材 */
 function setPart(key, v) { store.setPartSpec(cb.value, key, v); }
+/* M13：柜内布局模板一键套用 / 左右镜像 */
+function applyLayout(id) { if (cb.value) store.applyLayout(cb.value.id, id); }
+function mirrorCab() { if (cb.value) store.mirrorCabinet(cb.value.id); }
 
 /* 朝向说明（v3.6）：把角度翻成人话，避免用户只看到一堆数字 */
 const cabFacing = computed(() => {
@@ -298,6 +302,19 @@ function allHandles(v) {
               </div>
             </div>
 
+            <!-- M13：柜内布局模板（按当前柜身净尺寸重排分格，一键套用） -->
+            <div class="sec">
+              <div class="sec-hd">
+                <h3>柜内布局</h3>
+                <span class="badge">柜身 {{ Math.round(body.ow) }} × {{ Math.round(body.oh) }}</span>
+              </div>
+              <div class="ly-grid">
+                <button v-for="l in LAYOUTS" :key="l.id" class="ly-btn" :title="l.desc + '（按柜身尺寸自适应，可撤销）'"
+                  @click="applyLayout(l.id)">{{ l.name }}</button>
+              </div>
+              <div class="hint">按当前柜身重排分格：顶柜 / 挂衣 / 抽屉 / 层板… 宽柜自动分三列</div>
+            </div>
+
             <!-- 朝向：绕柜体轮廓中心旋转（v3.6）。0=背板贴墙；90/270=一侧贴墙向房间伸出；180=掉头 -->
             <div class="sec">
               <h3>朝向</h3>
@@ -328,6 +345,7 @@ function allHandles(v) {
                 <el-button size="small" title="逆时针转 90°" @click="store.rotateCabinet(cb.id, -90)">↶ 转</el-button>
                 <el-button size="small" title="顺时针转 90°" @click="store.rotateCabinet(cb.id, 90)">↷ 转</el-button>
                 <el-button size="small" @click="store.setCabinetRotation(cb.id, 0)">朝向归零</el-button>
+                <el-button size="small" title="左右镜像：门开向 / 抽屉 / 圆角 / 陈设一起翻" @click="mirrorCab()">⇋ 镜像</el-button>
               </div>
               <div class="hint">
                 绕柜体自身中心旋转，转完始终贴墙、不会钻进墙里｜
@@ -733,11 +751,23 @@ function allHandles(v) {
 
     <div class="part bottom">
       <div class="preset-tabs">
+        <button class="pt-tab" :class="{ active: tab === 'scene' }" @click="tab = 'scene'">场景</button>
         <button v-for="t in DECOR_TABS" :key="t.id" class="pt-tab" :class="{ active: tab === t.id }"
           @click="tab = t.id">{{ t.name }}</button>
       </div>
 
-      <template v-if="tab === 'cabinet'">
+      <template v-if="tab === 'scene'">
+        <div class="scenes">
+          <button v-for="sc in SCENES" :key="sc.id" class="scene-card" :title="sc.desc + '（按当前活动墙宽高整墙排布，可撤销）'"
+            @click="store.applyScene(sc.id)">
+            <b>{{ sc.name }}</b>
+            <span>{{ sc.desc }}</span>
+          </button>
+        </div>
+        <div class="dc-tip">按当前活动墙宽高整墙排布 · 一次生成可一步撤销</div>
+      </template>
+
+      <template v-else-if="tab === 'cabinet'">
         <div class="presets">
           <div v-for="(p, i) in PRESETS" :key="p.id" class="preset-card" @click="store.createCabinetFromPreset(i)">
             <svg viewBox="0 0 48 44" v-html="PRESET_SVGS[p.id]"></svg>
@@ -1027,4 +1057,37 @@ h3 { font-size: 12px; color: var(--text-3); font-weight: 600; margin-bottom: 9px
 .preset-card:hover { border-color: var(--primary); }
 .preset-card svg { width: 100%; height: 44px; display: block; margin-bottom: 3px; }
 .preset-card span { font-size: 10px; color: var(--text-2); }
+
+/* M13：柜内布局模板按钮 */
+.ly-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ly-btn {
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.ly-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--active-bg); }
+
+/* M13：场景模板卡片 */
+.scenes { flex: 1; min-height: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+.scene-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  cursor: pointer;
+  text-align: left;
+  transition: 0.15s;
+}
+.scene-card:hover { border-color: var(--primary); background: var(--active-bg); }
+.scene-card b { font-size: 12px; color: var(--text); font-weight: 600; }
+.scene-card span { font-size: 10.5px; color: var(--text-3); line-height: 1.4; }
 </style>

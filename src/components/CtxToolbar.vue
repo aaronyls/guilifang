@@ -74,6 +74,11 @@ function rotateCab(delta) {
   if (!cb) return;
   store.rotateCabinet(cb.id, delta);
 }
+/* M13：柜体左右镜像（与属性面板按钮同一入口） */
+function mirrorCab() {
+  const cb = store.curCabinet;
+  if (cb) store.mirrorCabinet(cb.id);
+}
 
 /* ---------- 位置：贴在「选中对象的右上角」 ----------
  * 2D：直接量 SVG 里对应 <g data-cab|data-block|data-cell> 的 bbox：
@@ -219,6 +224,7 @@ onBeforeUnmount(() => {
         <button class="act" title="绕柜体自身中心逆时针旋转 90°" @click="rotateCab(-90)">↶ 90°</button>
         <button class="act" title="绕柜体自身中心顺时针旋转 90°" @click="rotateCab(90)">↷ 90°</button>
         <span class="rot-readout" title="当前朝向（度）">{{ cabRot }}°</span>
+        <button class="act" title="左右镜像（门开向 / 抽屉 / 圆角 / 陈设一起翻）" @click="mirrorCab()">⇋ 镜像</button>
       </template>
 
       <template v-if="kind === 'multi'">

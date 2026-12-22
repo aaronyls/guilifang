@@ -6,6 +6,10 @@ import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 /* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
 import { snapPlanX, roomInterferences } from '../core/planGeom.js';
+/* M13/R2：柜内布局模板 / 场景模板 / 镜像（纯函数在 core/layouts.js） */
+import {
+  layoutById, sceneById, buildLayoutCells, buildSceneBays, mirrorCellsX,
+} from '../core/layouts.js';
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
   cabinetDividerSegments, cellIndexAt, bodyOf, applyBodyGaps, MIN_CELL,
@@ -1423,6 +1427,159 @@ export const useDesignStore = defineStore('design', {
       this.room.cabinets.push(cb);
       this.selection = { type: 'cabinet', id: cb.id };
       return cb;
+    },
+
+    /* =============================================================
+     * M13 / R2 搭建效率：柜内布局模板 / 场景模板 / 镜像
+     * ============================================================= */
+
+    /* 柜内布局一键套用：按当前柜身净尺寸重排单元格（可撤销）
+     * 返回新格数；尺寸放不下返回 0（不改数据） */
+    applyLayout(cabinetId, layoutId) {
+      const cb = this.cabinetById(cabinetId);
+      const L = layoutById(layoutId);
+      if (!cb || !L) return 0;
+      const b = bodyOf(cb);
+      const mat = (cb.cells && cb.cells[0] && cb.cells[0].mat)
+        || (cb.specs && cb.specs.bodyMat) || 'cream';
+      const cells = buildLayoutCells(b.ow, b.oh, layoutId, { mat });
+      if (!cells) {
+        ElMessage.warning(`柜身 ${Math.round(b.ow)}×${Math.round(b.oh)} 放不下「${L.name}」布局（每格至少 ${MIN_CELL}mm）`);
+        return 0;
+      }
+      this.commit();
+      cb.cells = cells.map(ensureCell);
+      /* 分格重排后，跨格门板 / 层板类型 / 格子·分格线标签全部失效 */
+      cb.panels = [];
+      if (cb.specs) {
+        cb.specs.shelfTypes = {};
+        if (cb.specs.labels) {
+          Object.keys(cb.specs.labels).forEach((k) => {
+            if (k.startsWith('cell:') || k.startsWith('div:') || k.startsWith('panel:')) delete cb.specs.labels[k];
+          });
+        }
+      }
+      this.selection = { type: 'cabinet', id: cb.id };
+      ElMessage.success(`已套用「${L.name}」布局（${cb.cells.length} 格）`);
+      return cb.cells.length;
+    },
+
+    /* 场景模板：按活动墙宽高整墙排布一组柜体（一次 commit = 一步撤销）
+     * 场景按整墙设计 → 用包围盒找空位；墙面放不下（已有柜体 / 墙太小）不改数据 */
+    applyScene(sceneId) {
+      const sc = sceneById(sceneId);
+      if (!sc) return [];
+      const wall = this.wall;
+      const W = Number(wall && wall.w) || 0;
+      const H = Number(wall && wall.h) || 0;
+      const bays = buildSceneBays(sceneId, W, H);
+      if (!bays || !bays.length) {
+        ElMessage.warning(`当前墙面（${Math.round(W)}×${Math.round(H)}）放不下「${sc.name}」`);
+        return [];
+      }
+      const minX = Math.min(...bays.map((b) => b.x));
+      const minY = Math.min(...bays.map((b) => b.y));
+      const bw = Math.max(...bays.map((b) => b.x + b.w)) - minX;
+      const bh = Math.max(...bays.map((b) => b.y + b.h)) - minY;
+      const base = findFreePosFor(wall, bw, bh);
+      if (!base) {
+        ElMessage.warning('当前墙面空间不足：先清空墙面，或新建画布再套用场景');
+        return [];
+      }
+      const dx = base.x - minX;
+      const dy = base.y - minY;
+      const wid = this._activeWallId();
+      const mat = sc.mat || 'cream';
+      this.commit();
+      const made = [];
+      bays.forEach((bay) => {
+        const specs = {
+          thick: 18, back: '9mm 背板', inset: 20, depth: bay.d,
+          bottom: bay.bottom != null ? bay.bottom : this.defaults.bottom,
+          top: bay.top != null ? bay.top : this.defaults.top,
+        };
+        const cb = {
+          id: 'cb' + (++this.cabinetSeq),
+          name: bay.name,
+          x: Math.round(bay.x + dx), y: Math.round(bay.y + dy),
+          w: bay.w, h: bay.h, d: bay.d,
+          specs,
+          hidden: false,
+          cells: [],
+          wallId: wid,
+          outline: null,
+          rotation: 0,
+          side: 1,
+        };
+        ensureSpecs(cb);
+        const b = bodyOf(cb);
+        const cells = buildLayoutCells(b.ow, b.oh, bay.layout, { mat: bay.mat || mat, hinge: bay.hinge });
+        cb.cells = (cells || []).map(ensureCell);
+        ensureDecor(cb);
+        this.room.cabinets.push(cb);
+        made.push(cb);
+      });
+      this.selection = made.length === 1
+        ? { type: 'cabinet', id: made[0].id }
+        : { type: 'multi', id: made[0].id, ids: made.map((c) => c.id) };
+      ElMessage.success(`已生成「${sc.name}」：${made.length} 组柜体`);
+      return made;
+    },
+
+    /* 左右镜像：单元格 / 跨格门板 / 竖向拉条 / 平面圆角与轮廓 / 陈设位置与朝向 一起翻
+     * 门开向左右互换；镜像两次回到原位（自反） */
+    mirrorCabinet(cabinetId) {
+      const cb = this.cabinetById(cabinetId);
+      if (!cb) return false;
+      const b = bodyOf(cb);
+      const ow = b.ow;
+      const W0 = Number(cb.w) || 0;
+      const flipHinge = (o) => {
+        if (o.hinge === 'left') o.hinge = 'right';
+        else if (o.hinge === 'right') o.hinge = 'left';
+      };
+      this.commit();
+      cb.cells = mirrorCellsX(cb.cells || [], ow);
+      (cb.panels || []).forEach((p) => {
+        p.x = Math.round(ow - (Number(p.x) || 0) - (Number(p.w) || 0));
+        flipHinge(p);
+      });
+      /* 竖拉条（左沿距柜身左沿）跟着翻；横拉条沿高度，不动 */
+      const rails = (cb.specs && cb.specs.rails) || [];
+      rails.forEach((r) => {
+        if (r && r.dir === 'v') {
+          const w = Math.max(30, Math.min(200, Math.round(Number(r.width) || 60)));
+          r.pos = Math.max(0, Math.round(ow - (Number(r.pos) || 0) - w));
+        }
+      });
+      /* 平面圆角：只允许前脸两角（br / bl），左右互换 */
+      if (cb.cornerR) {
+        const cr = cb.cornerR;
+        cb.cornerR = { tl: 0, tr: 0, br: cr.bl || 0, bl: cr.br || 0 };
+      }
+      /* 平面轮廓：x → w − x 并反转点序（保持绕向），圆角半径跟着点走 */
+      if (Array.isArray(cb.outline) && cb.outline.length >= 3) {
+        cb.outline = cb.outline.map((p) => ({ ...p, x: W0 - (Number(p.x) || 0) })).reverse();
+      } else if (cb.cornerR && (Number(cb.cornerR.br) > 0 || Number(cb.cornerR.bl) > 0)) {
+        cb.outline = makePlanOutline(cb.w, cb.d, cb.cornerR);
+      }
+      /* 陈设：位置跟着翻（x 以柜体外框为基准），朝向绕竖轴镜像 */
+      (cb.decos || []).forEach((d) => {
+        d.x = Math.round(W0 - (Number(d.x) || 0) - (Number(d.w) || 0));
+        d.rotY = ((360 - (Number(d.rotY) || 0)) % 360 + 360) % 360;
+      });
+      /* 竖分格线标签位置镜像 */
+      const labels = cb.specs && cb.specs.labels;
+      if (labels) {
+        const next = {};
+        Object.keys(labels).forEach((k) => {
+          const m = /^div:v:(-?\d+(?:\.\d+)?)$/.exec(k);
+          if (m) next['div:v:' + Math.round(ow - Number(m[1]))] = labels[k];
+          else next[k] = labels[k];
+        });
+        cb.specs.labels = next;
+      }
+      return true;
     },
 
     /* ---------- 分层 ---------- */
