@@ -18,19 +18,26 @@ import { MIN_CELL } from './cabinet.js';
 export const LAYOUTS = [
   {
     id: 'wardrobe', name: '衣柜', desc: '顶柜 + 挂衣区 + 双抽屉',
+    /* M14：所有带门的布局共用同一套行带（顶柜 0.16 / 主门 0.50 / 底部 0.34）——
+     * 同一排门等高同向，相邻跨的把手才能在同一水平线；单开门铰链跨跨交替成对 */
     rows: [[0.16, 'door'], [0.50, 'door'], [0.17, 'drawer'], [0.17, 'drawer']],
-    /* 宽柜（≥ 1500）：三列分区 —— 左通高长衣 / 中·右 挂衣 + 叠放 + 双抽 */
+    /* 宽柜（≥ 1500）：同样的行带复制成三列（每列都是 顶柜/挂衣/双抽），
+     * 左·中列左开、右列右开 —— 中·右两列成对贴中缝，抽屉把手逐列对齐 */
     wideMin: 1500,
+    /* 三列等宽（1800 → 600 / 600 / 600）：门宽一致 → 横拉手档位一致 → 成对门离缝相等 */
     wide: [
-      { w: 0.34, rows: [[0.16, 'door'], [0.84, 'door']] },
-      { w: 0.34, rows: [[0.16, 'door'], [0.34, 'door'], [0.32, 'door'], [0.09, 'drawer'], [0.09, 'drawer']] },
-      { w: 0.32, rows: [[0.16, 'door'], [0.34, 'door'], [0.32, 'door'], [0.09, 'drawer'], [0.09, 'drawer']] },
+      { w: 1 / 3, rows: [[0.16, 'door'], [0.50, 'door'], [0.17, 'drawer'], [0.17, 'drawer']] },
+      { w: 1 / 3, rows: [[0.16, 'door'], [0.50, 'door'], [0.17, 'drawer'], [0.17, 'drawer']] },
+      { w: 1 / 3, rows: [[0.16, 'door'], [0.50, 'door'], [0.17, 'drawer'], [0.17, 'drawer']] },
     ],
   },
-  { id: 'hanging', name: '挂衣', desc: '顶柜 + 通高挂衣区', rows: [[0.18, 'door'], [0.82, 'door']] },
+  {
+    id: 'hanging', name: '挂衣', desc: '顶柜 + 挂衣区 + 底部开放格',
+    rows: [[0.16, 'door'], [0.50, 'door'], [0.17, 'open'], [0.17, 'open']],
+  },
   {
     id: 'shelves', name: '层板', desc: '顶柜 + 4 层开放层板',
-    rows: [[0.18, 'door'], [0.205, 'open'], [0.205, 'open'], [0.205, 'open'], [0.205, 'open']],
+    rows: [[0.16, 'door'], [0.21, 'open'], [0.21, 'open'], [0.21, 'open'], [0.21, 'open']],
   },
   {
     id: 'bookshelf', name: '书柜', desc: '5 层开放层板',
@@ -196,13 +203,21 @@ export const SCENES = [
       const bays = splitBays(W, 600, 420, 8);
       if (!bays) return null;
       const out = [];
-      const baseCycle = ['drawer', 'door', 'door'];
+      const n = bays.length;
       bays.forEach((b, i) => {
+        /* 地柜：两端抽屉（≥3 跨时），中间门板两两成对（左开+右开，把手对称贴中缝）；
+         * 只有 1~2 跨时全部用成对门板 */
+        const endDrawer = n >= 3 && (i === 0 || i === n - 1);
+        const baseLayout = endDrawer ? 'drawer' : 'door';
+        const baseHinge = endDrawer ? undefined : ((n >= 3 ? i - 1 : i) % 2 === 0 ? 'left' : 'right');
         out.push({
-          ...b, name: '地柜', layout: baseCycle[i % baseCycle.length],
+          ...b, name: '地柜', layout: baseLayout, hinge: baseHinge,
           y: H - baseH, h: baseH, d: 400, bottom: 100, top: 0,
         });
-        out.push({ ...b, name: '吊柜', layout: 'door', y: 0, h: topH, d: 350, bottom: 0, top: 0 });
+        out.push({
+          ...b, name: '吊柜', layout: 'door', y: 0, h: topH, d: 350, bottom: 0, top: 0,
+          hinge: i % 2 ? 'right' : 'left',
+        });
       });
       return out;
     },

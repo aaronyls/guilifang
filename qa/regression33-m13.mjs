@@ -82,7 +82,7 @@ async (page) => {
   ok('G1.2 触发后进入多选状态（可整体移动/删除）', g1.ok && g1.sel === 'multi', String(g1.sel));
   ok('G1.3 通高直达天花（y=0 h=2700 d=600）', g1.ok && g1.y.every((v) => v === 0) && g1.h.every((v) => v === 2700) && g1.d.every((v) => v === 600));
   ok('G1.4 首跨「衣柜」4 格 = 门/门/抽屉/抽屉', g1.ok && g1.layouts[0] === 'door/door/drawer/drawer', g1.layouts && g1.layouts[0]);
-  ok('G1.5 第二跨「挂衣区」2 格 = 门/门', g1.ok && g1.layouts[1] === 'door/door', g1.layouts && g1.layouts[1]);
+  ok('G1.5 第二跨「挂衣区」4 格 = 门/门/开放/开放（与衣柜同一套行带）', g1.ok && g1.layouts[1] === 'door/door/open/open', g1.layouts && g1.layouts[1]);
   const g1geo = await checkRoomy();
   ok('G1.6 6 跨排满 [0,3600] 且互不重叠', g1geo.ok && g1geo.x0 === 0 && g1geo.x1 === 3600 && g1geo.overlaps.length === 0, JSON.stringify(g1geo.overlaps));
   ok('G1.7 每跨单元格铺满柜身（面积守恒 / ≥100mm / 不越界）', g1geo.ok && g1geo.cellBad.length === 0, JSON.stringify(g1geo.cellBad).slice(0, 200));
@@ -164,8 +164,8 @@ async (page) => {
     return { ok: true, id: cb.id, oldN, n, cells: cb.cells.length, xs, ws: cb.cells.map((c) => c.w).join(','), types: cb.cells.map((c) => c.type).join('/'), hinge: cb.cells[0].hinge, sel: s.selection.type };
   });
   ok('G4.1 预置衣柜 1800×2400（柜身 1800×2300）套用「衣柜」→ 宽柜三列 12 格',
-    g4.ok && g4.n === 12 && g4.cells === 12 && g4.xs.length === 3 && g4.ws.startsWith('612,612,612'), JSON.stringify({ n: g4.n, xs: g4.xs }));
-  ok('G4.2 三列宽度 612/612/576，首列铰链左开', g4.ok && g4.ws.includes('576') && g4.hinge === 'left', `${g4.ws} hinge=${g4.hinge}`);
+    g4.ok && g4.n === 12 && g4.cells === 12 && g4.xs.length === 3 && g4.ws.startsWith('600,600,600'), JSON.stringify({ n: g4.n, xs: g4.xs }));
+  ok('G4.2 三列等宽 600（把手档位与离缝一致），首列铰链左开', g4.ok && g4.ws === '600,600,600,600,600,600,600,600,600,600,600,600' && g4.hinge === 'left', `${g4.ws} hinge=${g4.hinge}`);
   const g4undo = await run((id) => {
     const s = window.__design;
     s.undo();

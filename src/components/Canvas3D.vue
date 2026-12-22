@@ -56,6 +56,8 @@ function maxWallTW() {
 
 /* 门板开合：门扇以合页为轴的 pivot，重建时清空、由 animate() 平滑驱动 */
 const doorPivots = [];
+/* M14：抽屉滑出组（抽面 + 抽屉盒 + 把手挂进同一个 group；开门时沿 +Z 滑出 travel） */
+const drawerSlides = [];
 const DOOR_MAX = 1.75;  // 最大开启角 ≈ 100°
 let doorCur = 0;        // 当前开合进度 0..1
 
@@ -256,12 +258,15 @@ function clearGroup() {
   }
   group.clear();
   doorPivots.length = 0;
+  drawerSlides.length = 0;
 }
 
-/* 把开合进度写进每个门扇的 rotation.y（合页在左 → 负角，在右 → 正角） */
+/* 把开合进度写进每个门扇的 rotation.y（合页在左 → 负角，在右 → 正角），
+ * M14：同一进度也驱动抽屉沿 +Z 抽出（朝观众） */
 function applyDoorAngle(v) {
   const a = v * DOOR_MAX;
   for (const d of doorPivots) d.pivot.rotation.y = d.sign * a;
+  for (const d of drawerSlides) d.group.position.z = d.travel * v;
 }
 
 /* 每帧向目标值缓动，得到「慢慢推开」而不是硬切 */
@@ -805,8 +810,33 @@ function buildCabinet(cb) {
       const leafLeft = leafCx - leafW / 2;
 
       if (c.type !== 'door') {
-        /* 抽屉面 / 翻门不做开合，直接贴在柜体前脸 */
-        addBox(g, leafW, ch - GAP, face, leafCx, cy, zc, mat, udCell);
+        if (c.type === 'drawer') {
+          /* M14：抽屉 = 抽面 + 抽屉盒（底 / 左右侧板 / 后板）+ 把手，全挂进同一个 slide group；
+           * 开门时按 doorOpen 进度沿 +Z 抽出 travel（盒深的 72%，拉出来不脱轨） */
+          const slide = new THREE.Group();
+          slide.userData = udCell;
+          g.add(slide);
+          addBox(slide, leafW, ch - GAP, face, leafCx, cy, zc, mat, udCell);
+          const innerDepth = Math.max(0.8, D - innerZ0 - face);
+          const boxD = Math.max(0.6, Math.min(innerDepth * 0.78, 5.2));
+          const boxW = Math.max(0.2, leafW - 0.14);
+          const boxH = Math.max(0.22, Math.min((ch - GAP) * 0.62, 2.2));
+          const boxTop = cy + (ch - GAP) / 2 - 0.02;
+          const boxBackZ = D - face;                     // 抽面背面 → 盒子从这儿往柜内伸
+          const boxCz = boxBackZ - boxD / 2;
+          const bt = Math.max(0.008, t * 0.75);           // 抽屉盒板厚（略薄于柜体板）
+          const iMat = getInteriorMat(THREE, bodyKey, boxW, boxH);
+          const boxUd = { ...udCell, drawerPart: 1 };
+          addBox(slide, boxW, bt, boxD, leafCx, boxTop - boxH + bt / 2, boxCz, iMat, boxUd);
+          addBox(slide, bt, boxH, boxD, leafCx - boxW / 2 + bt / 2, boxTop - boxH / 2, boxCz, iMat, boxUd);
+          addBox(slide, bt, boxH, boxD, leafCx + boxW / 2 - bt / 2, boxTop - boxH / 2, boxCz, iMat, boxUd);
+          addBox(slide, boxW, boxH, bt, leafCx, boxTop - boxH / 2, boxBackZ - boxD + bt / 2, iMat, boxUd);
+          addHandles(slide, hc, bTop, D, udCell);
+          drawerSlides.push({ group: slide, travel: +(boxD * 0.72).toFixed(4) });
+        } else {
+          /* 翻门不做开合，直接贴在柜体前脸 */
+          addBox(g, leafW, ch - GAP, face, leafCx, cy, zc, mat, udCell);
+        }
         continue;
       }
 
@@ -824,7 +854,7 @@ function buildCabinet(cb) {
       doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
       addHandles(pivot, hc, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
     }
-    if (c.type !== 'door') addHandles(g, hc, bTop, D, udCell);
+    if (c.type !== 'door' && c.type !== 'drawer') addHandles(g, hc, bTop, D, udCell);
   });
 
   /* 跨格门板：一块门板盖住两个相邻开放格（属性面板「合并门板」生成）。
@@ -1988,6 +2018,12 @@ function initScene() {
       renderer.render(scene, camera);
       return url;
     },
+    /* M14 调试：抽屉抽出状态（回归验证「开门时抽屉同步拉出」） */
+    drawerInfo: () => drawerSlides.map((d) => ({
+      z: +d.group.position.z.toFixed(3),
+      travel: d.travel,
+      parts: d.group.children.length,
+    })),
     isReady: () => !!renderer,
     /* 调试 / 出图：直接设定球面相机（theta 方位角、phi 俯仰、dist 距离）
      * —— 自动化截图不用靠右键拖拽「蒙」一个角度 */
@@ -2160,6 +2196,8 @@ function initScene() {
         return out;
       })(),
       doors: doorPivots.length,
+      drawers: drawerSlides.length,
+      drawerZ: drawerSlides.map((d) => +d.group.position.z.toFixed(3)),
       doorAngle: +(doorCur * DOOR_MAX).toFixed(3),
       doorTarget: +(Number(store.doorOpen) || 0).toFixed(3),
       wallVisible: !!store.showWall3d,
@@ -2740,7 +2778,7 @@ onBeforeUnmount(() => {
       <span v-if="modelProgress.queued" class="q">· 排队 {{ modelProgress.queued }}</span>
     </div>
     <div class="d3-doors" :class="{ open: store.doorOpen > 0.02 }">
-      <button class="d3-door-btn" :title="store.doorOpen > 0.5 ? '把所有门板关回去' : '打开所有门板，看清内部格局'" @click="store.toggleDoors()">
+      <button class="d3-door-btn" :title="store.doorOpen > 0.5 ? '把所有门板和抽屉关回去' : '打开所有门板，抽屉同步抽出，看清内部格局'" @click="store.toggleDoors()">
         {{ store.doorOpen > 0.5 ? '关门' : '开门' }}
       </button>
       <input

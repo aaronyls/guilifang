@@ -70,21 +70,22 @@ ok('单列门板铰链听 opts.hinge=right', narrowR[0].hinge === 'right' && nar
 const wide = buildLayoutCells(1800, 2400, 'wardrobe');
 const xs = [...new Set(wide.map((c) => c.x))].sort((a, b) => a - b);
 ok('宽柜（1800）衣柜走三列分区', xs.length === 3 && xs[0] === 0, `xs=${xs.join(',')}`);
-ok('宽柜三列宽度 612 / 612 / 576', xs.map((x) => wide.find((c) => c.x === x).w).join(',') === '612,612,576');
-ok('宽柜左列通高挂衣（2 行）', wide.filter((c) => c.x === 0).length === 2);
-ok('宽柜中列 5 行（含 2 抽）', wide.filter((c) => c.x === 612).length === 5
-  && wide.filter((c) => c.x === 612 && c.type === 'drawer').length === 2);
-ok('宽柜左列门左开 / 右列门右开（把手朝中间）',
+ok('宽柜三列等宽 600 / 600 / 600（门宽一致 → 把手档位与离缝一致）', xs.map((x) => wide.find((c) => c.x === x).w).join(',') === '600,600,600');
+ok('宽柜每列同样 4 行 = 门/门/抽屉/抽屉（同排门等高，把手同水平线）',
+  xs.every((x) => wide.filter((c) => c.x === x).map((c) => c.type).join('/') === 'door/door/drawer/drawer'),
+  xs.map((x) => wide.filter((c) => c.x === x).map((c) => c.type).join('/')).join(' | '));
+ok('宽柜左·中列门左开 / 右列门右开（中·右两列成对贴中缝）',
   wide.find((c) => c.x === 0 && c.type === 'door').hinge === 'left'
-  && wide.find((c) => c.x === 1224 && c.type === 'door').hinge === 'right');
+  && wide.find((c) => c.x === 600 && c.type === 'door').hinge === 'left'
+  && wide.find((c) => c.x === 1200 && c.type === 'door').hinge === 'right');
 ok('宽柜布局面积守恒', checkCells(wide, 1800, 2400, 'wide').ok, checkCells(wide, 1800, 2400, 'wide').why);
 
 /* ================= 3. 镜像：自反 + 铰链互换 ================= */
 const mir = mirrorCellsX(wide, 1800);
 ok('镜像后仍铺满（面积守恒、不越界）', checkCells(mir, 1800, 2400, 'mirror').ok, checkCells(mir, 1800, 2400, 'mirror').why);
-ok('镜像：左边那列搬到了右边（x 翻转）', mir.find((c) => c.x === 1188 && c.w === 612 && c.h === 2016));
+ok('镜像：左边那列搬到了右边（x 翻转）', mir.find((c) => c.x === 1200 && c.w === 600 && c.h === 1200));
 ok('镜像：单开门铰链互换（左→右 / 右→左）',
-  mir.find((c) => c.x === 1188 && c.type === 'door').hinge === 'right'
+  mir.find((c) => c.x === 1200 && c.type === 'door').hinge === 'right'
   && mir.find((c) => c.x === 0 && c.type === 'door').hinge === 'left');
 const back = mirrorCellsX(mir, 1800);
 ok('镜像再镜像回到原样（x 与铰链都自反）',

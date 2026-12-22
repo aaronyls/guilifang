@@ -118,8 +118,17 @@ async (page) => {
   await page.evaluate(() => {
     const s = window.__design;
     const cb = s.wall.cabinets[0];
-    cb.cells[1].type = 'open';
-    const p = s.mergePanel(cb, 1, 3);
+    /* M14：预置电视柜的格子顺序调整过（顶柜 6 门在前）—— 改成按几何找「电视位左侧高柜门」
+     * 和它右边相邻的开放格（同高、贴边）再合并，不再依赖 cells 下标 */
+    const iA = cb.cells.findIndex((c) => c.type === 'door' && c.w === 500 && c.h > 1000);
+    if (iA < 0) return;
+    const a = cb.cells[iA];
+    const iB = cb.cells.findIndex((c, i) => i !== iA && c.type === 'open'
+      && Math.abs(c.y - a.y) < 0.6 && Math.abs(c.h - a.h) < 0.6
+      && Math.abs(c.x - (a.x + a.w)) < 0.6);
+    if (iB < 0) return;
+    cb.cells[iA].type = 'open';
+    const p = s.mergePanel(cb, iA, iB);
     if (p) s.selection = { type: 'panel', id: cb.id, pid: p.pid };
   });
   await waitCtx();
