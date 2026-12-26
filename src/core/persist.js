@@ -8,6 +8,7 @@
 import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT } from '../data/prices.js';
 /* M2.1：平面轮廓派生（cornerR → outline），持久化时保持一致 */
 import { makePlanOutline } from './cabinet.js';
+import { doorStyleId } from '../data/doorStyles.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
 export const SCHEMA = 3;
@@ -81,6 +82,8 @@ function normalizeCell(c, wallW, wallH) {
     leaves: c.leaves === 2 ? 2 : 1,
     hidden: !!c.hidden,
     cid: typeof c.cid === 'string' ? c.cid : '',
+    /* M15 / R3：门板造型（平板 / 回字框 / 玻璃框 / 长虹 / 百叶 / 格栅） */
+    doorStyle: doorStyleId(c.doorStyle),
   };
 }
 
@@ -137,6 +140,7 @@ function normalizePanel(p) {
     hinge: p.hinge === 'right' ? 'right' : 'left',
     handle: typeof p.handle === 'string' ? p.handle : 'bar',
     mat: typeof p.mat === 'string' ? p.mat : 'cream',
+    doorStyle: doorStyleId(p.doorStyle),
   };
 }
 
@@ -340,10 +344,12 @@ function storage() {
   }
 }
 
-/* URL 带 fresh=1 时进入"干净模式"：不读不写，测试用 */
+/* URL 带 fresh 参数时进入"干净模式"：不读不写，测试用
+ * M16：任何非 0/false 的 fresh 值都算（早期 r15/r16 用 ?fresh=rot、?fresh=p23；
+ * 只认 fresh=1 会让首次引导弹窗在这些测试里挡住点击）。 */
 export function isFreshMode() {
   if (typeof location === 'undefined') return false;
-  return /[?&]fresh=1\b/.test(location.search);
+  return /[?&]fresh=(?!0\b|false\b)/.test(location.search);
 }
 
 export function saveLocal(state, force = false) {

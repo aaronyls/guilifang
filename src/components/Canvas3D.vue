@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useDesignStore, mountOf } from '../store/design.js';
-import { STYLES } from '../data/index.js';
+import { STYLES, DOOR_STYLE_IDS } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
 import { outlinePoints, wallJoinSolids } from '../core/geometry.js';
@@ -62,6 +62,14 @@ const DOOR_MAX = 1.75;  // 最大开启角 ≈ 100°
 let doorCur = 0;        // 当前开合进度 0..1
 
 const view = { theta: 0.62, phi: 0.32, dist: 62 };
+/* M15 / R3：3D 视角预设 —— 只改角度（保持当前伸缩距离），对准内容后适合截图 / 检查立面 */
+const VIEW_PRESETS = [
+  { id: 'front', name: '正面', theta: 0.02, phi: 0.05 },
+  { id: 'left',  name: '左前', theta: -0.72, phi: 0.24 },
+  { id: 'right', name: '右前', theta: 0.72, phi: 0.24 },
+  { id: 'top',   name: '俯视', theta: 0.02, phi: 1.25 },
+];
+const viewPreset = ref('');
 let orbit = null;       // { x, y }
 let objDrag = null;     // { kind, id, start, orig, armed, px, py }
 let pointer = { x: 0, y: 0 };
@@ -316,6 +324,9 @@ function ensureStaticMats() {
   MAT.wall.color.set(dark ? 0x44474e : 0xefede8);
   MAT.floor.color.set(dark ? 0x232428 : 0xe6e8ec);
   MAT.axis.color.set(dark ? 0x6b6e76 : 0xb9bec7);
+  /* M15：把手颜色跟随当前风格（2D 用 STYLES[i].handle 描边；3D 杆体同色） */
+  const stMix = STYLES[store.styleIdx] || STYLES[0];
+  if (MAT.handle && stMix && stMix.handle) MAT.handle.color.set(stMix.handle);
 }
 
 /* ---------------- 把手（真实五金尺寸） ----------------
@@ -369,6 +380,67 @@ function addHandles(g, cell, yTop, D, udCell, off) {
       p.position.set(px[i], posts[i], face + postLen / 2);
     }
   });
+}
+
+/* M15：门板造型（3D 前脸细节）
+ * 门扇/跨格门板建好之后，在同一父 group（pivot）里叠一层造型件 —— 与门板一起开合。
+ * 局部坐标：x ∈ [x0, x1]（合页在左 → 0..leafW，合页在右 → −leafW..0），
+ *           y 以门扇中心为 0，zFront = 门板前表面相对 pivot 原点的 z（0）。
+ * 单位是世界单位（1mm = 0.01 world）。返回生成件数；flat / 未知返回 0。 */
+function addDoorStyle3d(parent, styleId, o) {
+  if (!styleId || styleId === 'flat' || !DOOR_STYLE_IDS.includes(styleId)) return 0;
+  const { x0, x1, h, zFront = 0, mat, ud } = o;
+  const W = x1 - x0;
+  const cx = (x0 + x1) / 2;
+  const part = (w, hh, dd, x, y, z, m) => {
+    const mesh = addBox(parent, w, hh, dd, x, y, z, m || mat, { ...ud, doorStylePart: styleId });
+    return mesh;
+  };
+  let n = 0;
+  if (styleId === 'frame') {
+    const fw = Math.max(0.18, Math.min(0.5, W * 0.22, h * 0.16));
+    const fd = 0.05;
+    const z = zFront + fd / 2;
+    part(W, fw, fd, cx, h / 2 - fw / 2, z); n++;
+    part(W, fw, fd, cx, -h / 2 + fw / 2, z); n++;
+    part(fw, h - fw * 2, fd, x0 + fw / 2, 0, z); n++;
+    part(fw, h - fw * 2, fd, x1 - fw / 2, 0, z); n++;
+  } else if (styleId === 'glass') {
+    const fw = Math.max(0.16, Math.min(0.36, W * 0.22, h * 0.16));
+    const fd = 0.05;
+    const z = zFront + fd / 2;
+    part(W, fw, fd, cx, h / 2 - fw / 2, z); n++;
+    part(W, fw, fd, cx, -h / 2 + fw / 2, z); n++;
+    part(fw, h - fw * 2, fd, x0 + fw / 2, 0, z); n++;
+    part(fw, h - fw * 2, fd, x1 - fw / 2, 0, z); n++;
+    const gMat = getMat(THREE, 'glass');
+    part(W - fw * 2, h - fw * 2, 0.02, cx, 0, zFront + 0.012, gMat); n++;
+  } else if (styleId === 'flute') {
+    const step = Math.max(0.35, W / 16);
+    const count = Math.max(2, Math.round(W / step));
+    const bw = Math.min(0.15, (W / count) * 0.52);
+    const bh = Math.max(0.2, h - 0.12);
+    for (let i = 0; i < count; i++) {
+      part(bw, bh, 0.045, x0 + (W / count) * (i + 0.5), 0, zFront + 0.0225); n++;
+    }
+  } else if (styleId === 'louver') {
+    const step = Math.max(0.4, h / 12);
+    const count = Math.max(2, Math.round(h / step));
+    const bh = Math.min(0.14, (h / count) * 0.45);
+    const bw = Math.max(0.2, W - 0.1);
+    for (let i = 0; i < count; i++) {
+      part(bw, bh, 0.05, cx, -h / 2 + (h / count) * (i + 0.5), zFront + 0.025); n++;
+    }
+  } else if (styleId === 'grille') {
+    const step = Math.max(0.7, W / 7);
+    const count = Math.max(2, Math.round(W / step));
+    const bw = Math.min(0.22, (W / count) * 0.42);
+    const bh = Math.max(0.2, h - 0.06);
+    for (let i = 0; i < count; i++) {
+      part(bw, bh, 0.07, x0 + (W / count) * (i + 0.5), 0, zFront + 0.035); n++;
+    }
+  }
+  return n;
 }
 
 /* =============================================================
@@ -846,12 +918,21 @@ function buildCabinet(cb) {
       const pivotX = hinge === 'left' ? leafLeft : leafLeft + leafW;
       const pivot = new THREE.Group();
       pivot.position.set(pivotX, cy, D);
+      const leafStyle = c.doorStyle && c.doorStyle !== 'flat' ? c.doorStyle : '';
       const mesh = addBox(pivot, leafW, ch - GAP, face,
         hinge === 'left' ? leafW / 2 : -leafW / 2, 0, -face / 2, mat, udCell);
-      mesh.userData = udCell;
+      mesh.userData = leafStyle ? { ...udCell, doorStyle: leafStyle } : udCell;
       pivot.userData = udCell;
       g.add(pivot);
       doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
+      if (leafStyle) {
+        /* M15：门板造型叠加件（回字框 / 玻璃框 / 长虹 / 百叶 / 格栅） */
+        addDoorStyle3d(pivot, leafStyle, {
+          x0: hinge === 'left' ? 0 : -leafW,
+          x1: hinge === 'left' ? leafW : 0,
+          h: ch - GAP, zFront: 0, mat, ud: udCell,
+        });
+      }
       addHandles(pivot, hc, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
     }
     if (c.type !== 'door' && c.type !== 'drawer') addHandles(g, hc, bTop, D, udCell);
@@ -891,12 +972,20 @@ function buildCabinet(cb) {
         const pivotX = hinge === 'left' ? leafLeft : leafLeft + leafW;
         const pivot = new THREE.Group();
         pivot.position.set(pivotX, pyc, D);
+        const pStyle = p.doorStyle && p.doorStyle !== 'flat' ? p.doorStyle : '';
         const mesh = addBox(pivot, leafW, ph - GAP, t,
           hinge === 'left' ? leafW / 2 : -leafW / 2, 0, -t / 2, pmat, udP);
-        mesh.userData = udP;
+        mesh.userData = pStyle ? { ...udP, doorStyle: pStyle } : udP;
         pivot.userData = udP;
         g.add(pivot);
         doorPivots.push({ pivot, sign: hinge === 'left' ? -1 : 1 });
+        if (pStyle) {
+          addDoorStyle3d(pivot, pStyle, {
+            x0: hinge === 'left' ? 0 : -leafW,
+            x1: hinge === 'left' ? leafW : 0,
+            h: ph - GAP, zFront: 0, mat: pmat, ud: udP,
+          });
+        }
         addHandles(pivot, synth, bTop, D, udP, { px: pivotX, py: pyc, pz: D, leaf: k });
       }
     });
@@ -2024,6 +2113,18 @@ function initScene() {
       travel: d.travel,
       parts: d.group.children.length,
     })),
+    /* M15 调试：门板造型件统计（按造型 id 计件；flat 不计入） */
+    doorStyleInfo: () => {
+      const out = {};
+      if (!group) return out;
+      group.traverse((o) => {
+        if (!o.isMesh || !o.userData) return;
+        const sid = o.userData.doorStylePart || o.userData.doorStyle;
+        if (!sid) return;
+        out[sid] = (out[sid] || 0) + 1;
+      });
+      return out;
+    },
     isReady: () => !!renderer,
     /* 调试 / 出图：直接设定球面相机（theta 方位角、phi 俯仰、dist 距离）
      * —— 自动化截图不用靠右键拖拽「蒙」一个角度 */
@@ -2035,6 +2136,12 @@ function initScene() {
       updateCamera();
       return { theta: +view.theta.toFixed(3), phi: +view.phi.toFixed(3), dist: +view.dist.toFixed(2) };
     },
+    /* M15：视角预设（front / left / right / top）；返回是否生效 */
+    setViewPreset: (id) => applyViewPreset(id),
+    viewInfo: () => ({
+      theta: +view.theta.toFixed(3), phi: +view.phi.toFixed(3), dist: +view.dist.toFixed(2),
+      preset: viewPreset.value,
+    }),
     /* 陈设在画布上的屏幕坐标（自动化测试 / 定位用） */
     screenOfDecor: (cbId, did) => {
       if (!renderer) return null;
@@ -2532,6 +2639,7 @@ function onPointerMove(e) {
     orbit.y = e.clientY;
     view.theta -= dx * 0.008;
     view.phi += dy * 0.006;
+    viewPreset.value = '';
     updateCamera();
     return;
   }
@@ -2638,7 +2746,19 @@ function onWheel(e) {
 function resetView() {
   view.theta = 0.62;
   view.phi = 0.32;
+  viewPreset.value = '';
   frameScene();
+}
+
+/* M15：视角预设（正面 / 左前 / 右前 / 俯视）—— 保持当前距离，只改角度 */
+function applyViewPreset(id) {
+  const p = VIEW_PRESETS.find((x) => x.id === id);
+  if (!p || !renderer) return false;
+  view.theta = p.theta;
+  view.phi = p.phi;
+  viewPreset.value = p.id;
+  updateCamera();
+  return true;
 }
 
 function onDoorSlide(e) {
@@ -2792,6 +2912,10 @@ onBeforeUnmount(() => {
       />
       <span class="d3-door-val">{{ Math.round(store.doorOpen * 100) }}%</span>
     </div>
+    <div class="d3-views">
+      <button v-for="p in VIEW_PRESETS" :key="p.id" class="d3-view-btn" :class="{ active: viewPreset === p.id }"
+        :data-view="p.id" :title="'切到' + p.name + '视角'" @click="applyViewPreset(p.id)">{{ p.name }}</button>
+    </div>
     <button class="d3-reset" @click="resetView">重置视角</button>
 
   </div>
@@ -2880,6 +3004,28 @@ onBeforeUnmount(() => {
 .d3-reset { bottom: 56px; }
 .d3-reset:hover { border-color: var(--ink-300); color: var(--text); }
 .d3-reset:hover { border-color: var(--primary); color: var(--primary); }
+/* M15：视角预设（重置视角上方一排） */
+.d3-views {
+  position: absolute;
+  right: 14px;
+  bottom: 88px;
+  display: flex;
+  gap: 4px;
+}
+.d3-view-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--hint-bg);
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.d3-view-btn:hover { border-color: var(--primary); color: var(--primary); }
+.d3-view-btn.active { border-color: var(--primary); color: var(--primary); background: var(--active-bg); font-weight: 600; }
 
 /* 门板开合控件：3D 里唯一「看内部」的入口，放在左下角不挡视线 */
 .d3-doors {

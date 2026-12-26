@@ -33,6 +33,14 @@ function onQuote() {
 
 function onBom() { store.openBom(); }
 
+/* M16 / R4：方案体检数量（0 不显示角标；警告数优先上色） */
+const checkReport = computed(() => store.checkReport || { summary: { warn: 0, tip: 0, total: 0 } });
+const issueTotal = computed(() => checkReport.value.summary.total);
+const issueWarn = computed(() => checkReport.value.summary.warn);
+function onCheck() { store.openCheck(); }
+/* M15 / R3：一键换装 */
+function onStyle() { store.openStyle(); }
+
 function onExport() { store.exportVisible = true; }
 
 function onSave() {
@@ -127,6 +135,11 @@ async function onRename() {
       <span class="sw"></span>墙体
     </div>
     <div class="vdiv"></div>
+    <button class="btn" @click="onStyle">换装</button>
+    <button class="btn check-btn" :class="{ warn: issueTotal > 0, hasWarn: issueWarn > 0 }" data-role="btn-check"
+      title="方案体检：检查不合理尺寸与摆放问题（只提示，不改方案）" @click="onCheck">
+      体检<span v-if="issueTotal" class="ck-badge">{{ issueTotal }}</span>
+    </button>
     <button class="btn" @click="onQuote">报价</button>
     <button class="btn" @click="onBom">开料单</button>
     <button class="btn" @click="onOpen">打开</button>
@@ -311,5 +324,24 @@ async function onRename() {
 @media (max-width: 980px) {
   .doc .meta { display: none; }
   .btn { padding: 0 8px; }
+}
+
+/* M15/M16：顶部「换装 / 体检」角标 */
+.check-btn { position: relative; }
+.check-btn.warn { border-color: #d97706; color: #b45309; }
+.check-btn.hasWarn { border-color: #d97706; color: #b45309; }
+.ck-badge {
+  display: inline-block;
+  margin-left: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #d97706;
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 600;
 }
 </style>

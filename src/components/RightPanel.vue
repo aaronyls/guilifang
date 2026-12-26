@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { useDesignStore } from '../store/design.js';
-import { MATERIALS, MATERIAL_KEYS, PRESETS, PRESET_SVGS, TYPE_NAMES, PANEL_TYPES } from '../data/index.js';
+import { MATERIALS, MATERIAL_KEYS, PRESETS, PRESET_SVGS, TYPE_NAMES, PANEL_TYPES, DOOR_STYLES } from '../data/index.js';
 import { DECOR_TABS, decorOf, decorCardSvg } from '../data/decor.js';
 import { matSwatchBg } from '../utils/color.js';
 import { bodyOf, plinthOf, shelfTypeOf, railsOf, mergeCandidates } from '../core/cabinet.js';
@@ -69,6 +69,7 @@ const multiCount = computed(() => store.multiIds.length);
 const multiCabCount = computed(() => store.selectedObjects.filter((o) => Array.isArray(o.cells)).length);
 
 function setBoardMat(m) { store.setCellProp(cellIdx.value, 'mat', m); }
+function setBoardDoorStyle(id) { store.setCellDoorStyle(cellIdx.value, id); }
 function setCabMat(m) {
   if (!cb.value) return;
   store.commit();
@@ -593,6 +594,12 @@ function allHandles(v) {
                 <el-radio-button value="right">右开</el-radio-button>
               </el-radio-group>
             </div>
+            <div class="field"><label>门板造型 <span class="unit">按扇绘制</span></label>
+              <div class="ly-grid">
+                <button v-for="ds in DOOR_STYLES" :key="ds.id" class="ly-btn" :class="{ on: (selCell.doorStyle || 'flat') === ds.id }"
+                  :title="ds.desc" @click="setBoardDoorStyle(ds.id)">{{ ds.name }}</button>
+              </div>
+            </div>
           </div>
 
           <div class="sec">
@@ -646,6 +653,12 @@ function allHandles(v) {
               <el-radio-group :model-value="selPanel.handle || 'bar'" @change="(v) => setPanelCfg('handle', v)">
                 <el-radio-button v-for="h in HANDLE_TYPES" :key="h[0]" :value="h[0]">{{ h[1] }}</el-radio-button>
               </el-radio-group>
+            </div>
+            <div class="field"><label>门板造型</label>
+              <div class="ly-grid">
+                <button v-for="ds in DOOR_STYLES" :key="ds.id" class="ly-btn" :class="{ on: (selPanel.doorStyle || 'flat') === ds.id }"
+                  :title="ds.desc" @click="setPanelCfg('doorStyle', ds.id)">{{ ds.name }}</button>
+              </div>
             </div>
             <div class="field"><label>面板材质</label>
               <div class="swatches">
@@ -1071,6 +1084,7 @@ h3 { font-size: 12px; color: var(--text-3); font-weight: 600; margin-bottom: 9px
   transition: 0.15s;
 }
 .ly-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--active-bg); }
+.ly-btn.on { border-color: var(--primary); color: var(--primary); background: var(--active-bg); font-weight: 600; }
 
 /* M13：场景模板卡片 */
 .scenes { flex: 1; min-height: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }

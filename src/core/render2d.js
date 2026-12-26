@@ -2,7 +2,7 @@
 import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell } from './cabinet.js';
 import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
-import { MATERIALS, STYLES } from '../data/index.js';
+import { MATERIALS, STYLES, DOOR_STYLE_IDS } from '../data/index.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 /* M2.1：异形轮廓改为「平面 footprint」，立面不再按轮廓裁切；这里只用几何采样画平面图/顶视图 */
 import { findClosedLoops, wallTJoints } from './geometry.js';
@@ -363,6 +363,43 @@ function drawSealBoard(x, y, w, h, label, colors, opts = {}) {
   return s;
 }
 
+/* M15：门板造型叠加层（画在门板底色之上、把手之下）
+ * 每扇门单独调用一次：双开门左右各有一套自己的回字框 / 玻璃框。
+ * x/y/w/h 是屏幕坐标（px），stroke 是该材质对应的描边色。 */
+function drawDoorStyle2d(styleId, x, y, w, h, stroke) {
+  if (!styleId || styleId === 'flat' || !DOOR_STYLE_IDS.includes(styleId)) return '';
+  const line = `fill="none" stroke="${stroke}"`;
+  let s = '';
+  const minSide = Math.min(w, h);
+  if (styleId === 'frame') {
+    /* 回字框：外框 50mm，内嵌一道细线，肉眼即知是造型门 */
+    const fr = Math.max(3.5, Math.min(50 * S, w * 0.2, h * 0.16));
+    s += `<rect x="${r2(x + fr)}" y="${r2(y + fr)}" width="${r2(Math.max(1, w - fr * 2))}" height="${r2(Math.max(1, h - fr * 2))}" ${line} stroke-width="1.3" opacity="0.92"/>`;
+    s += `<rect x="${r2(x + fr * 0.55)}" y="${r2(y + fr * 0.55)}" width="${r2(Math.max(1, w - fr * 1.1))}" height="${r2(Math.max(1, h - fr * 1.1))}" ${line} stroke-width="0.8" opacity="0.55"/>`;
+  } else if (styleId === 'glass') {
+    const f = Math.max(3, Math.min(36 * S, w * 0.22, h * 0.16));
+    const iw = Math.max(1, w - f * 2), ih = Math.max(1, h - f * 2);
+    s += `<rect x="${r2(x + f)}" y="${r2(y + f)}" width="${r2(iw)}" height="${r2(ih)}" fill="rgba(190,214,232,0.42)" stroke="${stroke}" stroke-width="1"/>`;
+    s += `<path d="M${r2(x + f + Math.min(6, iw * 0.2))} ${r2(y + h - f - 5)} L${r2(x + w - f - Math.min(6, iw * 0.2))} ${r2(y + f + 5)}" stroke="rgba(255,255,255,0.82)" stroke-width="1.8"/>`;
+  } else if (styleId === 'flute') {
+    const step = Math.max(4.5, 24 * S);
+    for (let gx = x + step * 0.5; gx < x + w - 2; gx += step) {
+      s += `<line x1="${r2(gx)}" y1="${r2(y + 3.5)}" x2="${r2(gx)}" y2="${r2(y + h - 3.5)}" ${line} stroke-width="1" opacity="0.5"/>`;
+    }
+  } else if (styleId === 'louver') {
+    const step = Math.max(5.5, 32 * S);
+    for (let gy = y + step * 0.6; gy < y + h - 3; gy += step) {
+      s += `<line x1="${r2(x + 3.5)}" y1="${r2(gy)}" x2="${r2(x + w - 3.5)}" y2="${r2(gy)}" ${line} stroke-width="1.2" opacity="0.58"/>`;
+    }
+  } else if (styleId === 'grille') {
+    const step = Math.max(6.5, 64 * S);
+    for (let gx = x + step * 0.5; gx < x + w - 3; gx += step) {
+      s += `<line x1="${r2(gx)}" y1="${r2(y + 3.5)}" x2="${r2(gx)}" y2="${r2(y + h - 3.5)}" ${line} stroke-width="2.2" opacity="0.66"/>`;
+    }
+  }
+  return s;
+}
+
 function drawCell(c, i, cb, bo, colors, selection, styleIdx, opts = {}) {
   const { cFrame, cText } = colors;
   /* 顶栏「门板」关掉时，门/抽屉/翻门按开放格画（虚线示意有面板），
@@ -403,6 +440,11 @@ function drawCell(c, i, cb, bo, colors, selection, styleIdx, opts = {}) {
 
     if (c.type === 'door') {
       const leaves = doorLeaves(c);
+      const ds = c.doorStyle && c.doorStyle !== 'flat' ? c.doorStyle : '';
+      leaves.forEach((lf) => {
+        const lx = x + lf.x * S, lw = lf.w * S;
+        if (ds) s += drawDoorStyle2d(ds, lx, y, lw, h, stroke);
+      });
       if (leaves.length === 2) {
         // 中缝
         const seam = x + leaves[0].w * S - (DOOR_GAP_MM / 2) * S;
@@ -452,6 +494,11 @@ function drawSpanPanel(cb, p, bo, colors, selection, styleIdx, hover) {
 
   let s = `<rect data-panel="${cb.id}:${p.pid}" x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" rx="1.2" fill="${fill}" stroke="${stroke}" stroke-width="1.4"/>`;
   const leaves = doorLeaves(synth);
+  const dsP = p.doorStyle && p.doorStyle !== 'flat' ? p.doorStyle : '';
+  leaves.forEach((lf) => {
+    const lx = x + lf.x * S, lw = lf.w * S;
+    if (dsP) s += drawDoorStyle2d(dsP, lx, y, lw, h, stroke);
+  });
   if (leaves.length === 2) {
     const seam = x + leaves[0].w * S - (DOOR_GAP_MM / 2) * S;
     s += `<line x1="${r2(seam)}" y1="${r2(y + 2)}" x2="${r2(seam)}" y2="${r2(y + h - 2)}" stroke="${stroke}" stroke-width="1.4"/>`;

@@ -129,6 +129,7 @@ export function ensurePanels(cb) {
     if (p.hinge !== 'right') p.hinge = 'left';
     if (!p.handle) p.handle = 'bar';
     if (!p.mat) p.mat = 'cream';
+    if (!p.doorStyle) p.doorStyle = 'flat';
   });
   return cb.panels;
 }
@@ -142,6 +143,7 @@ export function panelAsCell(p) {
     hinge: p.hinge === 'right' ? 'right' : 'left',
     handle: p.handle || 'bar',
     mat: p.mat || 'cream',
+    doorStyle: p.doorStyle || 'flat',
   };
 }
 

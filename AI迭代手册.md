@@ -15,9 +15,9 @@
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
 | 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈6.6MB，文件名不可变） |
-| 当前版本 | v4.5 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** |
-| 验证水位 | 在线 **1169 PASS / 0 FAIL**（36 套）= 1140（v4.4 基线，unit-layouts 合并 1 条断言后 1139）+ **18（r34 M14）** + **12（unit-handle-align）**；离线 **23 PASS / 0 FAIL**、构建自检 15 项 |
-| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§26） |
+| 当前版本 | v4.6 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** + **M15 样式效果（R3：门板造型库 / 一键换装 / 3D 视角预设）** + **M16 设计助手（R4：方案体检 / 新手引导 / 平板触控）** |
+| 验证水位 | 在线 **1253 PASS / 0 FAIL**（40 套）= 1169（v4.5 基线）+ **20（r35 M15）** + **17（r36 M16）** + **16（unit-doorstyle）** + **31（unit-checks）**；离线 **23 PASS / 0 FAIL**、构建自检 15 项 |
+| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）** → **M15（R3 门板造型库 / 一键换装 / 视角预设）** → **M16（R4 方案体检 / 新手引导 / 平板触控）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§28） |
 
 ---
 
@@ -72,6 +72,8 @@ src/
     render2d.js         2D 渲染：renderWallSVG / renderFloorplanSVG（含闭合区域）/ renderMiniPlanSVG / drawCabinet / pickAt2D
     layouts.js          ★ M13 柜内布局模板（LAYOUTS/buildLayoutCells）+ 场景模板（SCENES/buildSceneBays）
                         + mirrorCellsX；纯函数、无 store 依赖，unit-layouts 直接单测
+    checks.js           ★ M16 方案体检纯函数 checkRoom(room) → 10 条规则（越墙/重叠/门宽/门高/抽屉高/
+                        柜深/柜高/层板跨度/小格/挂衣净高）；只提示不改数据，unit-checks 直接单测
     planGeom.js         ★ M9 平面几何唯一实现：floorplanSegments / planLocalToWorld / cabPlanWorld /
                         planOutlineWorld / planWallEdge / snapPlanX（转角吸附）/ roomInterferences（干涉检测）
     geometry.js         几何：矩形运算 + outline 轮廓（path/命中/面积/并集/投影，二次贝塞尔近似）+ 接头判定
@@ -91,9 +93,12 @@ src/
     Canvas3D.vue        ★ 3D 场景（v-if 按需挂载）：多墙 group / 拾取拖动 / 分格抓手(divRoot) / 轮廓层(outlineRoot)
     LeftPanel/RightPanel/TopBar/StatusBar  图层（画布→墙→对象三级）/属性/顶栏/底栏
     ExportModal/QuoteModal/BomModal/HelpModal/GenModal/SplitModal  各类弹窗
-  data/                 presets/styles/decor/prices/materials/index
+    StyleModal.vue      M15 一键换装弹窗（8 套风格 + 6 种门板造型）
+    CheckModal.vue      M16 方案体检弹窗（警告/建议清单，点条目定位到柜体或格子）
+    GuideModal.vue      M16 新手引导（三步上手 + 一键示例衣柜墙；首次启动无工程时自动弹）
+  data/                 presets/styles/doorStyles/decor/prices/materials/index
 scripts/                构建 + 模型生成（Python：pack/optimize/gen-parametric）
-qa/                     ★ 回归脚本 36 套（含 unit-*）+ 统一 runner `qa/_runner.mjs` + verify-offline
+qa/                     ★ 回归脚本 40 套（含 unit-*）+ 统一 runner `qa/_runner.mjs` + verify-offline
 index.html             启动 Loading（#glf-boot 遮罩）
 ```
 
@@ -520,6 +525,22 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 - **M14 3D 抽屉抽出**：`Canvas3D` 的 `drawerSlides`（抽面 + 抽屉盒 4 件 + 把手同挂一个 group），
   `applyDoorAngle(v)` 同时写 `group.position.z = v * travel`（travel = 盒深 72%）；`__three.drawerInfo()`
   给 `{z, travel, parts}`、`debug().drawers / drawerZ`；**抽面/盒子都带 `kind:'cell'`**，拾取不变
+- **M15 门板造型（doorStyle）**：`data/doorStyles.js` 6 种（平板 flat / 回字框 frame / 玻璃框 glass /
+  长虹 flute / 百叶 louver / 格栅 grille），存在 `cell.doorStyle` / `panel.doorStyle`（缺省 flat，只影响外观、
+  不进 BOM）。2D 走 `render2d.drawDoorStyle2d`（每扇门单独一套叠层），3D 走 `Canvas3D.addDoorStyle3d`
+  （挂在门扇 pivot 里一起开合；`__three.doorStyleInfo()` 返回各造型件数）
+- **M15 一键换装**：`store.applyMakeover(styleId)` 改整个空间的饰面 / 造型 / 把手（`STYLES` 8 套：奶油/极简/
+  原木/轻奢/新中式/法式/日式/通透玻璃）；门板 / 抽屉面一律改成方案饰面（含原玻璃门），开放格特殊内饰面保留；
+  一次 commit = 一步撤销；**`_snap()` 撤销快照 = { styleIdx, room }**（换装同时改了两者，必须一起回退）
+- **M15 3D 视角预设**：`VIEW_PRESETS`（正面/左前/右前/俯视）只改 theta/phi、保持当前距离；
+  `__three.setViewPreset(id)` / `viewInfo()`；手动拖动旋转会清空高亮
+- **M16 方案体检**：`core/checks.js` `checkRoom(room)` → `{issues, summary}`，store getter `checkReport`；
+  规则见文件头注释（门扇宽>600、门高>2000、抽屉面<120 或 >400、柜深<350 或 >650、柜高>2440、
+  层板跨度>900 无竖板、格口<150、挂衣净高按 `specs.labels['cell:i']` 含「挂衣/长衣/短衣」识别、
+  越墙、同墙同面立面重叠）。**只提示不改数据**，TopBar「体检」角标 = total，点条目选中对应对象
+- **M16 新手引导**：`GuideModal` 三步上手 + 「先套用示例衣柜墙」（`applyScene('wardrobe-wall')`）；
+  仅「本地无工程且非 fresh 模式」时自动弹；`?fresh=<任意非0值>` 都算 fresh 模式（persist.isFreshMode）
+- **M16 平板触控**：`global.css` 末尾 `pointer: coarse` 规则（顶部按钮 / Tab / 布局按钮 ≥ 34px）+ `touch-action: manipulation`
 - 3D 改分格走「抓手」：`Canvas3D` 的 divRoot 层（不进 group，不触发整场重建），
   位置用 `cabPlanToWall + toWorld` 换算（旋转柜/墙背面通用），拖动量用「屏幕位移投影到轴向」算；
   **松手才写数据**（一次 commit），拖动中只移动抓手 + 半透明预览板
@@ -528,8 +549,8 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 1. 语法：node --check 改动的 .js/.mjs
 2. 回归：先 node node_modules/vite/bin/vite.js --port 5183 --host 127.0.0.1 起服务，再
    node qa/_runner.mjs qa/regression4.js … qa/regression30-m9.mjs qa/unit-*.mjs --channel chromium --base 'http://127.0.0.1:5183/?fresh=1'
-   （1169 PASS = 1140（v4.4 基线，unit-layouts 合并 1 条后 1139）+ 18 r34 M14 + 12 unit-handle-align；
-      r21~r34 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
+   （1253 PASS = 1169（v4.5 基线）+ 20 r35 M15 + 17 r36 M16 + 16 unit-doorstyle + 31 unit-checks；
+      r21~r36 默认端口 5193，用 5183 起服务时加 QA_BASE=http://127.0.0.1:5183；本机没有 playwright-cli）
 3. 离线包：停 dev server 后跑 node scripts/build-offline.mjs（自动绕过 esbuild 权限 + 四步链，自检 15 项全绿才算过）
 4. 统计断言直接用 runner 输出里的 ### TALLY / ### TOTAL，别手动 grep
 

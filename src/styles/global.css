@@ -284,3 +284,23 @@ textarea {
   line-height: 1.55;
   margin-top: 6px;
 }
+
+/* =============================================================
+ * M16 / R4：平板 / 触屏基础优化
+ *   - 去掉移动端点击高亮与双击缩放延迟（按钮、卡片、画布都适用）
+ *   - 触屏（pointer: coarse）下把顶部栏按钮与常用小按钮的点击高度抬到 34px
+ * ============================================================= */
+* { -webkit-tap-highlight-color: transparent; }
+button, [role='button'], .pt-tab, .ly-btn, .scene-card, .preset-card {
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  .topbar .btn,
+  .topbar .ibtn {
+    min-height: 34px;
+    min-width: 34px;
+  }
+  .topbar .toggle { min-height: 34px; }
+  .pt-tab { min-height: 32px; }
+  .ly-btn { height: 34px; }
+}

@@ -2,6 +2,8 @@
 import { ElMessage } from 'element-plus';
 import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
+import { doorStyleId } from '../data/doorStyles.js';
+import { checkRoom } from '../core/checks.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 /* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
@@ -162,6 +164,7 @@ export function ensureCell(c) {
   if (!c.hinge) c.hinge = 'left';
   if (c.leaves == null) c.leaves = c.type === 'door' && c.w > 700 ? 2 : 1;
   if (c.hidden == null) c.hidden = false;
+  if (!c.doorStyle) c.doorStyle = 'flat';
   return c;
 }
 
@@ -393,6 +396,9 @@ export const useDesignStore = defineStore('design', {
       bomVisible: false,
       quoteVisible: false,
       helpVisible: false,
+      checkVisible: false,     // M16 / R4：方案体检弹窗
+      styleVisible: false,     // M15 / R3：一键换装弹窗
+      guideVisible: false,     // M16 / R4：新手引导（首次启动自动弹）
       doorOpen: 0,             // 3D 门板开合：0 = 全关，1 = 全开
       showWall3d: true,        // 3D 墙体显隐（看内部结构时可关掉）
       showDoors: true,         // 门板 / 抽面 / 翻门显隐（关掉直接看内部格局）
@@ -426,6 +432,9 @@ export const useDesignStore = defineStore('design', {
       base.savedAt = auto.savedAt;
       base.restored = true;
       hydrate(base);
+    } else if (!base.noPersist) {
+      /* M16：首次启动（本地没有任何工程）弹一次三步引导；?fresh=1 自动化模式不弹 */
+      base.guideVisible = true;
     }
     return base;
   },
@@ -544,6 +553,8 @@ export const useDesignStore = defineStore('design', {
       return all.length > 0 && all.every((o) => o.hidden);
     },
     /* 整墙开料单：板件模型是报价 / 开料单 / 排料的唯一数据源（按所选板材类型计价） */
+    /* M16 / R4：方案体检（不合理尺寸 / 摆放提醒；只提示，不改数据） */
+    checkReport: (state) => checkRoom(state.canvases[state.currentCanvas]),
     /* M9/T4.1：柜体平面 footprint 互相侵入清单
      * kind='crossFace' 才是真问题（跨墙/跨面穿模）；同墙同面的「吊柜压立柜」是正常做法 */
     planInterferences: (state) => roomInterferences(state.canvases[state.currentCanvas]),
@@ -578,7 +589,7 @@ export const useDesignStore = defineStore('design', {
           if (Number(cr.br) > 0 || Number(cr.bl) > 0) cb.outline = makePlanOutline(cb.w, cb.d, cr);
         }
       });
-      this._undo.push(JSON.stringify(this.room));
+      this._undo.push(this._snap());
       if (this._undo.length > 60) this._undo.shift();
       this._redo = [];
     },
@@ -597,8 +608,14 @@ export const useDesignStore = defineStore('design', {
       this.room.w = seg.length;
       this.room.h = seg.height;
     },
+    /* M15：撤销快照 = 房间 + 当前风格序号（一键换装改了两者，必须一起回退） */
+    _snap() {
+      return JSON.stringify({ styleIdx: this.styleIdx, room: this.room });
+    },
     _restore(json) {
-      const room = JSON.parse(json);
+      const parsed = JSON.parse(json);
+      const room = parsed && parsed.room ? parsed.room : parsed;   // 兼容旧纯 room 快照
+      if (parsed && Number.isFinite(Number(parsed.styleIdx))) this.styleIdx = Number(parsed.styleIdx);
       ensureRoom(room);
       Object.assign(this.room, room);
       this.room.cabinets.forEach((cb) => {
@@ -610,12 +627,12 @@ export const useDesignStore = defineStore('design', {
     },
     undo() {
       if (!this._undo.length) { ElMessage.info('没有可撤销的操作'); return; }
-      this._redo.push(JSON.stringify(this.room));
+      this._redo.push(this._snap());
       this._restore(this._undo.pop());
     },
     redo() {
       if (!this._redo.length) { ElMessage.info('没有可重做的操作'); return; }
-      this._undo.push(JSON.stringify(this.room));
+      this._undo.push(this._snap());
       this._restore(this._redo.pop());
     },
 
@@ -1828,6 +1845,13 @@ export const useDesignStore = defineStore('design', {
     },
     openHelp() { this.helpVisible = true; },
     closeHelp() { this.helpVisible = false; },
+    /* M15 / M16：新弹窗开关 */
+    openCheck() { this.checkVisible = true; },
+    closeCheck() { this.checkVisible = false; },
+    openStyle() { this.styleVisible = true; },
+    closeStyle() { this.styleVisible = false; },
+    openGuide() { this.guideVisible = true; },
+    closeGuide() { this.guideVisible = false; },
     openQuote() { this.quoteVisible = true; },
     closeQuote() { this.quoteVisible = false; },
 
@@ -2150,6 +2174,7 @@ export const useDesignStore = defineStore('design', {
         hinge: 'left',
         handle: 'bar',
         mat: (b.mat || a.mat || 'cream'),
+        doorStyle: 'flat',
       };
       cb.panels.push(p);
       this.selection = { type: 'panel', id: cb.id, pid: p.pid };
@@ -2247,6 +2272,52 @@ export const useDesignStore = defineStore('design', {
     setStyleIdx(i) {
       this.styleIdx = i;
       this.applyStyle();
+    },
+
+    /* M15 / R3：一键换装（整空间）——
+     * 门板/柜身饰面 + 门板造型 + 把手型式一次改完；玻璃/格栅/镜面等特殊饰面门板不被改色。
+     * 一次 commit = 一步撤销。 */
+    applyMakeover(styleId) {
+      const idx = STYLES.findIndex((x) => x.id === styleId);
+      if (idx < 0) return false;
+      const s = STYLES[idx];
+      const SPECIAL = new Set(['glass', 'grille', 'mirror', 'metal', 'slate', 'fabric']);
+      /* 一键换装 = 整空间统一到这套方案：门板 / 抽屉面一律改成方案饰面（含之前的玻璃门），
+       * 开放格的内饰面若为特殊材质（格栅 / 玻璃等造型背板）则保留，不刷成木色。 */
+      const paintOpen = (cur) => (SPECIAL.has(cur) ? cur : s.body);
+      this.commit();
+      this.styleIdx = idx;
+      (this.room.cabinets || []).forEach((cb) => {
+        if (cb.hidden) return;
+        ensureSpecs(cb);
+        cb.specs.bodyMat = s.body;
+        (cb.cells || []).forEach((c) => {
+          if (c.type === 'open') { c.mat = paintOpen(c.mat); return; }
+          c.mat = s.door;
+          if (c.type === 'door' && s.doorStyle) c.doorStyle = s.doorStyle;
+          if (c.handle && c.handle !== 'none' && s.handleType) c.handle = s.handleType;
+        });
+        (cb.panels || []).forEach((p) => {
+          p.mat = s.door;
+          if (s.doorStyle) p.doorStyle = s.doorStyle;
+          if (p.handle && p.handle !== 'none' && s.handleType) p.handle = s.handleType;
+        });
+      });
+      return true;
+    },
+    /* 整空间门板造型（只改造型，不动材质与颜色） */
+    setRoomDoorStyle(styleId) {
+      const sid = doorStyleId(styleId);
+      this.commit();
+      (this.room.cabinets || []).forEach((cb) => {
+        (cb.cells || []).forEach((c) => { if (c.type === 'door') c.doorStyle = sid; });
+        (cb.panels || []).forEach((p) => { p.doorStyle = sid; });
+      });
+      return true;
+    },
+    /* 单个单元格 / 跨格门板的门板造型 */
+    setCellDoorStyle(index, styleId) {
+      this.setCellProp(index, 'doorStyle', doorStyleId(styleId));
     },
 
     /* ---------- 拖拽 ---------- */
@@ -2401,6 +2472,7 @@ export const useDesignStore = defineStore('design', {
         else if (key === 'leaves') { if (c.type === 'door') c.leaves = value; }
         else if (key === 'hinge') { if (c.type === 'door' && c.leaves === 1) c.hinge = value; }
         else if (key === 'type') { if (c.type !== 'open') c.type = value; }
+        else if (key === 'doorStyle') { if (c.type === 'door') { c.doorStyle = doorStyleId(value); } }
       }));
     },
 

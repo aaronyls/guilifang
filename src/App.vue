@@ -13,6 +13,9 @@ import ExportModal from './components/ExportModal.vue';
 import BomModal from './components/BomModal.vue';
 import QuoteModal from './components/QuoteModal.vue';
 import HelpModal from './components/HelpModal.vue';
+import StyleModal from './components/StyleModal.vue';
+import CheckModal from './components/CheckModal.vue';
+import GuideModal from './components/GuideModal.vue';
 
 const store = useDesignStore();
 
@@ -100,6 +103,9 @@ onBeforeUnmount(() => {
     <BomModal />
     <QuoteModal />
     <HelpModal />
+    <StyleModal />
+    <CheckModal />
+    <GuideModal />
   </div>
 </template>
 
