@@ -9,6 +9,8 @@ import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT } from '../data/pri
 /* M2.1：平面轮廓派生（cornerR → outline），持久化时保持一致 */
 import { makePlanOutline } from './cabinet.js';
 import { doorStyleId } from '../data/doorStyles.js';
+/* M18：门窗洞口规范化（唯一口径在 core/openings.js） */
+import { normalizeOpenings } from './openings.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
 export const SCHEMA = 3;
@@ -30,7 +32,7 @@ const clampInt = (v, lo, hi, d) => Math.min(hi, Math.max(lo, Math.round(num(v, d
 /* ---------------- 墙段规范化（SCHEMA 3 新增） ----------------
  * 墙段是「沿墙长 × 净高」的立面单元：room.w/h 只是活动墙的镜像缓存，
  * walls[activeWallIdx].length/height 才是唯一真相（加载时由这里写回）。
- * 白名单：id/name/length/height/angle/x/y/curve/thickness —— 其它字段一律丢弃。 */
+ * 白名单：id/name/length/height/angle/x/y/curve/thickness/openings —— 其它字段一律丢弃。 */
 function normalizeCurve(c) {
   /* 圆弧墙（P2）：只认 { radius, sweep } 两个有限数值，其它一律当直墙（null） */
   if (!c || typeof c !== 'object') return null;
@@ -44,7 +46,7 @@ export function normalizeWall(w, i, fallback = {}) {
   const o = w && typeof w === 'object' ? w : {};
   const fb = fallback && typeof fallback === 'object' ? fallback : {};
   const fbName = typeof fb.name === 'string' && fb.name ? fb.name : '';
-  return {
+  const wall = {
     id: typeof o.id === 'string' && o.id ? o.id : 'w' + (i + 1),
     name: typeof o.name === 'string' && o.name ? o.name : (fbName || (i === 0 ? '墙面' : '墙 ' + (i + 1))),
     length: clampInt(o.length, 300, 20000, num(fb.length, 4200)),
@@ -55,6 +57,9 @@ export function normalizeWall(w, i, fallback = {}) {
     curve: normalizeCurve(o.curve),
     thickness: clampInt(o.thickness, 60, 400, 120),
   };
+  /* M18：门窗洞口（缺省 []；白名单字段由 openings.js 夹进墙长/墙高范围） */
+  wall.openings = normalizeOpenings(o.openings, wall);
+  return wall;
 }
 
 /* ---------------- 基础对象规范化 ---------------- */

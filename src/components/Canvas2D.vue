@@ -1,4 +1,4 @@
-﻿<script setup>
+<script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import {
@@ -107,13 +107,15 @@ function floorplanPt(ev, svg) {
 
 function floorplanTarget(ev) {
   const t = ev && ev.target;
-  if (!t || typeof t.closest !== 'function') return { wallEl: null, endEl: null, cabEl: null, cornerEl: null };
+  if (!t || typeof t.closest !== 'function') return { wallEl: null, endEl: null, cabEl: null, cornerEl: null, openingEl: null };
   const endEl = t.closest('[data-wall-end]');
   const cornerEl = t.closest('[data-cab-corner]');
+  /* M18：门窗洞口（画在墙带之上，有自己的命中层） */
+  const openingEl = t.closest('[data-opening]');
   const wallEl = t.closest('[data-wall]');
   const cabEl = t.closest('[data-cab]');
-  if (endEl) return { wallEl, endEl, cabEl, cornerEl };
-  if (cornerEl) return { wallEl, endEl, cabEl, cornerEl };
+  if (endEl) return { wallEl, endEl, cabEl, cornerEl, openingEl };
+  if (cornerEl) return { wallEl, endEl, cabEl, cornerEl, openingEl };
   /* 共享角点处：后画的墙「透明加宽命中线」会盖住前一面墙的端点手柄
    * （渲染顺序决定的），直接看 ev.target 会拖不动转角。这里用 elementsFromPoint
    * 取该点全部元素，手柄优先命中 —— 视觉上手柄就在最上层，交互应与视觉一致。 */
@@ -130,7 +132,7 @@ function floorplanTarget(ev) {
       };
     }
   }
-  return { wallEl, endEl: null, cabEl, cornerEl: null };
+  return { wallEl, endEl: null, cabEl, cornerEl: null, openingEl };
 }
 
 function selectWall(wallId) {
@@ -220,7 +222,7 @@ function startWallDraw(ev, ctm, vp) {
  *  墙体本体   → 选中并准备「整面平移」
  *  空白       → 清回墙面选择 */
 function onFloorplanDown(ev) {
-  const { wallEl, endEl, cabEl, cornerEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl } = floorplanTarget(ev);
   const room = store.room || {};
   const ctm = captureCTM(svgEl());
   /* 拖拽期冻结取景（M3）：平面图 viewBox 随墙长/柜体位置变化实时重算会让画面轻微重排 */
@@ -241,6 +243,29 @@ function onFloorplanDown(ev) {
     store.drag = withVp({ type: 'cornerR', id, corner, ctm });
     cursor.value = 'grabbing';
     return;
+  }
+
+  /* 1.5) M18 门窗洞口：选中并准备沿墙拖动（松手前阈值内只选中） */
+  if (openingEl) {
+    const wallId = openingEl.getAttribute('data-opening-wall');
+    const id = openingEl.getAttribute('data-opening');
+    const seg = (room.walls || []).find((w) => w.id === wallId);
+    const op = seg && (seg.openings || []).find((o) => o.id === id);
+    if (seg && op) {
+      const pt = ptFromMatrix(ev, ctm);
+      const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+      const along = pt
+        ? (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar)
+        : (Number(op.x) || 0);
+      store.setSelection({ type: 'opening', wallId, id });
+      store.drag = withVp({
+        type: 'openingMove', wallId, id, ctm,
+        startX: ev.clientX, startY: ev.clientY, moved: false,
+        offset: along - (Number(op.x) || 0),
+      });
+      cursor.value = 'ew-resize';
+      return;
+    }
   }
 
   /* 2) 墙端点：位移 >4px 才是拖拽，否则松手算「单击建墙」 */
@@ -359,6 +384,23 @@ function onFloorplanMove(ev, svg) {
     cursor.value = 'grabbing';
     return;
   }
+  if (drag && drag.type === 'openingMove') {
+    if (!drag.moved) {
+      if (!beyondSlop(drag, ev)) return;
+      drag.moved = true;
+      store.commit();
+    }
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    const seg = (store.room.walls || []).find((w) => w.id === drag.wallId);
+    if (!seg) return;
+    const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+    const along = (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar);
+    const nx = Math.round((along - drag.offset) / 10) * 10;
+    if (typeof store.updateOpening === 'function') store.updateOpening(drag.wallId, drag.id, { x: nx }, { noCommit: true });
+    cursor.value = 'ew-resize';
+    return;
+  }
   if (drag && drag.type === 'wallMove') {
     if (!drag.moved) {
       if (!beyondSlop(drag, ev)) return;
@@ -376,8 +418,9 @@ function onFloorplanMove(ev, svg) {
   }
   /* 无拖拽：手柄给抓手，柜体给手型，墙体本体给移动光标 */
   if (store.wallDraw) { cursor.value = 'crosshair'; return; }
-  const { wallEl, endEl, cabEl, cornerEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl } = floorplanTarget(ev);
   if (cornerEl || endEl) cursor.value = 'grab';
+  else if (openingEl) cursor.value = 'ew-resize';
   else if (cabEl) cursor.value = 'pointer';
   else if (wallEl) cursor.value = 'move';
   else cursor.value = 'default';

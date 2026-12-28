@@ -50,6 +50,14 @@ const status = computed(() => {
       selName = lbl || pn.name || '合并门板';
       info = `${Math.round(pn.w)} × ${Math.round(pn.h)} mm ｜ ${pn.leaves === 2 ? '双开' : (pn.hinge === 'right' ? '右开' : '左开')}`;
     }
+  } else if (sel && sel.type === 'opening' && store.curOpening) {
+    /* M18：门窗洞口 */
+    const op = store.curOpening;
+    selName = op.kind === 'window' ? '窗洞' : '门洞';
+    info = `${Math.round(op.w)} × ${Math.round(op.h)} mm ｜ 距墙起点 ${Math.round(op.x)}` +
+      (op.kind === 'door'
+        ? ` ｜ ${op.hinge === 'right' ? '右开' : '左开'} · ${op.swing < 0 ? '背面开' : '正面开'}`
+        : ` ｜ 窗台 ${Math.round(op.sill)} · 窗顶 ${Math.round(op.sill + op.h)}`);
   } else if (sel && sel.type === 'divider' && cb) {
     if (sel.dir === 'h') {
       const fixed = shelfTypeOf(cb, sel.pos) === 'fixed';
@@ -59,6 +67,12 @@ const status = computed(() => {
       selName = '中竖板';
       info = `位置 ${sel.pos} mm`;
     }
+  }
+
+  /* M18：墙面选中时带上墙厚（自定义墙厚在底栏一眼可见） */
+  const aw = store.activeWall;
+  if ((!sel || sel.type === 'wall') && aw) {
+    info = `${info} ｜ 墙厚 ${Math.round(Number(aw.thickness) || 120)} mm`;
   }
 
   /* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次） */

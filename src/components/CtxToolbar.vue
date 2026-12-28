@@ -41,6 +41,13 @@ const label = computed(() => {
     const lbl = pn && cb.specs && cb.specs.labels && cb.specs.labels['panel:' + pn.pid];
     return lbl || (pn && pn.name) || '合并门板';
   }
+  /* M18：门窗洞口 */
+  if (k === 'opening') {
+    const walls = (store.room && store.room.walls) || [];
+    const w = walls.find((x) => x.id === (sel.value.wallId || store.activeWallId));
+    const op = w && (w.openings || []).find((o) => o.id === sel.value.id);
+    return op ? `${op.kind === 'window' ? '窗洞' : '门洞'} ${Math.round(op.w)}×${Math.round(op.h)}` : '洞口';
+  }
   return '墙面';
 });
 
@@ -136,6 +143,10 @@ function measure() {
      * 工具条贴它的右上角 = 贴线右端上方） */
     target = document.querySelector(`[data-div="${s.id}:${s.dir}:${Math.round(s.pos)}"]`)
       || document.querySelector(`[data-cab="${s.id}"]`);
+  } else if (s.type === 'opening' && s.id) {
+    /* M18：洞口画在墙带之上（不[属] data-wall 组），按 wallId + id 双键定位 */
+    target = (s.wallId && document.querySelector(`[data-opening="${s.id}"][data-opening-wall="${s.wallId}"]`))
+      || document.querySelector(`[data-opening="${s.id}"]`);
   } else if (s.type === 'multi') {
     /* 多选：所有选中柜体/预留块的联合 bbox */
     let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
@@ -291,6 +302,7 @@ onBeforeUnmount(() => {
 .ctx-tag .dot.block { background: var(--ink-300); box-shadow: 0 0 0 2px rgba(157, 167, 179, 0.2); }
 .ctx-tag .dot.divider { background: var(--ink-400); box-shadow: 0 0 0 2px rgba(124, 135, 148, 0.18); }
 .ctx-tag .dot.multi { background: var(--ink-600); box-shadow: 0 0 0 2px rgba(73, 83, 95, 0.18); }
+.ctx-tag .dot.opening { background: var(--select); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
 .ctx-actions {
   display: flex;
   align-items: center;

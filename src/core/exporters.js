@@ -606,6 +606,24 @@ export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
   s += `<line x1="${(ox - 16).toFixed(1)}" y1="${(floorY + 1).toFixed(1)}" x2="${(ox + wallW + 16).toFixed(1)}" y2="${(floorY + 1).toFixed(1)}" stroke="#9aa0a8" stroke-width="1.4"/>`;
   s += `<text x="${(ox + wallW + 20).toFixed(1)}" y="${(floorY + 4).toFixed(1)}" font-size="8.5" fill="#9aa0a8">地面</text>`;
 
+  /* M18：门窗洞口（展开立面：门从地面起，窗按窗台高；画在柜体之下，被柜体遮挡即真实遮挡） */
+  ((wall.openings) || []).forEach((raw) => {
+    const kind = raw.kind === 'window' ? 'window' : 'door';
+    const ox0 = ox + (Number(raw.x) || 0) * S;
+    const ow = Math.max(1, (Number(raw.w) || 0) * S);
+    const oh = Math.max(1, (Number(raw.h) || 0) * S);
+    const yTop = oy + (wall.h - ((Number(raw.sill) || 0) + (Number(raw.h) || 0))) * S;
+    if (kind === 'window') {
+      s += `<rect x="${ox0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${ow.toFixed(1)}" height="${oh.toFixed(1)}" fill="#eaf4fb" stroke="#4f86b8" stroke-width="1"/>`;
+      s += `<line x1="${(ox0 + ow / 2).toFixed(1)}" y1="${yTop.toFixed(1)}" x2="${(ox0 + ow / 2).toFixed(1)}" y2="${(yTop + oh).toFixed(1)}" stroke="#4f86b8" stroke-width="0.7"/>`;
+      s += `<line x1="${ox0.toFixed(1)}" y1="${(yTop + oh / 2).toFixed(1)}" x2="${(ox0 + ow).toFixed(1)}" y2="${(yTop + oh / 2).toFixed(1)}" stroke="#4f86b8" stroke-width="0.7"/>`;
+      s += `<text x="${(ox0 + ow / 2).toFixed(1)}" y="${(yTop + oh / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="#3f6f9c">窗 ${Math.round(Number(raw.w) || 0)}×${Math.round(Number(raw.h) || 0)}</text>`;
+    } else {
+      s += `<rect x="${ox0.toFixed(1)}" y="${yTop.toFixed(1)}" width="${ow.toFixed(1)}" height="${oh.toFixed(1)}" fill="#fbf7ef" stroke="#8a6a3a" stroke-width="1" stroke-dasharray="4 3"/>`;
+      s += `<text x="${(ox0 + ow / 2).toFixed(1)}" y="${(yTop + oh / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="#8a5a00">门 ${Math.round(Number(raw.w) || 0)}×${Math.round(Number(raw.h) || 0)}</text>`;
+    }
+  });
+
   /* 柜体立面（与 2D 画布同源渲染；hideDecor：方案包 2D 图不含柜外陈设，
    * 各类物品只在 3D 效果图里展示 —— 工程沟通图保持干净） */
   s += `<g transform="translate(${dx.toFixed(1)},${dy.toFixed(1)})">`;
@@ -724,6 +742,9 @@ export function wallFaceViews(room) {
           name: side < 0 ? `${w.name || w.id} · 背面` : `${w.name || w.id} · 正面`,
           w: Math.round(Number(w.length) || 0),
           h: Math.round(Number(w.height) || 0),
+          thickness: Number(w.thickness) || 120,
+          /* M18：门窗洞口带进展开立面（门洞从地面起；窗洞按窗台高） */
+          openings: Array.isArray(w.openings) ? w.openings : [],
           cabinets: list,
         },
       });
@@ -777,6 +798,7 @@ export function buildFloorplanExportSVG(room, opts = {}) {
   const X = (mm) => ML + (mm - vp.minX) * k;
   const Y = (mm) => MT + (mm - vp.minY) * k;
   const segs = vp.segs;
+  const wallById = new Map(((room && room.walls) || []).map((w) => [w.id, w]));
 
   let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
   s += `<style>text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}</style>`;
@@ -799,6 +821,40 @@ export function buildFloorplanExportSVG(room, opts = {}) {
     const ly = my - sg.dx * (th / 2 + 10);
     const rot = horiz ? 0 : -90;
     s += `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="9" fill="${INK2}" transform="rotate(${rot} ${lx.toFixed(1)} ${ly.toFixed(1)})">${(sg.name || sg.id).replace(/[<>&"]/g, '')} · ${Math.round(sg.len)}</text>`;
+  });
+
+  /* ---- M18：门窗洞口（门 = 门扇 + 开启弧；窗 = 三线窗；与 2D 平面图同口径） ---- */
+  segs.forEach((sg) => {
+    const raw = wallById.get(sg.id);
+    const ops = (raw && raw.openings) || [];
+    if (!ops.length) return;
+    const th = Math.max(40, sg.t) * k;
+    ops.forEach((op) => {
+      const kind = op.kind === 'window' ? 'window' : 'door';
+      const ow = Math.max(1, Number(op.w) || 0) * k;
+      const px = X(sg.x + sg.dx * (Number(op.x) || 0));
+      const py = Y(sg.y + sg.dy * (Number(op.x) || 0));
+      const rot = (Number(sg.angle) || 0).toFixed(2);
+      s += `<g data-opening="${String(op.id || '')}" transform="translate(${px.toFixed(1)} ${py.toFixed(1)}) rotate(${rot})">`;
+      if (kind === 'window') {
+        s += `<rect x="0" y="${(-th / 2 - 0.4).toFixed(1)}" width="${ow.toFixed(1)}" height="${(th + 0.8).toFixed(1)}" fill="#ffffff"/>`;
+        s += `<rect x="0" y="${(-th / 2).toFixed(1)}" width="${ow.toFixed(1)}" height="${th.toFixed(1)}" fill="#eaf4fb" stroke="#4f86b8" stroke-width="0.9"/>`;
+        s += `<line x1="0" y1="0" x2="${ow.toFixed(1)}" y2="0" stroke="#4f86b8" stroke-width="0.7"/>`;
+      } else {
+        const sgn = Number(op.swing) < 0 ? -1 : 1;
+        const hingeRight = op.hinge === 'right';
+        const hx = hingeRight ? ow : 0;
+        const tipY = sgn * (th / 2 + ow);
+        s += `<rect x="0" y="${(-th / 2 - 0.4).toFixed(1)}" width="${ow.toFixed(1)}" height="${(th + 0.8).toFixed(1)}" fill="#ffffff"/>`;
+        s += `<line x1="0" y1="${(-th / 2).toFixed(1)}" x2="0" y2="${(th / 2).toFixed(1)}" stroke="#8a6a3a" stroke-width="0.9"/>`;
+        s += `<line x1="${ow.toFixed(1)}" y1="${(-th / 2).toFixed(1)}" x2="${ow.toFixed(1)}" y2="${(th / 2).toFixed(1)}" stroke="#8a6a3a" stroke-width="0.9"/>`;
+        s += `<line x1="${hx.toFixed(1)}" y1="${(sgn * th / 2).toFixed(1)}" x2="${hx.toFixed(1)}" y2="${tipY.toFixed(1)}" stroke="#8a6a3a" stroke-width="1"/>`;
+        const sweep = ((!hingeRight) === (sgn > 0)) ? 0 : 1;
+        s += `<path d="M ${hx.toFixed(1)} ${tipY.toFixed(1)} A ${ow.toFixed(1)} ${ow.toFixed(1)} 0 0 ${sweep} ${(hingeRight ? 0 : ow).toFixed(1)} ${(sgn * th / 2).toFixed(1)}" fill="none" stroke="#8a6a3a" stroke-width="0.7" stroke-dasharray="${(ow / 3).toFixed(1)} ${(ow / 5).toFixed(1)}"/>`;
+      }
+      s += `<text x="${(ow / 2).toFixed(1)}" y="${(-th / 2 - 2.6).toFixed(1)}" text-anchor="middle" font-size="7" fill="${kind === 'window' ? '#3f6f9c' : '#8a5a00'}">${kind === 'window' ? '窗' : '门'} ${Math.round(Number(op.w) || 0)}×${Math.round(Number(op.h) || 0)}</text>`;
+      s += '</g>';
+    });
   });
 
   /* ---- 柜体 footprint ---- */

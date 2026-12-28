@@ -14,6 +14,7 @@
  *   9) cell-small     格口某边 < 150（不好用）
  *  10) hang-height    标了「挂衣 / 长衣 / 短衣」的格子净高不足
  *                     （长衣 ≥ 1300、短衣 ≥ 900、未注明 ≥ 1100，扣上下板厚）
+ *  11) opening-blocked 柜体立面挡住同一面墙的门窗洞口（M18）
  * ============================================================= */
 import { cabinetDividerSegments } from './cabinet.js';
 import { leafCount, DOOR_GAP_MM } from './handles.js';
@@ -29,6 +30,7 @@ export const CHECK_RULE_NAMES = {
   'shelf-span': '层板跨度',
   'cell-small': '格口过小',
   'hang-height': '挂衣净高',
+  'opening-blocked': '挡住洞口',
 };
 
 const sign = (side) => (Number(side) < 0 ? -1 : 1);
@@ -74,6 +76,21 @@ export function checkRoom(room) {
       if (cb.y < -2) add('warn', 'over-wall', cb, `柜体顶部越出墙高 ${Math.round(-cb.y)}mm`);
       if (cb.y + cb.h > H + 2) add('warn', 'over-wall', cb, `柜体底部越出墙面下沿 ${Math.round(cb.y + cb.h - H)}mm`);
     }
+    /* M18：柜体挡住门窗洞口（同墙、立面矩形相交 > 20mm；洞口贯穿墙厚，正反两面都算） */
+    (wall && Array.isArray(wall.openings) ? wall.openings : []).forEach((op) => {
+      if (!op) return;
+      const ox0 = Number(op.x) || 0;
+      const ox1 = ox0 + (Number(op.w) || 0);
+      const oy0 = Number(op.sill) || 0;
+      const oy1 = oy0 + (Number(op.h) || 0);
+      const ix = Math.min((Number(cb.x) || 0) + (Number(cb.w) || 0), ox1) - Math.max(Number(cb.x) || 0, ox0);
+      const iy = Math.min((Number(cb.y) || 0) + (Number(cb.h) || 0), oy1) - Math.max(Number(cb.y) || 0, oy0);
+      if (ix > 20 && iy > 20) {
+        add('warn', 'opening-blocked', cb,
+          `挡住${op.kind === 'window' ? '窗洞' : '门洞'}（距墙起点 ${Math.round(ox0)}mm，${Math.round(Number(op.w) || 0)}×${Math.round(Number(op.h) || 0)}mm），需挪开柜体或调整洞口`,
+          { otherId: op.id });
+      }
+    });
     if (cb.h > 2440 + 1) add('warn', 'cab-height', cb, `柜高 ${Math.round(cb.h)}mm > 2440mm（标准板长），需上下拼接并加连接件`);
     if (cb.d < 350 - 1) add('tip', 'cab-depth', cb, `柜深 ${Math.round(cb.d)}mm < 350mm，挂衣与常规收纳会受限`);
     else if (cb.d > 650 + 1) add('tip', 'cab-depth', cb, `柜深 ${Math.round(cb.d)}mm > 650mm，里侧东西不好拿，建议 550–600mm`);

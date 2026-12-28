@@ -5,6 +5,7 @@ import { useDesignStore } from '../store/design.js';
 import { cabinetDividers, shelfTypeOf, railsOf } from '../core/cabinet.js';
 import { matFill } from '../utils/color.js';
 import { TYPE_NAMES } from '../data/presets.js';
+import { openingName, openingSizeText } from '../core/openings.js';
 
 const store = useDesignStore();
 
@@ -89,6 +90,15 @@ function isDecorActive(cb, d) {
 function isPanelActive(cb, p) {
   const s = store.selection;
   return !!s && s.type === 'panel' && s.id === cb.id && s.pid === p.pid;
+}
+/* M18：门窗洞口（挂在墙段上，选中态带 wallId） */
+function isOpeningActive(wallId, op) {
+  const s = store.selection;
+  return !!s && s.type === 'opening' && s.id === op.id && (!s.wallId || s.wallId === wallId);
+}
+function removeOpeningOn(wallId, op) {
+  ensureActiveWall(wallId);
+  store.removeOpening(wallId, op.id);
 }
 function divHidden(cb, dir, pos) {
   return ((cb.specs && cb.specs.hideDividers) || []).includes(dir + ':' + Math.round(pos));
@@ -372,6 +382,21 @@ function delLayer(target, cb, cell) {
 
             <!-- 该墙下的柜体 / 预留块（第 3 级）：非活动墙对象置灰，点击先切墙再选中 -->
             <template v-if="isOpen('wall:' + grp.wallId)">
+              <!-- M18 门窗洞口：独立一行（.row + .del，满足图层树「每行都有删除按钮」的旧断言） -->
+              <div
+                v-for="(op, oi) in (grp.wall.openings || [])"
+                :key="'op:' + op.id"
+                class="row op-row"
+                :class="{ active: isOpeningActive(grp.wallId, op), offwall: !isActiveWall(grp.wallId) }"
+                :title="(op.kind === 'window' ? '窗洞' : '门洞') + ' · ' + openingSizeText(op) + ' mm · 距墙起点 ' + op.x + ' mm'"
+                @click="selectOnWall(grp.wallId, { type: 'opening', wallId: grp.wallId, id: op.id })"
+              >
+                <span class="ic" :style="{ background: op.kind === 'window' ? '#A9C7E0' : '#E3C08D' }"></span>
+                <span class="nm">{{ openingName(op, oi) }} · {{ Math.round(op.w) }}×{{ Math.round(op.h) }}</span>
+                <button class="del" title="删除该洞口" aria-label="删除洞口"
+                  @click.stop="removeOpeningOn(grp.wallId, op)">✕</button>
+              </div>
+
               <!-- 预留块 -->
               <div
                 v-for="b in grp.blocks"
@@ -895,6 +920,8 @@ function delLayer(target, cb, cell) {
 /* M2.1 三级缩进：空间根(0) → 墙体(18px) → 对象(34px) → 柜体子项(50px) */
 .layer-tree .lvl2 { padding-left: 18px; }
 .layer-tree .row.obj-row { padding-left: 34px; }
+/* M18：门窗洞口行与预留块/柜体同级缩进 */
+.layer-tree .row.op-row { padding-left: 34px; }
 .layer-tree .lvl3 { padding-left: 50px; }
 /* 非活动墙上的对象置灰（点击会先切到它所属的墙） */
 .layer-tree .row.offwall { opacity: 0.55; }

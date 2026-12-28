@@ -5,6 +5,7 @@ import { STYLES, DOOR_STYLE_IDS } from '../data/index.js';
 import { DECOR_BY_ID, DECOR_ITEMS } from '../data/decor.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, railsOf, panelAsCell, spanInset, cabinetPlanOutline, makePlanOutline, cabinetPlanFrame } from '../core/cabinet.js';
 import { outlinePoints, wallJoinSolids } from '../core/geometry.js';
+import { openingPieces, clampOpening } from '../core/openings.js';
 import { handleList } from '../core/handles.js';
 import { getMat, getMatSized, getInteriorMat, getDecorTexture } from '../core/textures3d.js';
 import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBridge.js';
@@ -120,17 +121,52 @@ function addBox(parent, w, h, d, cx, cy, cz, material, userData) {
 /* M12：墙身实体 —— 平面四边形（可斜接）沿 Y 挤出。
  * quad 是局部坐标 [s, d]（s 沿墙、相对墙中心；d 进深 0..t），走 ExtrudeGeometry
  * 是为了让斜墙的端面能沿宿主外表面斜切：方头端面在斜角下必然一边漏缝、一边凸出。 */
-function addWallPrism(parent, quad, thick, wh, material, userData) {
+function addWallPrism(parent, quad, thick, wh, material, userData, y0 = 0) {
   const shape = new THREE.Shape(quad.map(([ss, dd]) => new THREE.Vector2(ss * SCALE, dd * SCALE)));
   const geo = new THREE.ExtrudeGeometry(shape, { depth: wh, bevelEnabled: false, steps: 1 });
   /* Extrude 沿 +Z 出来 → 绕 X 转 -90° 立起来：(x,y,z) → (x, z, -y) */
   geo.rotateX(-Math.PI / 2);
   const mesh = new THREE.Mesh(geo, material);
+  /* M18：洞口分块时底标高不同（窗台高 / 门楣），整墙时 y0 = 0 零变化 */
+  mesh.position.y = y0;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   if (userData) mesh.userData = userData;
   parent.add(mesh);
   return mesh;
+}
+
+/* M18：门窗套 —— 门洞 = 左/右/上三边框；窗洞 = 四边框 + 中梃（宽窗）+ 半透明玻璃。
+ * 坐标全是墙段局部系（x 沿墙居中、y 自地面向上、z ∈ [−t, 0] 墙身厚度内）。 */
+function addOpeningTrim(wg, seg, op, wallTW) {
+  const L = Math.max(0, Number(seg.length) || 0);
+  const x0 = (op.x - L / 2) * SCALE;
+  const x1 = (op.x + op.w - L / 2) * SCALE;
+  const y0 = op.sill * SCALE;
+  const y1 = (op.sill + op.h) * SCALE;
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  const wW = Math.max(0.05, x1 - x0);
+  const hH = Math.max(0.05, y1 - y0);
+  const fw = Math.min(0.42, wW * 0.22, hH * 0.22);   // 框料宽 ≈42mm
+  const depth = wallTW + 0.16;                         // 两侧各出 8mm 门窗套
+  const zC = -wallTW / 2;
+  const base = { kind: 'openingFrame', wallId: seg.id, openingId: op.id, openingKind: op.kind };
+  addBox(wg, fw, hH, depth, x0 + fw / 2, cy, zC, MAT.openFrame, base);
+  addBox(wg, fw, hH, depth, x1 - fw / 2, cy, zC, MAT.openFrame, base);
+  addBox(wg, Math.max(0.05, wW - 2 * fw), fw, depth, cx, y1 - fw / 2, zC, MAT.openFrame, base);
+  if (op.kind === 'window') {
+    addBox(wg, Math.max(0.05, wW - 2 * fw), fw, depth, cx, y0 + fw / 2, zC, MAT.openFrame, base);
+    if (wW >= 12) addBox(wg, fw * 0.7, Math.max(0.05, hH - 2 * fw), depth * 0.75, cx, cy, zC, MAT.openFrame, base);
+    const gw = Math.max(0.05, wW - 2 * fw);
+    const gh = Math.max(0.05, hH - 2 * fw);
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(gw, gh), MAT.windowGlass);
+    glass.position.set(cx, cy, zC);
+    glass.castShadow = false;
+    glass.receiveShadow = false;
+    glass.userData = { kind: 'openingGlass', wallId: seg.id, openingId: op.id, openingKind: op.kind };
+    wg.add(glass);
+  }
 }
 
 function addCyl(parent, radius, height, material, userData) {
@@ -323,6 +359,12 @@ function ensureStaticMats() {
       depthWrite: false, side: THREE.DoubleSide,
     });
     MAT.shadow = new THREE.MeshStandardMaterial({ color: 0x2b2d33, roughness: 0.95 });
+    /* M18：门窗套（深灰铝合金）+ 窗玻璃（半透明，双面可见） */
+    MAT.openFrame = new THREE.MeshStandardMaterial({ color: 0x5d646e, roughness: 0.5, metalness: 0.35 });
+    MAT.windowGlass = new THREE.MeshStandardMaterial({
+      color: 0xbcd7ea, roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.28,
+      side: THREE.DoubleSide, depthWrite: false,
+    });
   }
   // 墙面：浅色主题接近纯白，深色主题改成浅灰（否则一片黑看不出体量）
   MAT.wall.color.set(dark ? 0x44474e : 0xefede8);
@@ -1793,13 +1835,24 @@ function rebuild() {
     const sVals = quad.map((q) => q[0]);
     const lenMM = Math.round(Math.max(...sVals) - Math.min(...sVals));
     if (store.showWall3d) {
-      addWallPrism(wg, quad, wallTW, wh, MAT.wall, {
-        kind: 'wall', wallId: seg.id, len3d: lenMM, thick3d: Math.round(wallTW / SCALE),
+      /* M18：门窗洞口 → openingPieces 把墙身拆成若干实心块（门楣 / 窗台 / 窗楣 / 墙垛），
+       * 靠墙端的整高块仍用裁剪后的 quad 挤出 → 斜接端头照旧闭合。
+       * 没有洞口时就返回一块原 quad，几何与 M11/M12 完全一致。 */
+      const wallOps = Array.isArray(seg.openings) ? seg.openings : [];
+      const pieces = openingPieces(seg, quad);
+      pieces.forEach((pc, pi) => {
+        const pm = addWallPrism(wg, pc.quad, wallTW, Math.max(0.002, (pc.y1 - pc.y0) * SCALE), MAT.wall, {
+          kind: 'wall', wallId: seg.id, len3d: lenMM, thick3d: Math.round(wallTW / SCALE),
+          piece: pi, pieces: pieces.length,
+        }, pc.y0 * SCALE);
+        const wallEdge = new THREE.LineSegments(new THREE.EdgesGeometry(pm.geometry, 25), MAT.axis);
+        wallEdge.position.y = pc.y0 * SCALE;
+        wallEdge.userData = { kind: 'wall', wallId: seg.id };
+        wg.add(wallEdge);
       });
-      const wm = wg.children[wg.children.length - 1];
-      const wallEdge = new THREE.LineSegments(new THREE.EdgesGeometry(wm.geometry, 25), MAT.axis);
-      wallEdge.userData = { kind: 'wall', wallId: seg.id };
-      wg.add(wallEdge);
+      if (wallOps.length) {
+        wallOps.forEach((rawOp) => addOpeningTrim(wg, seg, clampOpening(seg, rawOp), wallTW));
+      }
     }
 
     /* 墙脚基准线 */
@@ -2279,6 +2332,9 @@ function initScene() {
       roundShells: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.m22) n++; }); return n; })(),
       /* M3：每面墙一个 group（绕 Y 旋转 -angle + 平移到墙段中心） */
       wallGroups: wallFrames.size,
+      /* M18：门窗构件数量（3D 自动开洞后门窗套 / 玻璃件数） */
+      openingFrames: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'openingFrame') n++; }); return n; })(),
+      openingGlass: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'openingGlass') n++; }); return n; })(),
       wallFrames: [...wallFrames.entries()].map(([id, m]) => {
         /* 直接量墙体网格：长度/厚度必须与 2D 的墙段一致（M4 反馈 #4 的守门断言） */
         const wm = m.group.children.find((c) => c.isMesh && c.userData && c.userData.kind === 'wall');
@@ -2391,6 +2447,33 @@ function initScene() {
           thick3d: o.userData.thick3d,
           box: [bb.min.x, bb.max.x, bb.min.z, bb.max.z]
             .map((v) => Math.round((v / SCALE) * 100) / 100),
+        });
+      });
+      return out;
+    },
+    /* M18 调试：门窗洞口 → 墙体分块数 / 框料件数 / 玻璃件数（自动化验证开洞真的进了 3D） */
+    openingInfo: () => {
+      const out = [];
+      if (!group) return out;
+      const walls = (store.room && store.room.walls) || [];
+      walls.forEach((w) => {
+        const m = wallFrames.get(w.id);
+        const ops = Array.isArray(w.openings) ? w.openings : [];
+        if (!m || !ops.length) return;
+        const wallPieces = m.group.children.filter((c) => c.isMesh && c.userData && c.userData.kind === 'wall').length;
+        ops.forEach((raw) => {
+          const op = clampOpening(w, raw);
+          let frame = 0;
+          let glass = 0;
+          m.group.traverse((o) => {
+            if (!o.isMesh || !o.userData || o.userData.openingId !== op.id) return;
+            if (o.userData.kind === 'openingFrame') frame++;
+            if (o.userData.kind === 'openingGlass') glass++;
+          });
+          out.push({
+            wallId: w.id, id: op.id, kind: op.kind, x: op.x, w: op.w, sill: op.sill, h: op.h,
+            wallPieces, frameMeshes: frame, glassMeshes: glass,
+          });
         });
       });
       return out;

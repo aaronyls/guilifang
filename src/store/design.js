@@ -1,9 +1,13 @@
-﻿import { defineStore } from 'pinia';
+import { defineStore } from 'pinia';
 import { ElMessage } from 'element-plus';
 import { PRESETS } from '../data/presets.js';
 import { STYLES } from '../data/styles.js';
 import { doorStyleId } from '../data/doorStyles.js';
 import { checkRoom } from '../core/checks.js';
+/* M18：门窗洞口（数据夹取 / 分块） */
+import {
+  clampOpening, clampWallOpenings, makeOpening, normalizeOpenings, openingKind, OPENING_DEFAULT, OPENING_MIN_H,
+} from '../core/openings.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 /* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
@@ -38,6 +42,7 @@ const ROOM_H = 2800;
 const WALL_THICKNESS = 120;              // 默认墙厚 mm（等厚，P0）
 const makeWall = (id, length, height, name = '墙面') => ({
   id, name, length, height, angle: 0, x: 0, y: 0, curve: null, thickness: WALL_THICKNESS,
+  openings: [],
 });
 const DEFAULT_ROOM = () => ({
   id: 'c1',
@@ -70,6 +75,9 @@ function ensureWall(seg, i) {
   if (w.y == null) w.y = 0;
   if (w.curve === undefined) w.curve = null;
   if (w.thickness == null) w.thickness = WALL_THICKNESS;
+  /* M18：门窗洞口（缺省 []；旧快照/导入数据在这里补齐并夹进墙面范围） */
+  if (!Array.isArray(w.openings)) w.openings = [];
+  else w.openings = normalizeOpenings(w.openings, w);
   return w;
 }
 
@@ -520,6 +528,15 @@ export const useDesignStore = defineStore('design', {
       if (!sel || sel.type !== 'board') return null;
       const cb = state.canvases[state.currentCanvas].cabinets.find((c) => c.id === sel.id);
       return cb ? cb.cells[sel.boardIndex] || null : null;
+    },
+    /* M18：当前选中的门窗洞口（selection = { type:'opening', wallId, id }） */
+    curOpening: (state) => {
+      const sel = state.selection;
+      if (!sel || sel.type !== 'opening') return null;
+      const room = state.canvases[state.currentCanvas];
+      const walls = (room && room.walls) || [];
+      const wall = walls.find((w) => w.id === sel.wallId) || walls[room.activeWallIdx || 0];
+      return wall ? (wall.openings || []).find((o) => o.id === sel.id) || null : null;
     },
     canUndo: (state) => state._undo.length > 0,
     canRedo: (state) => state._redo.length > 0,
@@ -1060,9 +1077,11 @@ export const useDesignStore = defineStore('design', {
             const d = (Number(seg.x) - (Number(prev.x) || 0)) * Math.cos(pa)
               + (Number(seg.y) - (Number(prev.y) || 0)) * Math.sin(pa);
             prev.length = Math.max(300, Math.min(20000, Math.round(d)));
+            clampWallOpenings(prev);
           }
         }
       }
+      clampWallOpenings(seg);
       if (i === (room.activeWallIdx || 0)) {
         room.w = seg.length;
         room.h = seg.height;
@@ -1105,6 +1124,7 @@ export const useDesignStore = defineStore('design', {
       }
       seg.x = Math.round(start.x);
       seg.y = Math.round(start.y);
+      clampWallOpenings(seg);
       if (i === (room.activeWallIdx || 0)) {
         room.w = seg.length;
         room.h = seg.height;
@@ -1140,12 +1160,70 @@ export const useDesignStore = defineStore('design', {
         if (key === 'angle') n = ((n % 360) + 360) % 360;
         seg[key] = n;
       }
+      /* M18：墙长/墙高缩小时，洞口跟着夹回墙面范围内 */
+      if (key === 'length' || key === 'height') clampWallOpenings(seg);
       if (seg === room.walls[room.activeWallIdx || 0]) {
         if (key === 'length') room.w = seg.length;
         if (key === 'height') room.h = seg.height;
         if (key === 'name' && room.walls.length === 1) room.name = seg.name;
       }
       return seg;
+    },
+    /* ---------- M18：门窗洞口 ----------
+     * 洞口挂在墙段上（wall.openings）；3D/2D/导出都从这一份数据派生。
+     * 一次增删改 = 一步撤销（noCommit 供平面图拖动热路径用）。 */
+    addOpening(kind, opts = {}) {
+      const room = this.room;
+      const wid = opts.wallId || this.activeWallId;
+      const wall = (room.walls || []).find((w) => w.id === wid) || (room.walls || [])[room.activeWallIdx || 0];
+      if (!wall) return null;
+      if (!Array.isArray(wall.openings)) wall.openings = [];
+      if (wall.openings.length >= 12) { ElMessage.warning('单面墙最多 12 个洞口'); return null; }
+      if (!opts.noCommit) this.commit();
+      const op = makeOpening(wall, kind, opts);
+      wall.openings.push(op);
+      if (!opts.keepSelection) this.selection = { type: 'opening', wallId: wall.id, id: op.id };
+      return op;
+    },
+    updateOpening(wallId, id, patch = {}, opts = {}) {
+      const room = this.room;
+      const wid = wallId || this.activeWallId;
+      const wall = (room.walls || []).find((w) => w.id === wid) || (room.walls || [])[room.activeWallIdx || 0];
+      if (!wall || !id) return null;
+      const list = Array.isArray(wall.openings) ? wall.openings : (wall.openings = []);
+      const i = list.findIndex((o) => o.id === id);
+      if (i < 0) return null;
+      if (!opts.noCommit) this.commit();
+      const cur = list[i];
+      const merged = { ...cur };
+      ['x', 'w', 'sill', 'h', 'hinge', 'swing', 'name'].forEach((k) => {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, k)) merged[k] = patch[k];
+      });
+      if (patch && Object.prototype.hasOwnProperty.call(patch, 'kind')) {
+        merged.kind = openingKind(patch.kind);
+        if (merged.kind === 'door') merged.sill = 0;
+        else if (!(Number(cur.sill) > 0)) {
+          const H = Math.max(1000, Math.round(Number(wall.height) || 2800));
+          merged.sill = Math.max(0, Math.min(OPENING_DEFAULT.window.sill, H - OPENING_MIN_H));
+        }
+      }
+      const next = { ...clampOpening(wall, merged), id: cur.id };
+      list[i] = next;
+      return next;
+    },
+    removeOpening(wallId, id) {
+      const room = this.room;
+      const wid = wallId || this.activeWallId;
+      const wall = (room.walls || []).find((w) => w.id === wid) || (room.walls || [])[room.activeWallIdx || 0];
+      if (!wall || !Array.isArray(wall.openings)) return false;
+      const i = wall.openings.findIndex((o) => o.id === id);
+      if (i < 0) return false;
+      this.commit();
+      wall.openings.splice(i, 1);
+      if (this.selection && this.selection.type === 'opening' && this.selection.id === id) {
+        this.selection = { type: 'wall', wallId: wall.id };
+      }
+      return true;
     },
     /* 柜体外轮廓（M2 渲染/拾取用；M1 只保证数据可存可取） */
     setCabinetOutline(cbId, outline) {
@@ -1337,7 +1415,8 @@ export const useDesignStore = defineStore('design', {
       room.blocks = room.blocks.filter((b) => !onActive(b));
       room.cabinets = room.cabinets.filter((c) => !onActive(c));
       const seg = room.walls[room.activeWallIdx || 0];
-      if (seg) { seg.length = ROOM_W; seg.height = ROOM_H; }
+      /* M18：重置活动墙 = 墙尺寸回默认 + 清掉这面墙的门窗洞口（墙厚保留用户设置） */
+      if (seg) { seg.length = ROOM_W; seg.height = ROOM_H; seg.openings = []; }
       room.w = ROOM_W;
       room.h = ROOM_H;
       this.selection = { type: 'wall' };
@@ -1879,6 +1958,7 @@ export const useDesignStore = defineStore('design', {
       if (seg) {
         if (key === 'w') seg.length = n;
         else seg.height = n;
+        clampWallOpenings(seg);
       }
       return n;
     },
@@ -2074,6 +2154,16 @@ export const useDesignStore = defineStore('design', {
         this.commit();
         room.cabinets = room.cabinets.filter((c) => c.id !== sel.id);
         this.selection = { type: 'wall' };
+        return;
+      }
+      /* M18：门窗洞口 */
+      if (sel.type === 'opening') {
+        const wid = sel.wallId || this.activeWallId;
+        const wall = (room.walls || []).find((w) => w.id === wid) || (room.walls || [])[room.activeWallIdx || 0];
+        if (!wall) return;
+        this.commit();
+        wall.openings = (wall.openings || []).filter((o) => o.id !== sel.id);
+        this.selection = { type: 'wall', wallId: wall.id };
         return;
       }
       /* 陈设：id 指向柜体，decorId 指向具体物品 */

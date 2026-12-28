@@ -1,4 +1,4 @@
-﻿import { S, PAD } from './constants.js';
+import { S, PAD } from './constants.js';
 import { buildDefs, matFill, matStroke, shade, SELECT_COLOR, SELECT_SOFT, ACCENT_COLOR, HOVER_COLOR } from '../utils/color.js';
 import { cabinetDividerSegments, bodyOf, plinthOf, shelfTypeOf, railsOf, cellIndexAt, panelAt, panelAsCell } from './cabinet.js';
 import { handleList, doorLeaves, DOOR_GAP_MM } from './handles.js';
@@ -748,7 +748,34 @@ export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
   s += `<text x="${ox + wallW / 2}" y="${oy + wallH + 36}" text-anchor="middle" font-size="12" fill="${cText}">墙宽 ${wall.w} mm</text>`;
   s += `<text x="${ox - 10}" y="${oy + wallH / 2}" text-anchor="middle" font-size="12" fill="${cText}" transform="rotate(-90 ${ox - 10} ${oy + wallH / 2})">墙高 ${wall.h} mm</text>`;
 
-  if (wall.blocks.length === 0 && wall.cabinets.length === 0) {
+  /* M18：门窗洞口（立面：门从地面起，窗按窗台高；外框虚线表示洞口） */
+  const elevOps = Array.isArray(wall.openings)
+    ? wall.openings
+    : ((wall.walls && wall.walls[0] && wall.walls[0].openings) || []);
+  if (elevOps.length) {
+    const cDoor = dark ? '#c9a36b' : '#8a6a3a';
+    const cWin = dark ? '#7fb0e0' : '#4f86b8';
+    const cWinFill = dark ? 'rgba(90,140,190,0.22)' : '#eaf4fb';
+    elevOps.forEach((op) => {
+      const kind = op && op.kind === 'window' ? 'window' : 'door';
+      const ow = Math.max(1, Number(op.w) || 0) * S;
+      const oh = Math.max(1, Number(op.h) || 0) * S;
+      const x0 = ox + (Number(op.x) || 0) * S;
+      const yTop = oy + (wall.h - ((Number(op.sill) || 0) + (Number(op.h) || 0))) * S;
+      if (kind === 'window') {
+        s += `<g data-opening="${escXml(op.id || '')}" style="pointer-events:none">`;
+        s += `<rect x="${r2(x0)}" y="${r2(yTop)}" width="${r2(ow)}" height="${r2(oh)}" fill="${cWinFill}" stroke="${cWin}" stroke-width="1"/>`;
+        s += `<line x1="${r2(x0 + ow / 2)}" y1="${r2(yTop)}" x2="${r2(x0 + ow / 2)}" y2="${r2(yTop + oh)}" stroke="${cWin}" stroke-width="0.8"/>`;
+        s += `<text x="${r2(x0 + ow / 2)}" y="${r2(yTop + oh / 2 + 4)}" text-anchor="middle" font-size="10" fill="${cWin}">窗 ${Math.round(Number(op.w) || 0)}×${Math.round(Number(op.h) || 0)}</text></g>`;
+      } else {
+        s += `<g data-opening="${escXml(op.id || '')}" style="pointer-events:none">`;
+        s += `<rect x="${r2(x0)}" y="${r2(yTop)}" width="${r2(ow)}" height="${r2(oh)}" fill="${dark ? '#24211c' : '#fbf7ef'}" stroke="${cDoor}" stroke-width="1" stroke-dasharray="4 3"/>`;
+        s += `<text x="${r2(x0 + ow / 2)}" y="${r2(yTop + oh / 2 + 4)}" text-anchor="middle" font-size="10" fill="${cDoor}">门 ${Math.round(Number(op.w) || 0)}×${Math.round(Number(op.h) || 0)}</text></g>`;
+      }
+    });
+  }
+
+  if (wall.blocks.length === 0 && wall.cabinets.length === 0 && elevOps.length === 0) {
     s += `<text x="${vbW / 2}" y="${vbH / 2 - 8}" text-anchor="middle" font-size="15" fill="${cText}">画布为空</text>`;
     s += `<text x="${vbW / 2}" y="${vbH / 2 + 16}" text-anchor="middle" font-size="12" fill="${cText}">点右上角「＋ 添加柜体块」开始，或从右侧选一个预置柜子</text>`;
   }
@@ -887,6 +914,59 @@ function tMarkSvg(m, cAccent, cText, strong = false, row = 0) {
   return s;
 }
 
+/* =============================================================
+ * M18：平面图门窗洞口
+ *   墙带画完后叠加：先用背景色盖掉洞口段的墙带（洞口贯穿墙厚），再画符号：
+ *   - 门洞：两侧门垛线 + 门扇（合页在 hinge 侧、向 swing 侧开 90°）+ 虚线开启弧
+ *   - 窗洞：窗框（浅蓝玻璃底）+ 中线（三线窗）
+ *   data-opening / data-opening-wall 供 Canvas2D 点选与沿墙拖动。
+ * ============================================================= */
+function drawPlanOpenings(sg, wall, c) {
+  const ops = (wall && wall.openings) || [];
+  if (!ops.length) return '';
+  const t = Math.max(40, Number(sg.t) || 120);
+  const sel = c.selOpening && c.selOpening.id ? c.selOpening : null;
+  let out = '';
+  ops.forEach((op) => {
+    const kind = op && op.kind === 'window' ? 'window' : 'door';
+    const w = Math.max(10, Number(op.w) || 0);
+    const h = Math.max(10, Number(op.h) || 0);
+    const opx = Math.max(0, Number(op.x) || 0);
+    const cx = sg.x + sg.dx * opx;
+    const cy = sg.y + sg.dy * opx;
+    const isSel = !!sel && sel.id === op.id && (!sel.wallId || sel.wallId === sg.id);
+    const stroke = isSel ? c.cSel : (kind === 'window' ? c.cWin : c.cDoor);
+    out += `<g data-opening="${escXml(op.id)}" data-opening-wall="${escXml(sg.id)}" transform="translate(${r2(cx)} ${r2(cy)}) rotate(${r2(sg.angle)})" style="cursor:ew-resize">`;
+    /* 挖掉洞口段的墙带 */
+    out += `<rect x="0" y="${r2(-t / 2)}" width="${r2(w)}" height="${r2(t)}" fill="${c.cBg}"/>`;
+    if (kind === 'door') {
+      const sgn = Number(op.swing) < 0 ? -1 : 1;
+      const hingeRight = op.hinge === 'right';
+      const hx = hingeRight ? w : 0;
+      const hy = sgn * (t / 2);
+      /* 门垛：洞口两侧的墙端线 */
+      out += `<line x1="0" y1="${r2(-t / 2)}" x2="0" y2="${r2(t / 2)}" stroke="${stroke}" stroke-width="14"/>`;
+      out += `<line x1="${r2(w)}" y1="${r2(-t / 2)}" x2="${r2(w)}" y2="${r2(t / 2)}" stroke="${stroke}" stroke-width="14"/>`;
+      /* 门扇（开启 90° 的直线）+ 开启弧 */
+      const tipY = sgn * (t / 2 + w);
+      out += `<line x1="${r2(hx)}" y1="${r2(hy)}" x2="${r2(hx)}" y2="${r2(tipY)}" stroke="${stroke}" stroke-width="18" stroke-linecap="round"/>`;
+      const sweep = ((!hingeRight) === (sgn > 0)) ? 0 : 1;
+      const ex = hingeRight ? 0 : w;
+      out += `<path d="M ${r2(hx)} ${r2(tipY)} A ${r2(w)} ${r2(w)} 0 0 ${sweep} ${r2(ex)} ${r2(hy)}" fill="none" stroke="${stroke}" stroke-width="9" stroke-dasharray="46 32" opacity="0.75"/>`;
+    } else {
+      /* 窗：浅色玻璃 + 窗框 + 中线（三线窗） */
+      out += `<rect x="0" y="${r2(-t / 2)}" width="${r2(w)}" height="${r2(t)}" fill="${c.cWinFill}" stroke="${stroke}" stroke-width="12"/>`;
+      out += `<line x1="0" y1="0" x2="${r2(w)}" y2="0" stroke="${stroke}" stroke-width="10"/>`;
+    }
+    /* 加宽命中区（好点、好拖） */
+    out += `<rect x="0" y="${r2(-t / 2 - 90)}" width="${r2(w)}" height="${r2(t + 180)}" fill="transparent"/>`;
+    /* 标签：门 900×2100 / 窗 1200×1500（贴在墙外侧） */
+    out += `<text x="${r2(w / 2)}" y="${r2(-t / 2 - 130)}" text-anchor="middle" font-size="88" fill="${isSel ? c.cSel : c.cText}" style="pointer-events:none">${kind === 'door' ? '门' : '窗'} ${Math.round(w)}×${Math.round(h)}</text>`;
+    out += '</g>';
+  });
+  return out;
+}
+
 export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) {
   const dark = theme === 'dark';
   const cBg = dark ? '#1f2126' : '#f6f7f9';
@@ -906,6 +986,16 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   const { minX, minY, vbW, vbH } = view;
   const segs = live.segs;
   const byId = new Map(segs.map((sg) => [sg.id, sg]));
+  const wallById = new Map(((planRoom && planRoom.walls) || []).map((w) => [w.id, w]));
+  const openingColors = {
+    cBg,
+    cText,
+    cSel,
+    cWin: dark ? '#7FB0E0' : '#4F86B8',
+    cWinFill: dark ? 'rgba(90,140,190,0.26)' : 'rgba(150,190,225,0.34)',
+    cDoor: dark ? '#C9A36B' : '#8A6A3A',
+    selOpening: selection && selection.type === 'opening' ? { id: selection.id, wallId: selection.wallId } : null,
+  };
   const activeSeg = segs[planRoom.activeWallIdx || 0] || segs[0];
   const activeId = activeSeg ? activeSeg.id : null;
   const selWallId = selection && selection.type === 'wall' ? selection.wallId : null;
@@ -999,13 +1089,22 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     if (!draggingThis) {
       const mx = (sg.sx + sg.vx) / 2;
       const my = (sg.sy + sg.vy) / 2;
-      s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90 - labelLift(sg.id))}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
+      /* M18：墙上有洞口时再抬高 240，避免和洞口标签（-t/2-130）叠字 */
+      const rawWall = wallById.get(sg.id);
+      const opLift = ((rawWall && rawWall.openings) || []).length ? 240 : 0;
+      s += `<text transform="translate(${r2(mx)} ${r2(my)}) rotate(${r2(sg.angle)})" x="0" y="${r2(-sg.t / 2 - 90 - labelLift(sg.id) - opLift)}" text-anchor="middle" font-size="112" fill="${isSel ? cSel : cText}" style="pointer-events:none">${escXml(sg.name)} · ${Math.round(sg.len)}</text>`;
     }
     if (isActive || isSel) {
       s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="start" cx="${r2(sg.x)}" cy="${r2(sg.y)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
       s += `<circle data-wall="${escXml(sg.id)}" data-wall-end="end" cx="${r2(sg.ex)}" cy="${r2(sg.ey)}" r="${handleR}" fill="${cSel}" stroke="#ffffff" stroke-width="${handleStroke}" style="cursor:grab"/>`;
     }
     s += `</g>`;
+  });
+
+  /* M18：门窗洞口画在墙带之上（透明加宽命中线已被洞口组盖住） */
+  segs.forEach((sg) => {
+    const raw = wallById.get(sg.id);
+    if (raw) s += drawPlanOpenings(sg, raw, openingColors);
   });
 
   if (tmarks.length) {

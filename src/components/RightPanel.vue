@@ -6,6 +6,7 @@ import { DECOR_TABS, decorOf, decorCardSvg } from '../data/decor.js';
 import { matSwatchBg } from '../utils/color.js';
 import { bodyOf, plinthOf, shelfTypeOf, railsOf, mergeCandidates } from '../core/cabinet.js';
 import { LAYOUTS, SCENES } from '../core/layouts.js';
+import { openingName, openingSizeText } from '../core/openings.js';
 import { decorZoneOf, MOUNT_NAMES } from '../store/design.js';
 import DimInput from './DimInput.vue';
 import { HANDLE_TYPES } from '../core/handles.js';
@@ -35,6 +36,43 @@ const tab = ref('cabinet');
 const decorList = computed(() => decorOf(tab.value));
 
 const selType = computed(() => store.selection && store.selection.type);
+/* M18：活动墙（墙厚 / 门窗洞口都挂在墙段上；单墙 room 时 store.wall 是 room 本体，没有 thickness） */
+const activeWall = computed(() => store.activeWall || store.wall || null);
+const wallThk = computed(() => Math.round(Number((activeWall.value && activeWall.value.thickness) || 120)));
+const wallOpenings = computed(() => ((activeWall.value && activeWall.value.openings) || []));
+const selOpening = computed(() => store.curOpening || null);
+const selOpeningWall = computed(() => {
+  const sel = store.selection;
+  if (!sel || sel.type !== 'opening') return null;
+  const walls = (store.room && store.room.walls) || [];
+  return walls.find((w) => w.id === sel.wallId) || activeWall.value;
+});
+function setWallThickness(v) {
+  const wid = (activeWall.value && activeWall.value.id) || store.activeWallId;
+  if (wid) store.setWallProp(wid, 'thickness', v);
+}
+function addOpening(kind) {
+  const wid = (activeWall.value && activeWall.value.id) || store.activeWallId;
+  store.addOpening(kind, { wallId: wid });
+}
+function selectOpening(op) {
+  const wid = (activeWall.value && activeWall.value.id) || store.activeWallId;
+  store.setSelection({ type: 'opening', wallId: wid, id: op.id });
+}
+function removeOpeningRow(op) {
+  const wid = (activeWall.value && activeWall.value.id) || store.activeWallId;
+  store.removeOpening(wid, op.id);
+}
+function updOpening(key, v) {
+  const sel = store.selection;
+  if (!sel || sel.type !== 'opening') return;
+  store.updateOpening(sel.wallId || store.activeWallId, sel.id, { [key]: v });
+}
+function delOpening() {
+  const sel = store.selection;
+  if (!sel || sel.type !== 'opening') return;
+  store.removeOpening(sel.wallId || store.activeWallId, sel.id);
+}
 const cb = computed(() => store.curCabinet);
 const body = computed(() => (cb.value ? bodyOf(cb.value) : null));
 const selCell = computed(() => {
@@ -236,6 +274,100 @@ function allHandles(v) {
                 <DimInput :model-value="store.wall.h" :min="WALL_MIN.h" :max="WALL_MAX.h" :step="100"
                   @change="(v) => store.setWallSize('h', v)" />
               </div>
+            </div>
+            <!-- M18：墙厚自定义（平面墙带 / 3D 墙身 / 柜体贴墙位置同步） -->
+            <div class="row" style="margin-top: 8px" data-role="wall-thickness">
+              <div class="field"><label>墙厚<span class="unit">mm</span></label>
+                <DimInput :model-value="wallThk" :min="60" :max="400" :step="10" @change="setWallThickness" />
+              </div>
+              <div class="field"><label>当前墙厚</label>
+                <div class="flat">60–400 mm 可调</div>
+              </div>
+            </div>
+            <div class="hint">墙厚同时改变平面图墙带宽度、3D 墙身厚度与柜体贴墙位置（默认 120 mm）</div>
+          </div>
+
+          <!-- M18：门窗洞口 -->
+          <div class="sec">
+            <div class="sec-hd">
+              <h3>门窗洞口</h3>
+              <span class="badge">{{ wallOpenings.length }} 个</span>
+            </div>
+            <div class="btn-row">
+              <el-button size="small" data-role="add-door" @click="addOpening('door')">＋ 门洞</el-button>
+              <el-button size="small" data-role="add-window" @click="addOpening('window')">＋ 窗洞</el-button>
+            </div>
+            <div v-if="wallOpenings.length" class="op-list">
+              <button v-for="(op, oi) in wallOpenings" :key="op.id" class="op-row"
+                :class="{ active: store.selection && store.selection.type === 'opening' && store.selection.id === op.id }"
+                :data-opening-row="op.id" @click="selectOpening(op)">
+                <span class="op-ico" :class="op.kind">{{ op.kind === 'window' ? '窗' : '门' }}</span>
+                <span class="op-main">
+                  <b>{{ openingName(op, oi) }}</b>
+                  <em>{{ openingSizeText(op) }} mm · 距左 {{ op.x }}</em>
+                </span>
+                <span class="op-del" title="删除洞口" @click.stop="removeOpeningRow(op)">✕</span>
+              </button>
+            </div>
+            <div v-else class="flat" style="margin-top: 8px">还没有门窗洞口；点上方按钮添加，平面图里可直接拖动位置</div>
+            <div class="hint">门洞落地；窗洞默认窗台 900。洞口贯穿墙厚，3D 自动开洞并带门窗框。</div>
+          </div>
+        </template>
+
+        <!-- ===== 门窗洞口（选中后编辑） ===== -->
+        <template v-else-if="selType === 'opening' && selOpening">
+          <div class="sec">
+            <div class="sec-hd">
+              <h3>{{ selOpening.kind === 'window' ? '窗洞' : '门洞' }} · {{ Math.round(selOpening.w) }} × {{ Math.round(selOpening.h) }}</h3>
+              <span class="badge">{{ (selOpeningWall && selOpeningWall.name) || '墙面' }}</span>
+            </div>
+            <div class="field"><label>洞口类型</label>
+              <el-radio-group :model-value="selOpening.kind" @change="(v) => updOpening('kind', v)">
+                <el-radio-button value="door">门洞</el-radio-button>
+                <el-radio-button value="window">窗洞</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div class="row">
+              <div class="field"><label>洞宽<span class="unit">mm</span></label>
+                <DimInput :model-value="selOpening.w" :min="300"
+                  :max="Math.min(4000, (selOpeningWall && selOpeningWall.length) || 4000)" :step="10"
+                  @change="(v) => updOpening('w', v)" />
+              </div>
+              <div class="field"><label>洞高<span class="unit">mm</span></label>
+                <DimInput :model-value="selOpening.h" :min="300"
+                  :max="Math.max(300, ((selOpeningWall && selOpeningWall.height) || 2800) - selOpening.sill)" :step="10"
+                  @change="(v) => updOpening('h', v)" />
+              </div>
+            </div>
+            <div class="row" style="margin-top: 8px">
+              <div class="field"><label>距墙起点<span class="unit">mm</span></label>
+                <DimInput :model-value="selOpening.x" :min="0"
+                  :max="Math.max(0, ((selOpeningWall && selOpeningWall.length) || 4200) - selOpening.w)" :step="10"
+                  @change="(v) => updOpening('x', v)" />
+              </div>
+              <div class="field"><label>离地高（窗台）<span class="unit">mm</span></label>
+                <DimInput :model-value="selOpening.sill" :min="0"
+                  :max="Math.max(0, ((selOpeningWall && selOpeningWall.height) || 2800) - selOpening.h)" :step="10"
+                  :disabled="selOpening.kind === 'door'" @change="(v) => updOpening('sill', v)" />
+              </div>
+            </div>
+            <template v-if="selOpening.kind === 'door'">
+              <div class="field" style="margin-top: 8px"><label>门扇合页</label>
+                <el-radio-group :model-value="selOpening.hinge || 'left'" @change="(v) => updOpening('hinge', v)">
+                  <el-radio-button value="left">左开</el-radio-button>
+                  <el-radio-button value="right">右开</el-radio-button>
+                </el-radio-group>
+              </div>
+              <div class="field"><label>开启侧</label>
+                <el-radio-group :model-value="Number(selOpening.swing) < 0 ? -1 : 1" @change="(v) => updOpening('swing', v)">
+                  <el-radio-button :value="1">正面（室内）</el-radio-button>
+                  <el-radio-button :value="-1">背面</el-radio-button>
+                </el-radio-group>
+              </div>
+            </template>
+            <div class="hint">平面图里可直接拖动洞口沿墙移动；改墙长/墙高时洞口会自动夹回墙面范围。</div>
+            <div class="btn-row" style="margin-top: 10px">
+              <el-button size="small" type="danger" plain style="flex: 1" @click="delOpening">删除洞口</el-button>
             </div>
           </div>
         </template>
@@ -1173,6 +1305,54 @@ h3::before {
 .preset-card span { font-size: 10px; color: var(--text-2); }
 
 /* M13：柜内布局模板按钮 */
+/* M18：门窗洞口列表 */
+.op-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.op-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input-bg);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+}
+.op-row:hover { border-color: var(--ink-300); }
+.op-row.active { border-color: var(--accent); background: var(--card-active-bg); color: var(--text); }
+.op-ico {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: #b98a4d;
+}
+.op-ico.window { background: #5b8fbf; }
+.op-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.op-main b { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.op-main em { font-style: normal; font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.op-del {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.op-del:hover { background: var(--danger-soft); color: var(--danger); }
+
 .ly-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .ly-btn {
   height: 30px;
