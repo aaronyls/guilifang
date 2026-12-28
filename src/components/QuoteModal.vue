@@ -304,22 +304,23 @@ function openBom() {
 /* ---------- 总价 ---------- */
 .q-hero {
   display: flex;
-  gap: 16px;
-  padding: 14px 16px;
-  border-radius: var(--radius);
+  gap: 18px;
+  padding: 16px 18px;
+  border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--surface-2);
+  box-shadow: var(--shadow-inset);
 }
 .q-hero-main { flex: 1; min-width: 0; }
 .q-eyebrow { font-size: 11.5px; color: var(--text-3); letter-spacing: 0.6px; }
 .q-total {
-  font-size: 34px;
-  font-weight: 650;
+  font-size: 36px;
+  font-weight: 700;
   line-height: 1.1;
-  margin: 3px 0 5px;
-  color: var(--primary);
+  margin: 4px 0 6px;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.9px;
 }
 .q-caption { font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
 .q-hero-side {
@@ -352,10 +353,10 @@ function openBom() {
 /* 堆叠占比条 */
 .q-bar {
   display: flex;
-  height: 12px;
-  border-radius: var(--radius-sm);
+  height: 14px;
+  border-radius: var(--radius-pill);
   overflow: hidden;
-  background: var(--bg);
+  background: var(--surface-2);
   box-shadow: inset 0 0 0 1px var(--border);
 }
 .q-seg {
@@ -388,10 +389,10 @@ function openBom() {
 }
 .q-kind {
   display: inline-block;
-  padding: 1px 7px;
-  border-radius: 4px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
   font-size: 10.5px;
-  background: var(--bg);
+  background: var(--surface-2);
   color: var(--text-2);
   border: 1px solid var(--border);
 }
@@ -406,10 +407,11 @@ function openBom() {
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
-  margin-top: 8px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  background: var(--bg);
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
   font-size: 12px;
   color: var(--text-2);
 }
@@ -424,9 +426,10 @@ function openBom() {
   font-size: 11px;
   line-height: 1.65;
   color: var(--text-2);
-  background: var(--bg);
-  border-radius: 7px;
-  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
 }
 .q-note.dim { color: var(--text-3); margin-top: 6px; }
 

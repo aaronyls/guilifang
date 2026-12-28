@@ -83,41 +83,45 @@ function openFloorplan() {
 <style scoped>
 .mini-plan {
   position: absolute;
-  top: 10px;
-  left: 12px;
+  top: 12px;
+  left: 14px;
   width: 176px;
   height: 132px;
   z-index: 9;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+  background: var(--glass);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 12px 30px -14px rgba(16, 24, 40, 0.32);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
   cursor: pointer;
   user-select: none;
   transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
-    box-shadow var(--dur-1) var(--ease);
+    box-shadow var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
-.mini-plan.dark { background: rgba(31, 33, 38, 0.72); }
+.mini-plan.dark { background: rgba(24, 28, 33, 0.78); }
 .mini-plan:hover {
-  background: rgba(255, 255, 255, 0.9);
-  border-color: var(--active-border);
-  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.14);
+  background: var(--glass-strong);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 16px 36px -14px rgba(16, 24, 40, 0.4);
+  transform: translateY(-1px);
 }
-.mini-plan.dark:hover { background: rgba(31, 33, 38, 0.9); }
+.mini-plan.dark:hover { background: rgba(28, 33, 39, 0.92); }
 .mini-plan .mp-canvas { flex: 1; min-height: 0; pointer-events: none; }
 .mini-plan :deep(svg) { display: block; width: 100%; height: 100%; }
 .mini-plan .mp-cap {
   flex-shrink: 0;
-  height: 16px;
-  line-height: 16px;
+  height: 20px;
+  line-height: 20px;
   text-align: center;
   font-size: 10.5px;
+  letter-spacing: 0.04em;
   color: var(--text-3);
   border-top: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.35);
+  background: var(--surface-2);
 }
 .mini-plan.dark .mp-cap { background: rgba(0, 0, 0, 0.18); }
 .mini-plan:hover .mp-cap { color: var(--text-2); }

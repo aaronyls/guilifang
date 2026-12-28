@@ -101,21 +101,26 @@ function confirm() {
 .count-row { display: flex; align-items: center; gap: 10px; }
 .quick { display: flex; gap: 4px; }
 .quick button {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
   background: var(--input-bg);
   color: var(--text-2);
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
-.quick button.on { border-color: var(--primary); color: var(--primary); background: var(--active-bg); }
+.quick button:hover { border-color: var(--ink-300); color: var(--text); }
+.quick button.on { border-color: var(--accent); color: var(--text); background: var(--card-active-bg); font-weight: 600; }
 .summary {
-  background: var(--bg);
-  border-radius: 7px;
-  padding: 8px 10px;
-  margin-bottom: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
 }
 .summary .line { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-2); padding: 2px 0; }
 .summary .line b { color: var(--text); font-weight: 600; }

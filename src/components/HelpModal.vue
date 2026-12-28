@@ -123,18 +123,39 @@ const SECTIONS = [
   max-height: 66vh;
   overflow-y: auto;
   padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-.hs { margin-bottom: 16px; }
+.hs {
+  margin: 0;
+  padding: 11px 14px 9px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--input-bg);
+}
 .hs h4 {
-  margin: 0 0 6px;
+  margin: 0 0 7px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--primary);
-  letter-spacing: 0.4px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.03em;
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
-.hi { display: flex; gap: 7px; font-size: 11.5px; line-height: 1.65; margin-bottom: 4px; }
+.hs h4::before {
+  content: '';
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.hi { display: flex; gap: 8px; font-size: 11.5px; line-height: 1.65; margin-bottom: 4px; }
+.hi:last-child { margin-bottom: 0; }
 .hk {
-  flex: 0 0 62px;
+  flex: 0 0 66px;
   color: var(--text-3);
   text-align: right;
 }

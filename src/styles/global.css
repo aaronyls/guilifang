@@ -12,16 +12,20 @@ body,
 
 /* ---------- 基础排版 ---------- */
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable', 'Segoe UI', 'PingFang SC',
+    'HarmonyOS Sans SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   color: var(--text);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
+  letter-spacing: 0.005em;
   /* 尺寸/报价里数字很多，等宽数字能防止值跳动时抖动 */
   font-variant-numeric: tabular-nums;
   background: var(--bg);
   overflow: hidden;
   transition: background var(--dur-2) var(--ease), color var(--dur-2) var(--ease);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 button,
@@ -32,6 +36,10 @@ textarea {
   color: inherit;
 }
 
+::selection {
+  background: rgba(183, 121, 31, 0.22);
+}
+
 /* 可见焦点环（键盘导航，WCAG 2.4.7）。鼠标点击不显示，避免噪点 */
 :focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -40,20 +48,24 @@ textarea {
 }
 
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 5px;
+  border-radius: 999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--ink-300);
   background-clip: padding-box;
+  border: 2px solid transparent;
 }
 ::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -63,11 +75,11 @@ textarea {
  * ============================================================= */
 :root {
   --el-color-primary: var(--primary);
-  --el-color-primary-light-3: #5C626A;
-  --el-color-primary-light-5: #90969C;
-  --el-color-primary-light-7: #C6C9CD;
-  --el-color-primary-light-8: #D9DBDE;
-  --el-color-primary-light-9: #EDEEEF;
+  --el-color-primary-light-3: #56606C;
+  --el-color-primary-light-5: #8D96A1;
+  --el-color-primary-light-7: #C4C9CF;
+  --el-color-primary-light-8: #D8DCE1;
+  --el-color-primary-light-9: #EEF0F3;
   --el-color-primary-dark-2: var(--primary-dark);
   --el-color-success: var(--success);
   --el-color-warning: var(--warning);
@@ -91,11 +103,11 @@ textarea {
   --el-fill-color-light: var(--surface-2);
   --el-fill-color-lighter: var(--hover-bg);
   --el-fill-color-dark: var(--active-bg);
-  --el-mask-color: rgba(20, 23, 26, 0.45);
+  --el-mask-color: rgba(15, 19, 24, 0.42);
   --el-box-shadow-light: var(--shadow-2);
 
-  --el-border-radius-base: var(--radius);
-  --el-border-radius-small: var(--radius-sm);
+  --el-border-radius-base: var(--radius-sm);
+  --el-border-radius-small: 5px;
   --el-border-radius-round: 999px;
   --el-font-size-base: 13px;
   --el-font-size-small: 12px;
@@ -108,12 +120,12 @@ textarea {
 }
 
 :root[data-theme='dark'] {
-  --el-color-primary-light-3: #A9B1BA;
-  --el-color-primary-light-5: #7C848D;
-  --el-color-primary-light-7: #4A5158;
-  --el-color-primary-light-8: #3A4148;
-  --el-color-primary-light-9: #2C3238;
-  --el-mask-color: rgba(0, 0, 0, 0.66);
+  --el-color-primary-light-3: #AEB6BF;
+  --el-color-primary-light-5: #7F8892;
+  --el-color-primary-light-7: #4B535C;
+  --el-color-primary-light-8: #3A424A;
+  --el-color-primary-light-9: #2B3239;
+  --el-mask-color: rgba(0, 0, 0, 0.62);
 }
 
 /* ---------- 输入类 ---------- */
@@ -124,6 +136,7 @@ textarea {
   background-color: var(--input-bg) !important;
   border-radius: var(--radius-sm);
   font-variant-numeric: tabular-nums;
+  transition: box-shadow var(--dur-1) var(--ease), background-color var(--dur-1) var(--ease);
 }
 .el-input__inner,
 .el-select__wrapper .el-select__selected-item,
@@ -133,7 +146,6 @@ textarea {
 .el-input__wrapper,
 .el-select__wrapper {
   box-shadow: 0 0 0 1px var(--border-strong) inset !important;
-  transition: box-shadow var(--dur-1) var(--ease);
 }
 .el-input__wrapper:hover,
 .el-select__wrapper:hover {
@@ -157,13 +169,26 @@ textarea {
 .el-button {
   border-radius: var(--radius-sm);
   font-size: 12.5px;
+  font-weight: 500;
+  border-color: var(--border-strong);
   transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
-    color var(--dur-1) var(--ease);
+    color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
 .el-button--small {
-  height: 27px;
+  height: 28px;
   padding: 0 10px;
   font-size: 12px;
+}
+.el-button--default {
+  --el-button-bg-color: var(--input-bg);
+  --el-button-text-color: var(--text-2);
+  --el-button-border-color: var(--border-strong);
+  --el-button-hover-bg-color: var(--hover-bg);
+  --el-button-hover-text-color: var(--text);
+  --el-button-hover-border-color: var(--ink-300);
+  --el-button-active-bg-color: var(--active-bg);
+  --el-button-active-text-color: var(--text);
+  --el-button-active-border-color: var(--primary);
 }
 .el-button--primary {
   --el-button-text-color: var(--on-primary);
@@ -174,9 +199,13 @@ textarea {
   --el-button-hover-text-color: var(--on-primary);
   --el-button-active-bg-color: var(--primary-dark);
   --el-button-active-border-color: var(--primary-dark);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.18), var(--shadow-inset);
 }
 .el-button.is-plain {
   background: transparent;
+}
+.el-button.is-plain:hover {
+  background: var(--hover-bg);
 }
 
 /* ---------- 单选按钮组（板厚 / 门扇 / 面板类型） ---------- */
@@ -186,7 +215,8 @@ textarea {
   color: var(--text-2);
   font-size: 12px;
   padding: 6px 10px;
-  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
 .el-radio-button:first-child .el-radio-button__inner {
   border-left-color: var(--border-strong);
@@ -197,38 +227,63 @@ textarea {
 }
 .el-radio-button__inner:hover {
   color: var(--text);
+  background: var(--hover-bg);
 }
 .el-radio-button__original-radio:checked + .el-radio-button__inner {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--on-primary);
-  box-shadow: -1px 0 0 0 var(--primary);
+  box-shadow: -1px 0 0 0 var(--primary), var(--shadow-inset);
 }
 
 /* ---------- 弹窗 / 浮层 ---------- */
+.el-overlay {
+  backdrop-filter: blur(3px) saturate(0.9);
+  -webkit-backdrop-filter: blur(3px) saturate(0.9);
+}
 .el-dialog {
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-3);
   border: 1px solid var(--border);
-}
-.el-dialog__title {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.1px;
-  color: var(--el-text-color-primary);
+  overflow: hidden;
+  background: var(--panel);
 }
 .el-dialog__header {
-  padding: 16px 20px 10px;
+  padding: 18px 24px 12px;
+  margin-right: 0;
+  border-bottom: 1px solid var(--hairline);
 }
-.el-dialog__body {
-  padding: 4px 20px 8px;
-  color: var(--el-text-color-regular);
+.el-dialog__title {
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
 }
-.el-dialog__footer {
-  padding: 10px 20px 16px;
+.el-dialog__headerbtn {
+  top: 10px;
+  right: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  transition: background var(--dur-1) var(--ease);
+}
+.el-dialog__headerbtn:hover {
+  background: var(--hover-bg);
 }
 .el-dialog__header .el-dialog__headerbtn .el-dialog__close {
   color: var(--text-3);
+  font-size: 16px;
+}
+.el-dialog__headerbtn:hover .el-dialog__close {
+  color: var(--text);
+}
+.el-dialog__body {
+  padding: 16px 24px 10px;
+  color: var(--text-2);
+}
+.el-dialog__footer {
+  padding: 12px 24px 18px;
+  border-top: 1px solid var(--hairline);
 }
 
 .el-select-dropdown,
@@ -241,10 +296,17 @@ textarea {
 .el-select-dropdown__item {
   color: var(--text-2);
   font-size: 12.5px;
+  border-radius: 6px;
+  margin: 2px 6px;
+  padding: 0 10px;
+}
+.el-select-dropdown__item.is-hovering {
+  background: var(--hover-bg);
 }
 .el-select-dropdown__item.is-selected {
   color: var(--text);
   font-weight: 600;
+  background: var(--card-active-bg);
 }
 .el-popper.is-light .el-popper__arrow::before {
   background: var(--panel) !important;
@@ -255,28 +317,48 @@ textarea {
   border-radius: var(--radius);
   border-color: var(--border);
   box-shadow: var(--shadow-2);
+  padding: 10px 14px;
+  backdrop-filter: blur(8px);
+  /* 顶栏下方弹出，不遮挡顶部按钮（保留 Element 的多条堆叠 top 计算） */
+  margin-top: calc(var(--topbar-h) + 4px);
+}
+
+.el-message-box {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-3);
+  padding: 20px 22px 18px;
 }
 
 .el-dropdown-menu {
   border-radius: var(--radius);
+  padding: 5px;
+  background: var(--panel);
 }
 .el-dropdown-menu__item {
   font-size: 12.5px;
   color: var(--text-2);
+  border-radius: 6px;
+  padding: 7px 10px;
 }
 .el-dropdown-menu__item:not(.is-disabled):hover {
   background: var(--hover-bg);
   color: var(--text);
 }
 
+.el-switch {
+  --el-switch-on-color: var(--primary);
+}
+
 /* ---------- 通用文本块 ---------- */
 .tip {
   font-size: 11.5px;
   color: var(--text-3);
-  line-height: 1.6;
+  line-height: 1.65;
   background: var(--surface-2);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 9px 11px;
 }
 .mini-tip {
   font-size: 11.5px;

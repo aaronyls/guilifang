@@ -74,18 +74,20 @@ const status = computed(() => {
 
 <template>
   <footer class="statusbar">
-    <span>选中：{{ status.selName }}</span>
+    <span class="sel"><i class="live"></i>选中：<b>{{ status.selName }}</b></span>
+    <span class="sep"></span>
     <span class="info">{{ status.info }}</span>
     <span class="status-right">
-      <span>面板 {{ status.boards }}</span>
-      <span>板件 {{ status.pieces }} / 板材 {{ status.sheets }} 张</span>
-      <span>投影面积 {{ status.area.toFixed(2) }} ㎡</span>
+      <span>面板 <b>{{ status.boards }}</b></span>
+      <span>板件 <b>{{ status.pieces }}</b> / 板材 <b>{{ status.sheets }}</b> 张</span>
+      <span>投影面积 <b>{{ status.area.toFixed(2) }}</b> ㎡</span>
       <span v-if="status.clash.length" class="warn" :title="status.clash.map(c => c.a + ' ↔ ' + c.b).join('\n')">
-        平面干涉 {{ status.clash.length }} 处
+        <i class="wdot"></i>平面干涉 {{ status.clash.length }} 处
       </span>
       <span v-else-if="status.planSnap" class="snap">
         已吸附{{ status.planSnap.kind === 'wallStart' ? '墙起点' : (status.planSnap.kind === 'wallEnd' ? '墙末端' : '相邻柜体') }}
       </span>
+      <span class="vr"></span>
       <span>视图 {{ store.viewMode.toUpperCase() }}</span>
       <span>缩放 {{ Math.round(store.zoom * 100) }}%</span>
     </span>
@@ -93,8 +95,6 @@ const status = computed(() => {
 </template>
 
 <style scoped>
-.statusbar .warn { color: #b45309; font-weight: 600; }
-.statusbar .snap { color: var(--primary, #2563eb); }
 .statusbar {
   height: var(--statusbar-h);
   background: var(--panel);
@@ -102,12 +102,50 @@ const status = computed(() => {
   display: flex;
   align-items: center;
   padding: 0 14px;
-  gap: 20px;
+  gap: 12px;
   font-size: 11px;
   color: var(--text-3);
   flex-shrink: 0;
+  position: relative;
+  z-index: 6;
   transition: background 0.25s;
 }
+.statusbar b {
+  color: var(--text-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.sel { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sel .live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 2px rgba(6, 118, 71, 0.14);
+}
+.sel b { color: var(--text); }
+.sep { width: 1px; height: 11px; background: var(--border-strong); flex-shrink: 0; }
 .info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.status-right { margin-left: auto; display: flex; gap: 16px; flex-shrink: 0; }
+.status-right { margin-left: auto; display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.status-right > span { white-space: nowrap; }
+.status-right .vr { width: 1px; height: 11px; background: var(--border-strong); }
+.statusbar .warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--warning);
+  font-weight: 600;
+}
+.statusbar .wdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  animation: sbar-pulse 1.8s ease-in-out infinite;
+}
+@keyframes sbar-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.statusbar .snap { color: var(--select); font-weight: 600; }
 </style>

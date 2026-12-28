@@ -143,49 +143,94 @@ watch(
   position: relative;
   display: flex;
   flex-direction: column;
-  background: var(--canvas);
+  background: var(--canvas-bg);
   min-width: 0;
+  isolation: isolate;
   transition: background 0.25s;
 }
+/* 制图台的点阵底纹：很轻，只提供空间感，不抢内容 */
+.canvas-area::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  pointer-events: none;
+  z-index: 0;
+}
+/* 四周轻微暗角，让中间的图纸更有「摆在台面上」的层次 */
+.canvas-area::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  box-shadow: inset 0 0 140px rgba(16, 24, 40, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+:global(:root[data-theme='dark']) .canvas-area::after {
+  box-shadow: inset 0 0 160px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
 .view-tabs {
   position: absolute;
-  top: 10px;
+  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 10;
   display: flex;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  padding: 2px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  gap: 2px;
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 3px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px -12px rgba(16, 24, 40, 0.28);
 }
 .view-tabs button {
-  height: 26px;
+  height: 28px;
   padding: 0 18px;
   border: none;
   background: transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-2);
-  transition: 0.15s;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
-.view-tabs button.active { background: var(--primary); color: var(--on-primary); }
-.canvas-scroll { flex: 1; overflow: hidden; position: relative; display: flex; align-items: center; justify-content: center; }
+.view-tabs button:hover:not(.active) { color: var(--text); background: var(--hover-bg); }
+.view-tabs button.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.22), var(--shadow-inset);
+}
+
+.canvas-scroll {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .canvas-scroll.is-3d { overflow: hidden; }
+
 .zoom {
   position: absolute;
   right: 14px;
   bottom: 14px;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   padding: 3px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 20px -10px rgba(16, 24, 40, 0.26);
+  backdrop-filter: blur(12px) saturate(1.2);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
   z-index: 10;
 }
 .zoom button {
@@ -196,8 +241,19 @@ watch(
   cursor: pointer;
   font-size: 14px;
   color: var(--text-2);
-  border-radius: 5px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.zoom button:hover { background: var(--hover-bg); }
-.zoom .pct { font-size: 12px; color: var(--text-2); min-width: 42px; text-align: center; }
+.zoom button:hover { background: var(--hover-bg); color: var(--text); }
+.zoom .pct {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 </style>

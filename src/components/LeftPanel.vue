@@ -563,7 +563,6 @@ function delLayer(target, cb, cell) {
     </div>
   </aside>
 </template>
-
 <style scoped>
 .left {
   width: var(--left-w);
@@ -572,6 +571,7 @@ function delLayer(target, cb, cell) {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  box-shadow: 1px 0 0 rgba(16, 24, 40, 0.02);
   transition: background 0.25s;
 }
 .part { display: flex; flex-direction: column; min-height: 0; }
@@ -581,66 +581,129 @@ function delLayer(target, cb, cell) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-2);
+  padding: 14px 14px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
+.part-hd > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.part-hd > span::before {
+  content: '';
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.9;
 }
 .part-hd .add {
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  background: var(--input-bg);
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-2);
   cursor: pointer;
   color: var(--text-2);
   font-size: 14px;
   line-height: 1;
-}
-.part-hd .add.mini { font-size: 12px; }
-.part-hd .add:hover { border-color: var(--primary); color: var(--primary); }
-.canvas-list { padding: 0 8px 8px; overflow-y: auto; }
-.canvas-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border-radius: 7px;
+  justify-content: center;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.part-hd .add.mini { font-size: 12px; }
+.part-hd .add:hover {
+  border-color: var(--ink-300);
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: var(--shadow-1);
+}
+
+/* ---------- 画布列表 ---------- */
+.canvas-list { padding: 2px 8px 10px; overflow-y: auto; }
+.canvas-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 5px 7px 7px;
+  border-radius: 10px;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: 0.15s;
-  margin-bottom: 3px;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
+  margin-bottom: 4px;
 }
-.canvas-item:hover { background: var(--hover-bg); }
-.canvas-item.active { background: var(--active-bg); border-color: var(--active-border); }
+.canvas-item:hover { background: var(--surface-2); }
+.canvas-item.active {
+  background: linear-gradient(180deg, #FCF9F1 0%, #F7F0E1 100%);
+  border-color: rgba(156, 101, 8, 0.26);
+  box-shadow: var(--shadow-1), inset 2px 0 0 var(--accent);
+}
+:global(:root[data-theme='dark']) .canvas-item.active {
+  background: var(--card-active-bg);
+  border-color: #4A4028;
+}
 .canvas-item .thumb {
-  width: 34px;
+  width: 32px;
   height: 30px;
-  border-radius: 4px;
-  background: var(--panel);
+  border-radius: 7px;
+  background: linear-gradient(180deg, #FFFFFF, #F1F4F7);
   border: 1px solid var(--border-strong);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 1px 2px rgba(16, 24, 40, 0.06);
   flex-shrink: 0;
   position: relative;
   overflow: hidden;
 }
+:global(:root[data-theme='dark']) .canvas-item .thumb {
+  background: linear-gradient(180deg, #262D35, #1E242B);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+}
 .canvas-item .thumb i { position: absolute; border-radius: 2px; }
 .canvas-item .meta { flex: 1; min-width: 0; }
-.canvas-item .meta b { display: block; font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.canvas-item .meta span { font-size: 10px; color: var(--text-3); }
+.canvas-item .meta b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.canvas-item .meta span {
+  display: block;
+  font-size: 9.5px;
+  color: var(--text-3);
+  margin-top: 1px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .canvas-item .more {
-  width: 18px;
-  text-align: center;
+  width: 16px;
+  height: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-3);
   font-size: 14px;
   line-height: 1;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.canvas-item .more:hover { color: var(--primary); background: var(--hover-bg); }
+.canvas-item .more:hover { color: var(--text); background: var(--panel); box-shadow: var(--shadow-1); }
 /* 画布（空间）删除按钮：独立 .del2 —— 不能复用 .del（旧回归按 .layer-tree .row .del 计数） */
 .canvas-item .del2 {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -649,10 +712,11 @@ function delLayer(target, cb, cell) {
   color: var(--text-3);
   font-size: 11px;
   line-height: 1;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
   flex-shrink: 0;
 }
 .canvas-item:hover .del2 { opacity: 1; }
@@ -670,54 +734,90 @@ function delLayer(target, cb, cell) {
   font-size: 12px;
   color: var(--text);
   background: var(--input-bg);
-  border: 1px solid var(--primary);
-  border-radius: 4px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
   outline: none;
+  box-shadow: 0 0 0 2px rgba(156, 101, 8, 0.14);
 }
 
-.layer-tree { padding: 0 6px 8px; overflow-y: auto; font-size: 12px; flex: 1; }
-.layer-tree .row { display: flex; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 5px; cursor: pointer; color: var(--text-2); }
-.layer-tree .row:hover { background: var(--hover-bg); }
-.layer-tree .row.active { background: var(--active-bg); color: var(--primary); }
+/* ---------- 图层树 ---------- */
+.layer-tree { padding: 2px 8px 10px; overflow-y: auto; font-size: 12px; flex: 1; position: relative; }
+.layer-tree .row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-2);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.layer-tree .row:hover { background: var(--hover-bg); color: var(--text); }
+.layer-tree .row.active {
+  background: var(--card-active-bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .layer-tree .row.dim { opacity: 0.45; }
-.layer-tree .row .arrow { width: 12px; color: var(--text-3); font-size: 10px; flex-shrink: 0; }
-.layer-tree .row .ic { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--border-strong); background: #fff; flex-shrink: 0; }
-.layer-tree .row .ic.wall { background: linear-gradient(180deg, #cfd6df, #b9c2cf); }
+.layer-tree .row .arrow { width: 12px; text-align: center; color: var(--text-3); font-size: 10px; flex-shrink: 0; }
+.layer-tree .row .ic {
+  width: 12px;
+  height: 12px;
+  border-radius: 3.5px;
+  border: 1px solid rgba(16, 24, 40, 0.14);
+  background: #fff;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+:global(:root[data-theme='dark']) .layer-tree .row .ic { border-color: rgba(255, 255, 255, 0.16); }
+.layer-tree .row .ic.wall { background: linear-gradient(180deg, #D7DEE6, #B9C3CF); }
 .layer-tree .row .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .layer-tree .row .ey {
-  width: 18px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--text-3);
   flex-shrink: 0;
-  border-radius: 3px;
+  border-radius: 5px;
+  opacity: 0.7;
+  transition: background var(--dur-1) var(--ease), opacity var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease);
 }
 .layer-tree .row .ey svg { width: 13px; height: 13px; }
-.layer-tree .row .ey:hover { background: var(--hover-bg); color: var(--primary); }
-.layer-tree .row .ey.off { color: var(--danger); opacity: 0.85; }
+.layer-tree .row .ey:hover { background: var(--surface-3); color: var(--text); opacity: 1; }
+.layer-tree .row .ey.off { color: var(--danger); opacity: 0.9; }
 
 /* M2 墙面行：墙名 + 长度 mm，活动墙用选中态高亮。
  * 独立于 .row（见模板注释），样式对齐 .row.lvl2 的视觉 token。 */
 .layer-tree .wall-row {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 6px 4px 18px;
-  border-radius: 5px;
+  gap: 6px;
+  min-height: 27px;
+  padding: 4px 7px 4px 20px;
+  border-radius: 7px;
   cursor: pointer;
   color: var(--text-2);
   font-size: 12px;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.layer-tree .wall-row:hover { background: var(--hover-bg); }
-.layer-tree .wall-row.active { background: var(--active-bg); color: var(--primary); }
+.layer-tree .wall-row:hover { background: var(--hover-bg); color: var(--text); }
+.layer-tree .wall-row.active {
+  background: var(--card-active-bg);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .layer-tree .wall-row .ic {
   width: 12px;
   height: 12px;
-  border-radius: 3px;
+  border-radius: 3.5px;
   border: 1px solid var(--border-strong);
-  background: linear-gradient(180deg, #cfd6df, #b9c2cf);
+  background: linear-gradient(180deg, #D7DEE6, #B9C3CF);
   flex-shrink: 0;
 }
 .layer-tree .wall-row .nm {
@@ -738,27 +838,26 @@ function delLayer(target, cb, cell) {
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
-.layer-tree .wall-row.active .len { color: var(--primary); }
+.layer-tree .wall-row.active .len { color: var(--accent); }
 .layer-tree .wall-row .first-tag {
   font-style: normal;
   font-size: 9px;
   line-height: 1;
-  padding: 1px 3px;
-  border-radius: 3px;
-  background: var(--hover-bg);
-  color: var(--text-3);
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
 /* 图层更名 / 删除：删除按 hover 出现，眼睛常驻（它是状态不是动作） */
 .layer-tree .row .nm { border-radius: 3px; padding: 0 2px; margin: 0 -2px; outline: none; }
 .layer-tree .row .nm.editing { color: transparent; }
-.layer-tree { position: relative; }
 .layer-rename {
   position: absolute;
   z-index: 6;
-  height: 20px;
-  padding: 0 5px;
+  height: 22px;
+  padding: 0 6px;
   font-size: 12px;
   font-family: inherit;
   color: var(--text);
@@ -766,11 +865,11 @@ function delLayer(target, cb, cell) {
   border: 1px solid var(--accent);
   border-radius: var(--radius-sm);
   outline: none;
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--shadow-1), 0 0 0 2px rgba(156, 101, 8, 0.14);
 }
 .layer-tree .row .del {
-  width: 18px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -779,10 +878,11 @@ function delLayer(target, cb, cell) {
   color: var(--text-3);
   font-size: 11px;
   line-height: 1;
-  border-radius: 3px;
+  border-radius: 5px;
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
   flex-shrink: 0;
 }
 .layer-tree .row:hover .del { opacity: 1; }
@@ -802,13 +902,14 @@ function delLayer(target, cb, cell) {
 /* 墙体行：展开箭头 + 悬停删除。删除按钮必须用 .wdel（旧回归按 .row .del 计数） */
 .layer-tree .wall-row .arrow {
   width: 12px;
+  text-align: center;
   color: var(--text-3);
   font-size: 10px;
   flex-shrink: 0;
 }
 .layer-tree .wall-row .wdel {
-  width: 18px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -817,10 +918,11 @@ function delLayer(target, cb, cell) {
   color: var(--text-3);
   font-size: 11px;
   line-height: 1;
-  border-radius: 3px;
+  border-radius: 5px;
   cursor: pointer;
   opacity: 0;
-  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: opacity var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
   flex-shrink: 0;
 }
 .layer-tree .wall-row:hover .wdel { opacity: 1; }
@@ -830,5 +932,15 @@ function delLayer(target, cb, cell) {
 @media (pointer: coarse) {
   .layer-tree .wall-row .wdel { opacity: 0.55; }
 }
-.empty { color: var(--text-3); font-size: 12px; text-align: center; padding: 20px 12px; line-height: 1.7; }
+.empty {
+  margin: 10px 6px 0;
+  padding: 22px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 11.5px;
+  text-align: center;
+  line-height: 1.8;
+}
 </style>

@@ -120,31 +120,35 @@ async function onRename() {
 
     <div class="spacer"></div>
 
-    <div class="toggle" :class="{ on: store.showGrid }" @click="store.showGrid = !store.showGrid">
-      <span class="sw"></span>网格
-    </div>
-    <div class="toggle" :class="{ on: store.showSnap }" @click="store.showSnap = !store.showSnap">
-      <span class="sw"></span>吸附
-    </div>
-    <div class="toggle" :class="{ on: store.showDoors }" title="显示 / 隐藏门板与抽面（关掉直接看内部）"
-      @click="store.toggleDoorsVisible()">
-      <span class="sw"></span>门板
-    </div>
-    <div class="toggle" :class="{ on: store.showWall3d }" title="3D 里显示 / 隐藏墙面"
-      @click="store.toggleWall3d()">
-      <span class="sw"></span>墙体
+    <div class="toggles" role="group" aria-label="显示开关">
+      <div class="toggle" :class="{ on: store.showGrid }" @click="store.showGrid = !store.showGrid">
+        <span class="sw"></span>网格
+      </div>
+      <div class="toggle" :class="{ on: store.showSnap }" @click="store.showSnap = !store.showSnap">
+        <span class="sw"></span>吸附
+      </div>
+      <div class="toggle" :class="{ on: store.showDoors }" title="显示 / 隐藏门板与抽面（关掉直接看内部）"
+        @click="store.toggleDoorsVisible()">
+        <span class="sw"></span>门板
+      </div>
+      <div class="toggle" :class="{ on: store.showWall3d }" title="3D 里显示 / 隐藏墙面"
+        @click="store.toggleWall3d()">
+        <span class="sw"></span>墙体
+      </div>
     </div>
     <div class="vdiv"></div>
-    <button class="btn" @click="onStyle">换装</button>
-    <button class="btn check-btn" :class="{ warn: issueTotal > 0, hasWarn: issueWarn > 0 }" data-role="btn-check"
-      title="方案体检：检查不合理尺寸与摆放问题（只提示，不改方案）" @click="onCheck">
-      体检<span v-if="issueTotal" class="ck-badge">{{ issueTotal }}</span>
-    </button>
-    <button class="btn" @click="onQuote">报价</button>
-    <button class="btn" @click="onBom">开料单</button>
-    <button class="btn" @click="onOpen">打开</button>
-    <button class="btn" @click="onExport">导出</button>
-    <button class="btn primary" @click="onSave">保存</button>
+    <div class="actions">
+      <button class="btn" @click="onStyle">换装</button>
+      <button class="btn check-btn" :class="{ warn: issueTotal > 0, hasWarn: issueWarn > 0 }" data-role="btn-check"
+        title="方案体检：检查不合理尺寸与摆放问题（只提示，不改方案）" @click="onCheck">
+        体检<span v-if="issueTotal" class="ck-badge">{{ issueTotal }}</span>
+      </button>
+      <button class="btn" @click="onQuote">报价</button>
+      <button class="btn" @click="onBom">开料单</button>
+      <button class="btn" @click="onOpen">打开</button>
+      <button class="btn" @click="onExport">导出</button>
+      <button class="btn primary" @click="onSave">保存</button>
+    </div>
     <input ref="fileInput" type="file" accept=".json,application/json" class="file-in" @change="onFilePicked" />
     <div class="vdiv"></div>
     <button class="ibtn" title="使用说明" aria-label="使用说明" @click="store.openHelp()">
@@ -169,110 +173,230 @@ async function onRename() {
 .topbar {
   height: var(--topbar-h);
   background: var(--panel);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0));
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  padding: 0 var(--space-3);
-  gap: var(--space-2);
+  padding: 0 14px;
+  gap: 8px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 20;
+  box-shadow: 0 1px 0 rgba(16, 24, 40, 0.02), 0 6px 18px -14px rgba(16, 24, 40, 0.28);
   transition: background var(--dur-2) var(--ease);
+}
+:global(:root[data-theme='dark']) .topbar {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0));
 }
 
 /* 品牌 */
 .logo {
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: -0.1px;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   white-space: nowrap;
-  padding-right: 10px;
+  padding-right: 12px;
   border-right: 1px solid var(--border);
   color: var(--text);
+  flex-shrink: 0;
 }
 .logo .mark {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  background: var(--primary);
+  width: 25px;
+  height: 25px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, var(--ink-700) 0%, var(--ink-900) 55%, var(--ink-950) 100%);
   color: var(--on-primary);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 5px -1px rgba(16, 24, 40, 0.35);
+  position: relative;
+}
+:global(:root[data-theme='dark']) .logo .mark {
+  background: linear-gradient(145deg, #EAEFF4 0%, #C9D0D9 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4), 0 2px 6px -1px rgba(0, 0, 0, 0.5);
+}
+.logo .mark::after {
+  content: '';
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brass-500);
+  border: 1.5px solid var(--panel);
+}
+.logo .name {
+  background: linear-gradient(180deg, var(--text) 0%, var(--text-2) 140%);
+  -webkit-background-clip: text;
+  background-clip: text;
 }
 
 /* 文件（画布）名 + 保存状态 */
 .doc {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 7px;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  border-radius: 8px;
   cursor: text;
   min-width: 0;
   max-width: 320px;
-  transition: background var(--dur-1) var(--ease);
+  border: 1px solid transparent;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
-.doc:hover { background: var(--hover-bg); }
+.doc:hover { background: var(--surface-2); border-color: var(--border); }
 .doc .nd {
   font-size: 12.5px;
   color: var(--text);
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.doc .meta { font-size: 10.5px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.doc .wall-info { color: var(--text-2); }
+.doc .meta {
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  padding-left: 7px;
+  border-left: 1px solid var(--border);
+  line-height: 1;
+}
+.doc .wall-info {
+  color: var(--text-2);
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  line-height: 1.3;
+}
 
 .save-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--success);
-  align-self: center;
-  box-shadow: 0 0 0 2px rgba(6, 118, 71, 0.16);
+  box-shadow: 0 0 0 3px rgba(6, 118, 71, 0.14);
+  flex-shrink: 0;
+  margin-left: 2px;
 }
 .save-dot.off { background: var(--text-3); box-shadow: none; }
 .file-in { display: none; }
 .vdiv { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
 .spacer { flex: 1; }
 
+/* 开关组 */
+.toggles { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+  border: 1px solid transparent;
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
+}
+.toggle:hover { color: var(--text-2); background: var(--hover-bg); }
+.toggle.on {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+.toggle .sw {
+  width: 24px;
+  height: 13px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  position: relative;
+  transition: background var(--dur-2) var(--ease);
+  flex-shrink: 0;
+}
+.toggle .sw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--panel);
+  transition: transform var(--dur-2) var(--ease);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.28);
+}
+.toggle.on .sw { background: var(--accent); }
+.toggle.on .sw::after { transform: translateX(11px); background: #fff; }
+
+/* 动作区 */
+.actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+
 /* 文字按钮：默认无边框，hover 才出底色 —— 顶部不要一圈框 */
 .btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
   color: var(--text-2);
   font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
   transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
-    border-color var(--dur-1) var(--ease);
+    border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
 .btn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
+.btn:active:not(:disabled) { background: var(--active-bg); }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn.primary {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: linear-gradient(180deg, var(--ink-700) 0%, var(--ink-900) 100%);
+  border-color: var(--ink-900);
   color: var(--on-primary);
-  font-weight: 500;
+  font-weight: 600;
+  padding: 0 16px;
+  margin-left: 4px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.25), var(--shadow-inset);
 }
-.btn.primary:hover { background: var(--primary-dark); border-color: var(--primary-dark); color: var(--on-primary); }
+.btn.primary:hover {
+  background: linear-gradient(180deg, var(--ink-800) 0%, var(--ink-950) 100%);
+  border-color: var(--ink-950);
+  color: var(--on-primary);
+}
+:global(:root[data-theme='dark']) .btn.primary {
+  background: linear-gradient(180deg, #EEF1F4 0%, #D3D9E0 100%);
+  border-color: #D3D9E0;
+  color: #12161B;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+:global(:root[data-theme='dark']) .btn.primary:hover {
+  background: linear-gradient(180deg, #FFFFFF 0%, #E2E7ED 100%);
+  border-color: #E2E7ED;
+  color: #12161B;
+}
 
 /* 图标按钮 */
 .ibtn {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
@@ -284,64 +408,44 @@ async function onRename() {
 .ibtn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
 .ibtn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-/* 开关 */
-.toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-3);
-  cursor: pointer;
-  user-select: none;
-  padding: 4px 2px;
-  transition: color var(--dur-1) var(--ease);
-}
-.toggle:hover { color: var(--text-2); }
-.toggle.on { color: var(--text); }
-.toggle .sw {
-  width: 26px;
-  height: 14px;
-  border-radius: 7px;
-  background: var(--border-strong);
-  position: relative;
-  transition: background var(--dur-1) var(--ease);
-}
-.toggle .sw::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--panel);
-  transition: transform var(--dur-1) var(--ease);
-  box-shadow: var(--shadow-1);
-}
-.toggle.on .sw { background: var(--accent); }
-.toggle.on .sw::after { transform: translateX(12px); }
-
-@media (max-width: 980px) {
+@media (max-width: 1180px) {
+  .topbar { gap: 4px; padding: 0 8px; }
+  .logo { padding-right: 8px; gap: 6px; }
+  .doc { padding: 4px 6px; gap: 5px; }
   .doc .meta { display: none; }
-  .btn { padding: 0 8px; }
+  .btn { padding: 0 7px; font-size: 12px; }
+  .btn.primary { padding: 0 11px; margin-left: 2px; }
+  .toggle { padding: 0 6px; font-size: 11.5px; gap: 4px; }
+  .toggle .sw { width: 20px; height: 12px; }
+  .toggle .sw::after { width: 8px; height: 8px; }
+  .toggle.on .sw::after { transform: translateX(8px); }
+  .ibtn { width: 28px; height: 28px; }
+}
+@media (max-width: 980px) {
+  .logo .name { display: none; }
+  .topbar { gap: 2px; }
+  .toggle { padding: 0 4px; }
+  .actions { gap: 0; }
+  .btn { padding: 0 5px; }
 }
 
 /* M15/M16：顶部「换装 / 体检」角标 */
 .check-btn { position: relative; }
-.check-btn.warn { border-color: #d97706; color: #b45309; }
-.check-btn.hasWarn { border-color: #d97706; color: #b45309; }
+.check-btn.warn { border-color: var(--warning); color: var(--warning); background: var(--warning-soft); }
+.check-btn.hasWarn { border-color: var(--warning); color: var(--warning); }
 .ck-badge {
   display: inline-block;
-  margin-left: 4px;
+  margin-left: 5px;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: 8px;
-  background: #d97706;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #e08a15, #c2700c);
   color: #fff;
   font-size: 10px;
   line-height: 16px;
   text-align: center;
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: 0 1px 2px rgba(180, 83, 9, 0.35);
 }
 </style>

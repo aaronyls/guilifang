@@ -174,12 +174,13 @@ function confirm() {
 .g-div::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 .g-sum {
   margin-top: 4px;
-  padding: 7px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--bg);
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
   font-size: 11.5px;
   color: var(--text-2);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .g-sum b { color: var(--primary); font-size: 12.5px; }
 </style>

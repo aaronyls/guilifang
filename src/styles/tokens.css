@@ -1,35 +1,36 @@
 /* =============================================================
  * 设计变量（三层结构：primitive → semantic → component）
  *
- * 视觉方向：Minimalism & Swiss Style（ui-ux-pro-max / style 域检索结果）
- *   - 单强调色 + 墨色主按钮，靠层级与留白而不是描边堆叠
- *   - 4/8 间距节奏，圆角收小（4/6），阴影只在浮层出现
+ * 视觉方向：Architectural Studio —— 温润纸面 + 墨色主色 + 黄铜点缀
+ *   - 单强调色 + 墨色主按钮，靠层级、留白与细腻阴影建立秩序
+ *   - 4/8 间距节奏，圆角更柔和（6/9/14），浮层用玻璃质感 + 分层阴影
  *   - 选中/焦点有功能色（select / focus），不跟品牌色混用
  * 三层的好处：换色只动 semantic 一层，组件里不出现原始色值。
  * ============================================================= */
 
 :root {
   /* ---------- L1 Primitive：原始色阶 ---------- */
-  --ink-950: #14171A;
-  --ink-900: #1B1F23;
-  --ink-800: #23282D;
-  --ink-700: #313840;
-  --ink-600: #454D56;
-  --ink-500: #5C6570;
-  --ink-400: #78828D;
-  --ink-300: #9AA4AF;
-  --ink-200: #C3CAD2;
-  --ink-150: #D8DDE3;
-  --ink-100: #E6E9ED;
-  --ink-50: #F2F4F6;
+  --ink-950: #12161B;
+  --ink-900: #1A1F26;
+  --ink-800: #242B34;
+  --ink-700: #333C47;
+  --ink-600: #49535F;
+  --ink-500: #5F6B78;
+  --ink-400: #7C8794;
+  --ink-300: #9DA7B3;
+  --ink-200: #C4CCD6;
+  --ink-150: #D8DEE6;
+  --ink-100: #E7EBF0;
+  --ink-50: #F4F6F8;
   --paper: #FFFFFF;
-  --paper-2: #FAFAF9;
+  --paper-2: #FBFBFA;
 
-  --brass-700: #8A5A00;
-  --brass-600: #A16207;
+  --brass-700: #855700;
+  --brass-600: #9C6508;
   --brass-500: #B7791F;
+  --brass-400: #D19B45;
   --brass-200: #EBD9B0;
-  --brass-soft: #FBF4E3;
+  --brass-soft: #FBF4E4;
 
   --blue-600: #2563EB;
   --blue-soft: #EAF0FD;
@@ -41,13 +42,22 @@
   --amber-soft: #FDF2E6;
 
   /* ---------- L2 Semantic：用途别名（浅色） ---------- */
-  --bg: #EFF1F3;
+  --bg: #EDEFF2;
   --panel: var(--paper);
   --surface: var(--paper);
   --surface-2: var(--ink-50);
-  --canvas: #E8EAED;
-  --border: var(--ink-100);
-  --border-strong: var(--ink-150);
+  --surface-3: #ECF0F4;
+  --canvas: #E9ECEF;
+  --canvas-bg:
+    radial-gradient(1100px 560px at 50% -12%, #FAFBFC 0%, transparent 62%),
+    radial-gradient(820px 480px at 102% 108%, rgba(183, 121, 31, 0.07), transparent 60%),
+    linear-gradient(180deg, #ECEFF2 0%, #E7EAEE 100%);
+  --canvas-dot: rgba(26, 31, 38, 0.055);
+  --glass: rgba(255, 255, 255, 0.78);
+  --glass-strong: rgba(255, 255, 255, 0.92);
+  --border: #E8EBEF;
+  --border-strong: #D5DAE1;
+  --hairline: rgba(18, 22, 27, 0.06);
   --text: var(--ink-900);
   --text-2: var(--ink-600);
   --text-3: var(--ink-400);
@@ -72,20 +82,21 @@
   --warning-soft: var(--amber-soft);
 
   --hover-bg: var(--ink-50);
-  --active-bg: #EDEFF2;
+  --active-bg: #EDEFF3;
   --active-border: var(--ink-200);
   --input-bg: var(--paper);
-  --card-active-bg: #F4F1EA;
+  --card-active-bg: #F8F2E6;
   --hint-bg: rgba(255, 255, 255, 0.86);
-  --thumb-b: var(--ink-150);
-  --thumb-f: var(--ink-100);
+  --thumb-b: #CFD7E0;
+  --thumb-f: #F7F9FB;
   --preview-border: rgba(0, 0, 0, 0.08);
   --focus-ring: var(--brass-600);
 
   /* ---------- L3 Component：尺寸 / 节奏 / 动效 ---------- */
-  --radius-sm: 4px;
+  --radius-sm: 5px;
   --radius: 6px;
-  --radius-lg: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -94,10 +105,13 @@
 
   --dur-1: 120ms;
   --dur-2: 180ms;
+  --dur-3: 260ms;
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
 
-  --shadow-1: 0 1px 2px rgba(20, 23, 26, 0.06), 0 1px 3px rgba(20, 23, 26, 0.04);
-  --shadow-2: 0 6px 20px rgba(20, 23, 26, 0.12), 0 2px 6px rgba(20, 23, 26, 0.06);
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 3px rgba(16, 24, 40, 0.05);
+  --shadow-2: 0 8px 24px -6px rgba(16, 24, 40, 0.16), 0 2px 6px -2px rgba(16, 24, 40, 0.07);
+  --shadow-3: 0 24px 60px -16px rgba(16, 24, 40, 0.28), 0 8px 20px -8px rgba(16, 24, 40, 0.12);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 
   --topbar-h: 48px;
   --statusbar-h: 24px;
@@ -107,26 +121,35 @@
 
 /* 深色主题：同一套语义，换值不换名 */
 :root[data-theme='dark'] {
-  --bg: #131619;
-  --panel: #1A1E22;
-  --surface: #1A1E22;
-  --surface-2: #20252A;
-  --canvas: #101316;
-  --border: #2A3036;
-  --border-strong: #363D45;
-  --text: #E7EAEE;
-  --text-2: #B7BEC7;
-  --text-3: #8B939D;
+  --bg: #111418;
+  --panel: #181C21;
+  --surface: #181C21;
+  --surface-2: #1F242A;
+  --surface-3: #252B32;
+  --canvas: #0F1216;
+  --canvas-bg:
+    radial-gradient(1100px 560px at 50% -12%, #1D232A 0%, transparent 62%),
+    radial-gradient(820px 480px at 102% 108%, rgba(212, 167, 44, 0.06), transparent 60%),
+    linear-gradient(180deg, #12161A 0%, #0D1013 100%);
+  --canvas-dot: rgba(255, 255, 255, 0.045);
+  --glass: rgba(24, 28, 33, 0.78);
+  --glass-strong: rgba(28, 33, 39, 0.94);
+  --border: #262C33;
+  --border-strong: #363E47;
+  --hairline: rgba(255, 255, 255, 0.06);
+  --text: #E9EDF2;
+  --text-2: #B4BCC6;
+  --text-3: #8A939E;
   --text-inverse: #14171A;
 
-  --primary: #D9DEE4;
-  --primary-dark: #F1F3F5;
-  --primary-soft: #262C33;
-  --on-primary: #14171A;
-  --accent: #D4A72C;
-  --accent-soft: #2B2417;
+  --primary: #DDE2E8;
+  --primary-dark: #F3F5F7;
+  --primary-soft: #272E36;
+  --on-primary: #12161B;
+  --accent: #D8AB3E;
+  --accent-soft: #2C2517;
   --select: #6BA0FF;
-  --select-soft: #1E2A3D;
+  --select-soft: #1C2940;
   --danger: #F97066;
   --danger-soft: #35211F;
   --success: #4ED19B;
@@ -134,19 +157,21 @@
   --warning: #F0A44B;
   --warning-soft: #2E2417;
 
-  --hover-bg: #22282E;
-  --active-bg: #262C33;
-  --active-border: #3B434C;
-  --input-bg: #20252A;
-  --card-active-bg: #2A2A22;
-  --hint-bg: rgba(26, 30, 34, 0.88);
+  --hover-bg: #21272E;
+  --active-bg: #262D35;
+  --active-border: #3B444E;
+  --input-bg: #1F242A;
+  --card-active-bg: #2A2820;
+  --hint-bg: rgba(24, 28, 33, 0.88);
   --thumb-b: #333A42;
   --thumb-f: #3F474F;
   --preview-border: rgba(255, 255, 255, 0.1);
-  --focus-ring: #D4A72C;
+  --focus-ring: #D8AB3E;
 
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.55);
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-2: 0 10px 28px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.4);
+  --shadow-3: 0 28px 70px -16px rgba(0, 0, 0, 0.72), 0 10px 24px -8px rgba(0, 0, 0, 0.5);
+  --shadow-inset: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 /* =============================================================
@@ -182,6 +207,7 @@
   :root {
     --dur-1: 1ms;
     --dur-2: 1ms;
+    --dur-3: 1ms;
   }
   *,
   *::before,

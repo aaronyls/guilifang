@@ -67,13 +67,23 @@ function goHelp() {
 </template>
 
 <style scoped>
-.gd { display: flex; flex-direction: column; gap: 12px; }
-.gd-step { display: flex; gap: 10px; align-items: flex-start; }
+.gd { display: flex; flex-direction: column; gap: 10px; }
+.gd-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--input-bg);
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+}
+.gd-step:hover { border-color: var(--ink-300); box-shadow: var(--shadow-1); }
 .gd-n {
-  flex: 0 0 24px;
-  height: 24px;
+  flex: 0 0 26px;
+  height: 26px;
   border-radius: 50%;
-  background: var(--primary);
+  background: linear-gradient(145deg, var(--ink-700), var(--ink-950));
   color: var(--on-primary);
   font-size: 12px;
   font-weight: 700;
@@ -81,9 +91,23 @@ function goHelp() {
   align-items: center;
   justify-content: center;
   margin-top: 1px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 2px 5px -1px rgba(16, 24, 40, 0.3);
 }
-.gd-tx b { font-size: 13px; color: var(--text); }
-.gd-tx p { margin: 3px 0 0; font-size: 12px; line-height: 1.65; color: var(--text-2); }
-.gd-tip { margin: 2px 0 0; font-size: 11px; color: var(--text-3); }
-.gd-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+:global(:root[data-theme='dark']) .gd-n {
+  background: linear-gradient(145deg, #EDF1F5, #C7CED7);
+  color: #12161b;
+}
+.gd-tx b { font-size: 13px; color: var(--text); font-weight: 600; }
+.gd-tx p { margin: 4px 0 0; font-size: 12px; line-height: 1.65; color: var(--text-2); }
+.gd-tip {
+  margin: 2px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.gd-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 </style>

@@ -55,52 +55,90 @@ function goto(it) {
 .ck-sum {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  background: var(--warning-bg, #fff7e6);
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--warning-soft);
+  border: 1px solid rgba(181, 71, 8, 0.16);
   color: var(--text);
   font-size: 12.5px;
-  margin-bottom: 10px;
+  font-weight: 500;
+  margin-bottom: 12px;
 }
-.ck-sum.ok { background: var(--success-bg, #edf8f0); }
-.ck-sum b { font-size: 14px; color: #b45309; }
-.ck-sum .lv { font-size: 11px; padding: 1px 8px; border-radius: 9px; font-weight: 600; }
-.ck-sum .lv.warn { background: #fde8d0; color: #b45309; }
-.ck-sum .lv.tip { background: #e3eefb; color: #2563eb; }
-.ck-list { display: flex; flex-direction: column; gap: 6px; }
+.ck-sum.ok {
+  background: var(--success-soft);
+  border-color: rgba(6, 118, 71, 0.16);
+  color: var(--success);
+}
+.ck-sum b { font-size: 15px; color: var(--warning); font-weight: 700; }
+.ck-sum.ok b { color: var(--success); }
+.ck-sum .lv { font-size: 10.5px; padding: 2px 9px; border-radius: var(--radius-pill); font-weight: 600; }
+.ck-sum .lv.warn { background: #FDE3C8; color: #9A4A06; }
+.ck-sum .lv.tip { background: var(--select-soft); color: var(--select); }
+:global(:root[data-theme='dark']) .ck-sum .lv.warn { background: #46311A; color: #F3B36A; }
+.ck-list { display: flex; flex-direction: column; gap: 7px; }
 .ck-item {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
   border-left-width: 3px;
-  border-radius: var(--radius-sm);
+  border-radius: 9px;
   background: var(--input-bg);
   cursor: pointer;
   text-align: left;
-  transition: 0.15s;
+  transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
-.ck-item:hover { border-color: var(--primary); background: var(--active-bg); }
-.ck-item.warn { border-left-color: #d97706; }
-.ck-item.tip { border-left-color: #3b82f6; }
+.ck-item:hover {
+  border-color: var(--ink-300);
+  background: var(--panel);
+  box-shadow: 0 4px 12px -5px rgba(16, 24, 40, 0.18);
+  transform: translateX(1px);
+}
+.ck-item.warn { border-left-color: #D97706; }
+.ck-item.tip { border-left-color: var(--select); }
 .ck-lv {
   flex: 0 0 auto;
   margin-top: 1px;
-  padding: 1px 7px;
-  border-radius: 8px;
-  font-size: 10.5px;
-  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
-.ck-item.warn .ck-lv { background: #fde8d0; color: #b45309; }
-.ck-item.tip .ck-lv { background: #e3eefb; color: #2563eb; }
+.ck-item.warn .ck-lv { background: #FDE3C8; color: #9A4A06; }
+.ck-item.tip .ck-lv { background: var(--select-soft); color: var(--select); }
+:global(:root[data-theme='dark']) .ck-item.warn .ck-lv { background: #46311A; color: #F3B36A; }
 .ck-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ck-head { display: flex; align-items: baseline; gap: 6px; }
-.ck-head b { font-size: 12px; color: var(--text); }
+.ck-head b { font-size: 12.5px; color: var(--text); font-weight: 600; }
 .ck-head em { font-style: normal; font-size: 10.5px; color: var(--text-3); }
 .ck-msg { font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
-.ck-go { flex: 0 0 auto; font-size: 11px; color: var(--primary); white-space: nowrap; line-height: 1.5; }
-.ck-foot { margin: 10px 0 0; font-size: 11px; line-height: 1.6; color: var(--text-3); }
+.ck-go {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  line-height: 1.5;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
+}
+.ck-item:hover .ck-go { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.ck-foot {
+  margin: 12px 0 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--text-3);
+}
 </style>

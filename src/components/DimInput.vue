@@ -140,15 +140,15 @@ defineExpose({ focus: focusInput });
   width: 100%;
   height: 32px;
   border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--input-bg);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
   overflow: visible;
 }
 .dim.small { height: 24px; }
-.dim:hover:not(.disabled) { border-color: #c0c4cc; }
-.dim.focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.12); }
-.dim.bad { border-color: var(--danger); box-shadow: 0 0 0 2px rgba(245, 108, 108, 0.14); }
+.dim:hover:not(.disabled) { border-color: var(--ink-300); }
+.dim.focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(36, 43, 52, 0.1); }
+.dim.bad { border-color: var(--danger); box-shadow: 0 0 0 3px rgba(180, 35, 24, 0.12); }
 .dim.disabled { background: var(--hover-bg); cursor: not-allowed; }
 
 .dim input {
@@ -186,17 +186,18 @@ defineExpose({ focus: focusInput });
   line-height: 1;
   cursor: pointer;
 }
-.spins button:hover { color: var(--primary); background: var(--hover-bg); }
+.spins button:hover { color: var(--text); background: var(--surface-2); }
 
 /* 算式预览：浮在输入框下方，不挤占布局 */
 .hint {
   position: absolute;
   left: 0;
-  top: calc(100% + 3px);
-  padding: 1px 6px;
-  border-radius: 4px;
+  top: calc(100% + 4px);
+  padding: 2px 7px;
+  border-radius: 5px;
   background: var(--primary);
-  color: #fff;
+  color: var(--on-primary);
+  box-shadow: var(--shadow-1);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

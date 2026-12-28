@@ -266,69 +266,87 @@ onBeforeUnmount(() => {
   gap: 6px;
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
   font-size: 11px;
+  font-weight: 500;
   color: var(--text-2);
-  box-shadow: var(--shadow-1);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 6px 16px -10px rgba(16, 24, 40, 0.3);
   pointer-events: auto;
   max-width: 460px;
   white-space: nowrap;
   overflow: hidden;
 }
 .ctx-tag .dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--text-3);
+  box-shadow: 0 0 0 2px rgba(124, 135, 148, 0.18);
   flex-shrink: 0;
 }
-.ctx-tag .dot.cabinet { background: var(--accent); }
-.ctx-tag .dot.board { background: var(--select); }
-.ctx-tag .dot.block { background: var(--ink-300); }
-.ctx-tag .dot.divider { background: var(--ink-400); }
-.ctx-tag .dot.multi { background: var(--ink-600); }
+.ctx-tag .dot.cabinet { background: var(--accent); box-shadow: 0 0 0 2px rgba(156, 101, 8, 0.18); }
+.ctx-tag .dot.board { background: var(--select); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
+.ctx-tag .dot.block { background: var(--ink-300); box-shadow: 0 0 0 2px rgba(157, 167, 179, 0.2); }
+.ctx-tag .dot.divider { background: var(--ink-400); box-shadow: 0 0 0 2px rgba(124, 135, 148, 0.18); }
+.ctx-tag .dot.multi { background: var(--ink-600); box-shadow: 0 0 0 2px rgba(73, 83, 95, 0.18); }
 .ctx-actions {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 2px;
   pointer-events: auto;
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  padding: 4px;
-  box-shadow: var(--shadow-2);
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow: 0 2px 4px rgba(16, 24, 40, 0.06), 0 14px 30px -12px rgba(16, 24, 40, 0.34);
 }
 .ctx-actions:empty { display: none; }
 .act {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--input-bg);
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   color: var(--text-2);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
-.act:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
-.act.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.act:hover:not(:disabled) { background: var(--hover-bg); color: var(--text); }
+.act.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2), var(--shadow-inset);
+}
 .act.primary:hover:not(:disabled) { background: var(--primary-dark); color: var(--on-primary); }
-.act.on { background: var(--primary-soft, rgba(37,99,235,0.12)); border-color: var(--primary); color: var(--primary); }
+.act.on {
+  background: var(--card-active-bg);
+  border-color: var(--accent);
+  color: var(--text);
+}
 .act.danger { color: var(--danger); }
-.act.danger:hover:not(:disabled) { border-color: var(--danger); background: var(--danger-soft); color: var(--danger); }
-.act:disabled { opacity: 0.42; cursor: not-allowed; }
+.act.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.act:disabled { opacity: 0.4; cursor: not-allowed; }
 .rot-readout {
   display: inline-flex;
   align-items: center;
-  height: 24px;
-  padding: 0 6px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--surface-2);
   font-size: 11px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-3);
+  color: var(--text-2);
   white-space: nowrap;
 }
 @media (max-width: 1180px) {
-  }
+}
 </style>

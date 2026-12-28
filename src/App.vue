@@ -115,6 +115,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   background: var(--bg);
+  background-image: radial-gradient(1200px 400px at 50% 0%, rgba(255, 255, 255, 0.55), transparent 70%);
   color: var(--text);
   transition: background 0.25s, color 0.25s;
 }

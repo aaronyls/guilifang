@@ -135,8 +135,8 @@ async function doExport() {
 </template>
 
 <style scoped>
-.sub { font-size: 12px; color: var(--text-3); margin-bottom: 12px; }
-.options { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.sub { font-size: 12px; color: var(--text-2); margin-bottom: 14px; line-height: 1.6; }
+.options { display: flex; flex-direction: column; gap: 9px; margin-bottom: 16px; }
 .opt {
   display: flex;
   align-items: flex-start;
@@ -150,7 +150,7 @@ async function doExport() {
 .opt:hover { border-color: var(--primary-light); }
 .opt.on { border-color: var(--primary); background: var(--card-active-bg); }
 .opt .txt { flex: 1; min-width: 0; }
-.opt .nm { font-size: 13px; color: var(--text); font-weight: 500; display: flex; align-items: center; gap: 8px; }
+.opt .nm { font-size: 13px; color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .opt .tag {
   font-size: 10px;
   color: var(--text-3);

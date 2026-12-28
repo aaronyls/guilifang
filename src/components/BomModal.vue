@@ -221,7 +221,7 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
   gap: 2px;
 }
 .card .k { font-size: 11px; color: var(--text-3); }
-.card .v { font-size: 19px; color: var(--text); font-weight: 600; line-height: 1.2; }
+.card .v { font-size: 20px; color: var(--text); font-weight: 700; line-height: 1.25; letter-spacing: -0.3px; }
 .card .u { font-size: 10px; color: var(--text-3); }
 .card.total { flex: 1.7; }
 .card.total .v { color: var(--primary); }
@@ -229,5 +229,5 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
 .bar .sp { flex: 1; }
 .band { color: var(--text-3); }
 .band.on { color: #67c23a; }
-.tip { font-size: 11px; color: var(--text-3); line-height: 1.65; margin-top: 10px; background: var(--bg); border-radius: var(--radius-sm); padding: 8px 10px; }
+.tip { font-size: 11px; color: var(--text-3); line-height: 1.65; margin-top: 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
 </style>

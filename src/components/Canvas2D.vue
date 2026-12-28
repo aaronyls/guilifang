@@ -812,8 +812,9 @@ onBeforeUnmount(() => {
 }
 .canvas-stage :deep(svg) {
   display: block;
-  box-shadow: 0 3px 18px rgba(0, 0, 0, 0.1);
-  border-radius: 2px;
+  border-radius: 6px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7), 0 2px 6px rgba(16, 24, 40, 0.06),
+    0 22px 50px -20px rgba(16, 24, 40, 0.26);
 }
 /* 平面图 SVG 自带 style="max-width:100%;max-height:100%"：它的 width/height 是
  * mm 数值（如 4520px），被 max-* 夹住会压扁 viewport（preserveAspectRatio 再缩一次，

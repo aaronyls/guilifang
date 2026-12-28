@@ -277,11 +277,15 @@ function applyDoorAngle(v) {
   for (const d of drawerSlides) d.group.position.z = d.travel * v;
 }
 
-/* 每帧向目标值缓动，得到「慢慢推开」而不是硬切 */
-function stepDoors() {
+/* 向目标值缓动，得到「慢慢推开」而不是硬切。
+ * 指数缓动按 dt 归一（基准：60fps 下每帧 0.16）——固定每帧步长在低帧率设备
+ * （软件渲染 / 平板 / 弹窗开着）下会明显变慢甚至等不到目标值。 */
+let lastDoorT = 0;
+function stepDoors(dt) {
   const target = Math.max(0, Math.min(1, Number(store.doorOpen) || 0));
   if (Math.abs(doorCur - target) < 0.0005) return;
-  doorCur += (target - doorCur) * 0.16;
+  const step = dt > 0 ? 1 - Math.pow(1 - 0.16, dt * 60) : 0.16;
+  doorCur += (target - doorCur) * Math.max(0, Math.min(1, step));
   if (Math.abs(target - doorCur) < 0.002) doorCur = target;
   applyDoorAngle(doorCur);
 }
@@ -2010,6 +2014,29 @@ function buildEnvScene() {
   return env;
 }
 
+/* 3D 背景：柔和的纵向渐变（比纯色更有摄影棚的空间感） */
+function makeBgTexture(dark) {
+  const c = document.createElement('canvas');
+  c.width = 8;
+  c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  if (dark) {
+    grad.addColorStop(0, '#272C33');
+    grad.addColorStop(0.55, '#1B1F24');
+    grad.addColorStop(1, '#12151A');
+  } else {
+    grad.addColorStop(0, '#FAFBFC');
+    grad.addColorStop(0.5, '#EEF0F3');
+    grad.addColorStop(1, '#E0E4E9');
+  }
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 8, 256);
+  const t = new THREE.CanvasTexture(c);
+  if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 /* ---------------- 初始化 ---------------- */
 function initScene() {
   const el = container.value;
@@ -2033,7 +2060,7 @@ function initScene() {
   el.appendChild(renderer.domElement);
 
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(store.theme === 'dark' ? 0x1c1d21 : 0xe9ebef);
+  scene.background = makeBgTexture(store.theme === 'dark');
 
   camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 2000);
 
@@ -2314,7 +2341,7 @@ function initScene() {
       jointMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wallJoint') n++; }); return n; })(),
       wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
-      bg: scene && scene.background ? '#' + scene.background.getHexString() : null,
+      bg: scene && scene.background ? (scene.background.isColor ? '#' + scene.background.getHexString() : 'gradient') : null,
     }),
     /* M2.2 调试：异形柜挤出壳体 / 薄片的世界包围盒 + 最前缘 maxX（自动化验证圆角真的进了 3D） */
     m22Shells: () => {
@@ -2431,7 +2458,10 @@ function initScene() {
 function animate() {
   if (disposed) return;
   rafId = requestAnimationFrame(animate);
-  stepDoors();
+  const nowT = performance.now();
+  const dt = lastDoorT ? Math.min(0.1, Math.max(0, (nowT - lastDoorT) / 1000)) : 1 / 60;
+  lastDoorT = nowT;
+  stepDoors(dt);
   if (renderer && scene && camera) renderer.render(scene, camera);
   /* 相机移动后选中对象的屏幕位置会变 → 快捷操作条要跟着走 */
   if (anchorTick++ % 3 === 0) updateAnchor();
@@ -2767,7 +2797,7 @@ function onDoorSlide(e) {
 
 /* ---------------- 生命周期 ---------------- */
 watch(() => store.theme, () => {
-  if (scene) scene.background = new THREE.Color(store.theme === 'dark' ? 0x1c1d21 : 0xe9ebef);
+  if (scene) scene.background = makeBgTexture(store.theme === 'dark');
   queueRebuild();
 });
 /* 监听 room（而不是 store.wall）：多墙下 wall 是每次新建的合成视图，
@@ -2973,12 +3003,12 @@ onBeforeUnmount(() => {
   position: absolute;
   left: 14px;
   bottom: 84px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 12px;
-  background: var(--hint-bg);
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-strong);
   border: 1px solid var(--border);
-  backdrop-filter: blur(6px);
+  box-shadow: var(--shadow-1);
   color: var(--text-2);
   font-size: 11px;
   display: flex;
@@ -2987,45 +3017,64 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 .d3-models .q { color: var(--text-3); }
+
+/* 3D 浮层统一玻璃质感 */
+/* ⚠️ 这些浮层压在 WebGL 画布上：背景已 92% 不透明，不再叠 backdrop-filter —
+ *    每帧对 WebGL 做模糊回读在软件渲染 / 平板上非常贵（会拖慢 3D 帧率）。 */
+.d3-reset,
+.d3-views,
+.d3-doors {
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 10px 26px -12px rgba(16, 24, 40, 0.32);
+}
 .d3-reset {
   position: absolute;
   right: 14px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--panel);
+  bottom: 56px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   color: var(--text-2);
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
-  box-shadow: var(--shadow-1);
+  transition: color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease),
+    background var(--dur-1) var(--ease);
 }
-.d3-reset { bottom: 56px; }
-.d3-reset:hover { border-color: var(--ink-300); color: var(--text); }
-.d3-reset:hover { border-color: var(--primary); color: var(--primary); }
+.d3-reset:hover { border-color: var(--ink-300); color: var(--text); background: var(--glass-strong); }
+
 /* M15：视角预设（重置视角上方一排） */
 .d3-views {
   position: absolute;
   right: 14px;
-  bottom: 88px;
+  bottom: 92px;
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
 }
 .d3-view-btn {
   height: 24px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--hint-bg);
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: transparent;
   color: var(--text-2);
   font-size: 11px;
+  font-weight: 500;
   cursor: pointer;
-  backdrop-filter: blur(6px);
-  transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+  transition: color var(--dur-1) var(--ease), background var(--dur-1) var(--ease),
+    box-shadow var(--dur-1) var(--ease);
 }
-.d3-view-btn:hover { border-color: var(--primary); color: var(--primary); }
-.d3-view-btn.active { border-color: var(--primary); color: var(--primary); background: var(--active-bg); font-weight: 600; }
+.d3-view-btn:hover { color: var(--text); background: var(--hover-bg); }
+.d3-view-btn.active {
+  color: var(--on-primary);
+  background: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2);
+}
 
 /* 门板开合控件：3D 里唯一「看内部」的入口，放在左下角不挡视线 */
 .d3-doors {
@@ -3034,36 +3083,38 @@ onBeforeUnmount(() => {
   left: 14px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 30px;
-  padding: 0 10px 0 4px;
-  border-radius: 16px;
-  background: var(--hint-bg);
-  border: 1px solid var(--border);
-  backdrop-filter: blur(6px);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  gap: 9px;
+  height: 34px;
+  padding: 0 12px 0 4px;
+  border-radius: var(--radius-pill);
 }
 .d3-door-btn {
-  height: 22px;
-  padding: 0 10px;
-  border-radius: 11px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
   border: none;
   background: var(--primary);
   color: var(--on-primary);
   font-size: 11.5px;
+  font-weight: 600;
   cursor: pointer;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.2), var(--shadow-inset);
+  transition: background var(--dur-1) var(--ease);
 }
 .d3-door-btn:hover { background: var(--primary-dark); }
 .d3-door-range {
-  width: 96px;
-  accent-color: var(--primary);
+  width: 104px;
+  height: 4px;
+  border-radius: 999px;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 .d3-door-val {
-  min-width: 30px;
+  min-width: 32px;
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
-.d3-doors.open .d3-door-val { color: var(--primary); }
+.d3-doors.open .d3-door-val { color: var(--accent); }
 </style>
