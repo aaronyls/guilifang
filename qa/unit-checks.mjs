@@ -5,7 +5,7 @@
  * 锁：
  *   - 干净方案不误报（无 warn / 无 tip）
  *   - 每条规则都能在对应场景触发且值正确（越墙 / 重叠 / 门宽 / 门高 /
- *     抽屉高 / 柜深 / 柜高 / 层板跨度 / 小格 / 挂衣净高）
+ *     抽屉高 / 柜深 / 柜高 / 层板跨度 / 小格 / 挂衣净高 / 挡住洞口）
  *   - 警告排在建议之前；结论只提醒、不改输入数据
  * ============================================================= */
 import { checkRoom } from '../src/core/checks.js';
@@ -122,6 +122,33 @@ const rulesOf = (rep) => rep.issues.map((x) => x.rule);
   ok('长衣区：1400 高（净 1364 ≥ 1300）不报', !checkRoom(roomOf([mkHang('长衣区', 1400)])).issues.some((i) => i.rule === 'hang-height'));
   ok('短衣区：850 高（净 814 < 900）→ tip', checkRoom(roomOf([mkHang('短衣区', 850)])).issues.some((i) => i.rule === 'hang-height' && i.message.includes('900')));
   ok('无标注的高格不猜挂衣区', !checkRoom(roomOf([mkHang('', 850)])).issues.some((i) => i.rule === 'hang-height'));
+}
+
+/* ============ 7.5 门窗洞口遮挡（M18） ============ */
+{
+  const wOp = wall({ openings: [
+    { id: 'op1', kind: 'window', x: 800, w: 1200, h: 1500, sill: 900 },
+    { id: 'op2', kind: 'door', x: 2200, w: 800, h: 2100, sill: 0 },
+  ] });
+  /* 默认柜 100..1300 × 100..2100：压住窗洞 800..2000 × 900..2400 的 500×1200 区域 */
+  const r = checkRoom(roomOf([cab()], wOp));
+  const hit = r.issues.find((i) => i.rule === 'opening-blocked');
+  ok('柜体挡住窗洞 → warn opening-blocked（带洞口 id）',
+    !!hit && hit.level === 'warn' && hit.otherId === 'op1' && hit.ruleName === '挡住洞口' && hit.message.includes('窗洞') && hit.message.includes('1200×1500'),
+    hit && hit.message);
+  /* 吊柜放在窗洞上方：y 100..600 与窗洞 900 起不相交 → 不报 */
+  const above = cab({ id: 'c2', y: 200, h: 600, cells: [] });
+  const r2 = checkRoom(roomOf([above], wOp));
+  ok('窗洞上方的吊柜不算遮挡', !r2.issues.some((i) => i.rule === 'opening-blocked'), JSON.stringify(rulesOf(r2)));
+  /* 远离洞口的窄柜：x 2000..2100 与门洞 2200 起不相交（且窗洞刚好右侧）→ 不报 */
+  const far = cab({ id: 'c3', x: 60, w: 500, cells: [] });
+  const r3 = checkRoom(roomOf([far], wall({ openings: [{ id: 'op3', kind: 'door', x: 2000, w: 900, h: 2100, sill: 0 }] })));
+  ok('远离门洞的柜体不误报 opening-blocked', !r3.issues.some((i) => i.rule === 'opening-blocked'), JSON.stringify(rulesOf(r3)));
+  /* 柜体压在门洞 2200..3000 上 → 门洞挡住（warn 排最前） */
+  const r4 = checkRoom(roomOf([cab({ id: 'c4', x: 2300, w: 700, cells: [] })], wOp));
+  ok('柜体挡住门洞 → warn opening-blocked（门洞）',
+    r4.issues.some((i) => i.rule === 'opening-blocked' && i.otherId === 'op2' && i.message.includes('门洞')),
+    JSON.stringify(rulesOf(r4)));
 }
 
 /* ============ 8. 跨格门板门宽 + 排序 + 不改数据 ============ */
