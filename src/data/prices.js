@@ -48,6 +48,29 @@ export const BOARD_TYPES = {
 export const BOARD_BODY_DEFAULT = 'particle';
 export const BOARD_DOOR_DEFAULT = 'particle';
 
+/* M20：板材单价自定义（工程级覆盖表：{ [板材key]: 元/㎡ }；缺省 = 用 BOARD_TYPES 默认价）
+ * 覆盖值按「与默认价不同才保留」规范化，避免存一堆冗余默认值。 */
+export function normalizeBoardPrices(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  Object.keys(BOARD_TYPES).forEach((k) => {
+    if (!Object.prototype.hasOwnProperty.call(raw, k)) return;
+    const v = Number(raw[k]);
+    if (!Number.isFinite(v) || v <= 0) return;
+    const r = Math.round(v * 100) / 100;
+    if (r !== BOARD_TYPES[k].price) out[k] = r;
+  });
+  return out;
+}
+
+/** 某板材类型的实际单价（优先工程覆盖价；非法/缺省回落默认价） */
+export function boardUnitPrice(key, prices) {
+  const k = BOARD_TYPES[key] ? key : BOARD_BODY_DEFAULT;
+  const ov = prices && typeof prices === 'object' ? Number(prices[k]) : NaN;
+  if (Number.isFinite(ov) && ov > 0) return Math.round(ov * 100) / 100;
+  return BOARD_TYPES[k].price;
+}
+
 /* 这些「面材」不是板材（玻璃 / 镜面 / 金属），仍按饰面单价 MATERIAL_PRICE 计价 */
 export const SPECIAL_PANEL_MATS = ['glass', 'mirror', 'metal'];
 

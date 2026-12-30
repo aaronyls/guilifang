@@ -5,7 +5,7 @@
  *  - ?fresh=1 时既不读也不写，避免自动化测试互相污染
  * ============================================================= */
 
-import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT } from '../data/prices.js';
+import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices } from '../data/prices.js';
 /* M2.1：平面轮廓派生（cornerR → outline），持久化时保持一致 */
 import { makePlanOutline } from './cabinet.js';
 import { doorStyleId } from '../data/doorStyles.js';
@@ -310,6 +310,8 @@ export function normalizeProject(raw) {
       /* R2：板材类型（白名单校验，非法值回落到默认） */
       boardBody: BOARD_TYPES[raw.boardBody] ? raw.boardBody : BOARD_BODY_DEFAULT,
       boardDoor: BOARD_TYPES[raw.boardDoor] ? raw.boardDoor : BOARD_DOOR_DEFAULT,
+      /* M20：板材单价自定义覆盖（缺省 {}，旧工程零变化） */
+      boardPrices: normalizeBoardPrices(raw.boardPrices),
       savedAt: num(raw.savedAt, 0),
     },
     stats: { canvases: canvases.length, cabinets: totalCabs },
@@ -344,6 +346,7 @@ export function snapshot(state) {
     /* R2：板材类型随工程持久化 */
     boardBody: state.boardBody,
     boardDoor: state.boardDoor,
+    boardPrices: normalizeBoardPrices(state.boardPrices),
     canvases: JSON.parse(JSON.stringify(state.canvases)),
   };
 }

@@ -27,7 +27,7 @@ import { MATERIALS } from '../data/materials.js';
 import { fixtureDrops, fixtureCutouts, counterRuns, counterReference } from './fixtures.js';
 import {
   MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, SHEET_AREA, thickFactor, LABOR_FACTOR,
-  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, SPECIAL_PANEL_MATS,
+  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, SPECIAL_PANEL_MATS, boardUnitPrice,
 } from '../data/prices.js';
 
 export const PART_ROLE_NAMES = {
@@ -477,7 +477,7 @@ export function roomPlanFootprintArea(room) {
 /* ---------- 整墙 BOM ---------- */
 /**
  * @param {object} wall
- * @param {{boardBody?:string, boardDoor?:string}} [opts] 板材类型（颗粒板/多层板/大芯板/实木）
+ * @param {{boardBody?:string, boardDoor?:string, boardPrices?:object}} [opts] 板材类型 + 自定义单价覆盖
  * @returns {{parts:Array, byCab:Array, hardware:object, summary:object}}
  */
 export function buildBOM(wall, opts = {}) {
@@ -513,7 +513,7 @@ export function buildBOM(wall, opts = {}) {
 
   return {
     parts, byCab, hardware, extras, cutouts, counter,
-    summary: summarizeParts(parts, { hardware, boardBody: opts.boardBody, boardDoor: opts.boardDoor }),
+    summary: summarizeParts(parts, { hardware, boardBody: opts.boardBody, boardDoor: opts.boardDoor, boardPrices: opts.boardPrices }),
   };
 }
 
@@ -524,16 +524,16 @@ export const COST_CAT_NAMES = { body: '柜体板材', door: '柜门板材', spec
 
 /**
  * @param {Array} parts
- * @param {{hardware?:object, boardBody?:string, boardDoor?:string}} opts
+ * @param {{hardware?:object, boardBody?:string, boardDoor?:string, boardPrices?:object}} opts
  *   boardBody / boardDoor：柜体 / 柜门板材类型 key（颗粒板 particle / 多层板 plywood /
- *   大芯板 blockboard / 实木板 solid）。面板花色（贴皮饰面）只影响外观不计价；
- *   玻璃 / 镜面 / 金属等特殊面材仍按饰面单价。
+ *   大芯板 blockboard / 实木板 solid）。boardPrices：工程级自定义单价覆盖表（缺省用默认价）。
+ *   面板花色（贴皮饰面）只影响外观不计价；玻璃 / 镜面 / 金属等特殊面材仍按饰面单价。
  */
 export function summarizeParts(parts, opts = {}) {
   const bodyKey = BOARD_TYPES[opts.boardBody] ? opts.boardBody : BOARD_BODY_DEFAULT;
   const doorKey = BOARD_TYPES[opts.boardDoor] ? opts.boardDoor : BOARD_DOOR_DEFAULT;
-  const bodyUnitBase = BOARD_TYPES[bodyKey].price;
-  const doorUnitBase = BOARD_TYPES[doorKey].price;
+  const bodyUnitBase = boardUnitPrice(bodyKey, opts.boardPrices);
+  const doorUnitBase = boardUnitPrice(doorKey, opts.boardPrices);
 
   const map = new Map();
   let pieces = 0;

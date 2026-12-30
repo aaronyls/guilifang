@@ -53,6 +53,7 @@ export function buildProjectJSON(store) {
     defaults: store.defaults,
     boardBody: store.boardBody,
     boardDoor: store.boardDoor,
+    boardPrices: store.boardPrices || {},
     canvases: store.canvases,
   }, null, 2);
 }
@@ -265,7 +266,7 @@ export function buildThreeViewSVG(wall, styleIdx = 0, opts = {}) {
   </style>`;
   s += `<rect x="0" y="0" width="${Math.round(W)}" height="${Math.round(H)}" fill="#ffffff"/>`;
   s += `<rect x="10" y="10" width="${Math.round(W) - 20}" height="${Math.round(H) - 20}" fill="none" stroke="#dcdfe6" stroke-width="1"/>`;
-  s += `<text class="ttl" x="${pad}" y="${pad + 14}">柜立方 · 施工三视图 · ${variantName}（单位：mm）</text>`;
+  s += `<text class="ttl" x="${pad}" y="${pad + 14}">柜立方 CabiCube · 施工三视图 · ${variantName}（单位：mm）</text>`;
   s += `<text class="sub" x="${Math.round(W) - pad}" y="${pad + 14}" text-anchor="end">${showDoors ? '' : '无柜门版：门板 / 抽面位置为浅色空位，暴露内部格局 ｜ '}墙宽 ${wall.w} × 墙高 ${wall.h} ｜ 图比 1:${Math.round(1 / k)} ｜ 灰色斜纹 = 留空，实板 = 封板 / 踢脚板</text>`;
 
   /* ===== 正视图 ===== */
@@ -542,7 +543,7 @@ export function buildThreeViewSVG(wall, styleIdx = 0, opts = {}) {
     <rect x="${tbx}" y="${tby}" width="216" height="44" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
     <line x1="${tbx}" y1="${tby + 22}" x2="${tbx + 216}" y2="${tby + 22}" stroke="${INK2}" stroke-width="0.5"/>
     <line x1="${tbx + 132}" y1="${tby}" x2="${tbx + 132}" y2="${tby + 44}" stroke="${INK2}" stroke-width="0.5"/>
-    <text x="${tbx + 6}" y="${tby + 15}" font-size="9.5" fill="${INK}">柜立方 · 定制柜施工三视图</text>
+    <text x="${tbx + 6}" y="${tby + 15}" font-size="9.5" fill="${INK}">柜立方 CabiCube · 定制柜施工三视图</text>
     <text x="${tbx + 6}" y="${tby + 36}" font-size="9" fill="${INK2}">图比 1:${Math.round(1 / k)} ｜ 单位 mm</text>
     <text x="${tbx + 138}" y="${tby + 15}" font-size="9" fill="${INK2}">柜体 ${wall.cabinets.length} · 预留块 ${wall.blocks.length}</text>
     <text x="${tbx + 138}" y="${tby + 36}" font-size="9" fill="${INK2}">${new Date().toLocaleDateString('zh-CN')}</text>
@@ -703,7 +704,7 @@ export function buildDesignSheetSVG(wall, styleIdx = 0, opts = {}) {
   s += `<g>
     <rect x="${tbx}" y="${tby}" width="${tbW}" height="${tbH}" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
     <line x1="${tbx}" y1="${tby + 23}" x2="${tbx + tbW}" y2="${tby + 23}" stroke="${INK2}" stroke-width="0.5"/>
-    <text x="${tbx + 8}" y="${tby + 16}" font-size="10" fill="${INK}" font-weight="700">柜立方 · 设计方案立面图</text>
+    <text x="${tbx + 8}" y="${tby + 16}" font-size="10" fill="${INK}" font-weight="700">柜立方 CabiCube · 设计方案立面图</text>
     <text x="${tbx + 8}" y="${tby + 38}" font-size="8.5" fill="${INK2}">${(wall.name || '墙面').replace(/[<>&"]/g, '')} ｜ 墙面 ${wall.w}×${wall.h} mm</text>
     <text x="${tbx + tbW - 8}" y="${tby + 38}" text-anchor="end" font-size="8.5" fill="${INK2}">柜体 ${vis.length} · ${new Date().toLocaleDateString('zh-CN')}</text>
   </g>`;
@@ -917,7 +918,7 @@ export function buildFloorplanExportSVG(room, opts = {}) {
   s += `<g>
     <rect x="${tbx}" y="${tby}" width="${tbW}" height="${tbH}" fill="#ffffff" stroke="${INK}" stroke-width="0.8"/>
     <line x1="${tbx}" y1="${tby + 22}" x2="${tbx + tbW}" y2="${tby + 22}" stroke="${INK2}" stroke-width="0.5"/>
-    <text x="${tbx + 8}" y="${tby + 15}" font-size="9.5" fill="${INK}" font-weight="700">柜立方 · 平面布置图</text>
+    <text x="${tbx + 8}" y="${tby + 15}" font-size="9.5" fill="${INK}" font-weight="700">柜立方 CabiCube · 平面布置图</text>
     <text x="${tbx + 8}" y="${tby + 36}" font-size="8" fill="${INK2}">${((room && room.name) || '空间').replace(/[<>&"]/g, '')} ｜ 墙 ${segs.length} 面</text>
   </g>`;
   s += `<text x="12" y="${vbH - 12}" font-size="8" fill="#9aa0a8">蓝色粗边 = 柜体贴墙面 ｜ G 编号对应参数清单 ｜ ↻ = 柜体旋转角，R = 前侧圆弧半径</text>`;

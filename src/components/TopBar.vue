@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
 import { buildProjectJSON, downloadText, stamp } from '../core/exporters.js';
+import { CABICUBE_LOGO_URI as logoUrl } from '../brand/logo.js';
 
 const store = useDesignStore();
 const fileInput = ref(null);
@@ -94,9 +95,12 @@ async function onRename() {
 
 <template>
   <header class="topbar">
-    <div class="logo">
-      <span class="mark">柜</span>
-      <span class="name">柜立方</span>
+    <div class="logo" title="柜立方 CabiCube">
+      <span class="mark"><img :src="logoUrl" alt="柜立方 CabiCube" /></span>
+      <span class="brand">
+        <span class="name">柜立方</span>
+        <span class="en">CabiCube</span>
+      </span>
     </div>
 
     <div class="doc" @dblclick="onRename" :title="'双击重命名：' + canvasName">
@@ -204,39 +208,41 @@ async function onRename() {
   flex-shrink: 0;
 }
 .logo .mark {
-  width: 25px;
-  height: 25px;
-  border-radius: 7px;
-  background: linear-gradient(145deg, var(--ink-700) 0%, var(--ink-900) 55%, var(--ink-950) 100%);
-  color: var(--on-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12.5px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 2px 5px -1px rgba(16, 24, 40, 0.35);
-  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+  display: block;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(32, 20, 12, 0.1), 0 3px 8px -4px rgba(32, 20, 12, 0.35);
 }
 :global(:root[data-theme='dark']) .logo .mark {
-  background: linear-gradient(145deg, #EAEFF4 0%, #C9D0D9 100%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4), 0 2px 6px -1px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 3px 10px -4px rgba(0, 0, 0, 0.6);
 }
-.logo .mark::after {
-  content: '';
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--brass-500);
-  border: 1.5px solid var(--panel);
+.logo .mark img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.logo .brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.05;
+  gap: 2px;
 }
 .logo .name {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   background: linear-gradient(180deg, var(--text) 0%, var(--text-2) 140%);
   -webkit-background-clip: text;
   background-clip: text;
+}
+.logo .en {
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 1.15px;
+  line-height: 1;
+  color: var(--text-3);
 }
 
 /* 文件（画布）名 + 保存状态 */
@@ -422,7 +428,7 @@ async function onRename() {
   .ibtn { width: 28px; height: 28px; }
 }
 @media (max-width: 980px) {
-  .logo .name { display: none; }
+  .logo .brand { display: none; }
   .topbar { gap: 2px; }
   .toggle { padding: 0 4px; }
   .actions { gap: 0; }

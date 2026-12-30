@@ -5,7 +5,7 @@ import { useDesignStore } from '../store/design.js';
 import { downloadText, stamp } from '../core/exporters.js';
 import { partsToCSV, PART_GROUPS } from '../core/parts.js';
 import { MATERIALS } from '../data/index.js';
-import { MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, thickFactor, BOARD_TYPES } from '../data/prices.js';
+import { MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, thickFactor, BOARD_TYPES, boardUnitPrice } from '../data/prices.js';
 import { COST_CAT_NAMES } from '../core/parts.js';
 
 const store = useDesignStore();
@@ -32,8 +32,8 @@ const rows = computed(() => {
 });
 
 /* 板材类型单价（与 summarizeParts 同口径）：特殊面材按饰面价，门板类按柜门板材 */
-const bodyUnit = computed(() => (BOARD_TYPES[store.boardBody] || BOARD_TYPES.particle).price);
-const doorUnit = computed(() => (BOARD_TYPES[store.boardDoor] || BOARD_TYPES.particle).price);
+const bodyUnit = computed(() => boardUnitPrice(store.boardBody, store.boardPrices));
+const doorUnit = computed(() => boardUnitPrice(store.boardDoor, store.boardPrices));
 const DOOR_ROLES = ['door', 'drawer', 'flip'];
 const rowCost = (p) => {
   const unit = ['glass', 'mirror', 'metal'].includes(p.mat)

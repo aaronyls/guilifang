@@ -45,7 +45,7 @@ function goHelp() {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="三步上手 · 柜立方" width="620px" append-to-body top="10vh" class="guide-dlg">
+  <el-dialog v-model="visible" title="三步上手 · 柜立方 CabiCube" width="620px" append-to-body top="10vh" class="guide-dlg">
     <div class="gd">
       <div v-for="s in STEPS" :key="s.n" class="gd-step">
         <span class="gd-n">{{ s.n }}</span>

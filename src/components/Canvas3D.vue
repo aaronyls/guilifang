@@ -2921,6 +2921,9 @@ function onPointerDown(e) {
 
   if (hit.kind === 'cell') {
     store.setSelection({ type: 'board', id: hit.id, boardIndex: hit.cellIndex });
+  } else if (hit.kind === 'panel') {
+    /* M20：跨格门板（两个开放格共用一扇门）在 3D 里也要能点选 */
+    store.setSelection({ type: 'panel', id: hit.id, pid: hit.pid });
   } else if (hit.kind === 'cabinet') {
     store.setSelection({ type: 'cabinet', id: hit.id });
   } else if (hit.kind === 'block') {
@@ -3061,6 +3064,7 @@ function onPointerMove(e) {
     tip = hit.kind === 'decor'
       ? '拖拽移动 · Shift 拖拽改离墙距离 · Alt 拖拽改朝向'
       : hit.kind === 'cell' ? '点击选中面板 · 拖拽移动柜体'
+        : hit.kind === 'panel' ? '点击选中共用门板 · 拖拽移动柜体'
         : hit.kind === 'cabinet' ? '点击选中柜体 · 拖拽移动' : '拖拽移动预留块';
   } else {
     el.style.cursor = 'grab';

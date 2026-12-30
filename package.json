@@ -1,7 +1,7 @@
 {
   "name": "guilifang",
   "version": "1.0.0",
-  "description": "柜立方 · 定制柜效果设计（Vue3 正式工程）",
+  "description": "柜立方 CabiCube · 定制柜效果设计（Vue3 正式工程）",
   "type": "module",
   "scripts": {
     "dev": "vite",

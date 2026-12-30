@@ -17,9 +17,10 @@ import {
 import { fixtureSchedule } from './fixtures.js';
 import { buildBOM, cabinetFootprintArea, roomPlanFootprintArea } from './parts.js';
 import { roomInterferences } from './planGeom.js';
-import { BOARD_TYPES } from '../data/prices.js';
+import { BOARD_TYPES, boardUnitPrice } from '../data/prices.js';
 import { UTILITY_WHERE_NAMES } from '../data/fixtures.js';
 import { getThreeApi } from './sceneBridge.js';
+import { CABICUBE_LOGO_URI as brandLogo } from '../brand/logo.js';
 
 const esc = (v) => String(v == null ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -115,7 +116,7 @@ export async function buildDesignerPackHTML(store, opts = {}) {
       fx: (room.walls || []).flatMap((w) => fixtureSchedule(w, room.cabinets || []).rows),
       cutSheet: buildCounterCutoutSVG(room),
       fxOn: (room.walls || []).some((w) => (w.counter && w.counter.on) || (w.fixtures || []).length),
-      bom: buildBOM(room, { boardBody, boardDoor }),
+      bom: buildBOM(room, { boardBody, boardDoor, boardPrices: store.boardPrices || {} }),
       proj: cabinetFootprintArea(room) || 0,
       planArea: roomPlanFootprintArea(room) || 0,
       /* T4.1：转角处两个直柜各占一块深度的重叠，交付时必须点名（设计方要按转角柜/收口处理） */
@@ -155,6 +156,8 @@ export async function buildDesignerPackHTML(store, opts = {}) {
 
   const bodyName = BOARD_TYPES[boardBody].name;
   const doorName = BOARD_TYPES[boardDoor].name;
+  const bodyPrice = boardUnitPrice(boardBody, store.boardPrices);
+  const doorPrice = boardUnitPrice(boardDoor, store.boardPrices);
 
   const today = new Date().toLocaleDateString('zh-CN');
 
@@ -164,13 +167,16 @@ export async function buildDesignerPackHTML(store, opts = {}) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>柜立方 · 设计方案包 - ${esc(store.wall.name)} - ${today}</title>
+<title>柜立方 CabiCube · 设计方案包 - ${esc(store.wall.name)} - ${today}</title>
 <style>
   :root { --ink:#26292f; --ink2:#5a6068; --line:#e2e5ea; --accent:#2563eb; }
   * { box-sizing: border-box; }
   body { font-family: "Microsoft YaHei","PingFang SC",Arial,sans-serif; color:var(--ink); margin:0; background:#f5f6f8; }
   .page { max-width: 1080px; margin: 0 auto; padding: 36px 40px 80px; background:#fff; min-height: 100vh; }
   h1 { font-size: 22px; margin: 0 0 4px; }
+  .brandbar { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .brandbar img { width: 42px; height: 42px; border-radius: 10px; object-fit: contain; border: 1px solid var(--line); background: #fff; }
+  .brandbar .b-en { font-size: 11px; font-weight: 600; letter-spacing: 2px; color: var(--ink2); margin-left: 4px; }
   h2 { font-size: 17px; margin: 40px 0 12px; padding-bottom: 8px; border-bottom: 2px solid var(--ink); }
   h3 { font-size: 13.5px; margin: 22px 0 8px; color:#3a4048; }
   .meta { color: var(--ink2); font-size: 12.5px; margin-bottom: 22px; }
@@ -210,7 +216,10 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     <span class="tip">把本文件直接发给设计师即可，亦可打印成纸质方案</span>
   </div>
 
-  <h1>柜立方 · 定制柜设计方案包</h1>
+  <div class="brandbar">
+    <img src="${brandLogo}" alt="柜立方 CabiCube" />
+    <h1>柜立方 <span class="b-en">CabiCube</span> · 定制柜设计方案包</h1>
+  </div>
   <div class="meta">
     方案：<b>${esc(store.wall.name)}</b> ｜ 导出日期：<b>${today}</b> ｜ 空间：<b>${rooms.length}</b> ｜ 墙面：<b>${totals.walls}</b> ｜ 展开立面：<b>${totals.faces}</b> ｜ 柜体：<b>${totals.cabs}</b>
   </div>
@@ -223,7 +232,7 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     <div class="sumcard"><div class="k">板件数</div><div class="v">${totals.pieces}</div></div>
     <div class="sumcard"><div class="k">约需板材</div><div class="v">${totals.sheets} 张</div></div>
     <div class="sumcard"><div class="k">封边用量</div><div class="v">${totals.bandM} m</div></div>
-    <div class="sumcard"><div class="k">板材类型</div><div class="v" style="font-size:14px">柜体 ${bodyName}<br>柜门 ${doorName}</div></div>
+    <div class="sumcard"><div class="k">板材类型</div><div class="v" style="font-size:14px">柜体 ${bodyName} ¥${bodyPrice}/㎡<br>柜门 ${doorName} ¥${doorPrice}/㎡</div></div>
     <div class="sumcard"><div class="k">粗估价格</div><div class="v">${money(totals.total)}</div></div>
     ${totals.fx ? `<div class="sumcard"><div class="k">功能位 / 台面孔</div><div class="v">${totals.fx} / ${totals.cuts}</div></div>
     <div class="sumcard"><div class="k">台面参考项</div><div class="v">${money(totals.counter)}</div></div>` : ''}

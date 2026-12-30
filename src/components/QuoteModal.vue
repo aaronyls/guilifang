@@ -12,7 +12,7 @@ import { computed } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
 import { MATERIALS } from '../data/index.js';
-import { BOARD_TYPES, HARDWARE_PRICE } from '../data/prices.js';
+import { BOARD_TYPES, HARDWARE_PRICE, boardUnitPrice } from '../data/prices.js';
 import { cabinetFootprintArea, roomPlanFootprintArea, COST_CAT_NAMES } from '../core/parts.js';
 
 const store = useDesignStore();
@@ -37,10 +37,11 @@ const projArea = computed(() => cabinetFootprintArea(store.room));
 /* 占地：平面轮廓并集（转角柜/旋转柜真实占的地面，与投影面积是两个口径） */
 const planArea = computed(() => roomPlanFootprintArea(store.room));
 
-const boardOptions = Object.keys(BOARD_TYPES).map((k) => ({
+/* M20：板材单价自定义 —— 工程级覆盖（按基材 key 存），缺省用 BOARD_TYPES 默认价 */
+const boardOptions = computed(() => Object.keys(BOARD_TYPES).map((k) => ({
   value: k,
-  label: `${BOARD_TYPES[k].name}（¥${BOARD_TYPES[k].price}/㎡）`,
-}));
+  label: `${BOARD_TYPES[k].name}（¥${boardUnitPrice(k, store.boardPrices)}/㎡）`,
+})));
 const boardBodySel = computed({
   get: () => store.boardBody,
   set: (v) => store.setBoardType('body', v),
@@ -49,6 +50,16 @@ const boardDoorSel = computed({
   get: () => store.boardDoor,
   set: (v) => store.setBoardType('door', v),
 });
+const bodyPrice = computed({
+  get: () => boardUnitPrice(store.boardBody, store.boardPrices),
+  set: (v) => store.setBoardPrice(store.boardBody, v),
+});
+const doorPrice = computed({
+  get: () => boardUnitPrice(store.boardDoor, store.boardPrices),
+  set: (v) => store.setBoardPrice(store.boardDoor, v),
+});
+const bodyCustom = computed(() => !!(store.boardPrices && store.boardPrices[store.boardBody] != null));
+const doorCustom = computed(() => !!(store.boardPrices && store.boardPrices[store.boardDoor] != null));
 
 const cost = computed(() => summary.value.cost);
 const material = computed(() => cost.value.material || 0);
@@ -117,9 +128,9 @@ const shelfLine = computed(() => {
 function quoteText() {
   const s = summary.value;
   const lines = [
-    `柜立方 · 报价单（${store.wall.name}）`,
+    `柜立方 CabiCube · 报价单（${store.wall.name}）`,
     `柜体 ${cabCount.value} 组 ｜ 板件 ${s.pieces} 块（${s.rows} 种规格）｜ 板材 ${s.sheets} 张 ｜ 净面积 ${num(s.area, 2)} ㎡ ｜ 封边 ${num(s.bandM, 1)} m`,
-    `板材类型：柜体 ${s.boardTypes.bodyName} ｜ 柜门 ${s.boardTypes.doorName}（面板贴皮饰面不计价差）`,
+    `板材类型：柜体 ${s.boardTypes.bodyName}（¥${s.boardTypes.bodyUnit}/㎡） ｜ 柜门 ${s.boardTypes.doorName}（¥${s.boardTypes.doorUnit}/㎡）（面板贴皮饰面不计价差）`,
   ];
   if (shelfLine.value) lines.push(`工艺：${shelfLine.value}`);
   lines.push(`材料成本：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}`);
@@ -213,13 +224,27 @@ function openBom() {
       </div>
       <div class="q-board-row">
         <label class="q-board-lbl">柜体板材</label>
-        <el-select v-model="boardBodySel" size="small" class="q-board-sel">
+        <el-select v-model="boardBodySel" size="small" class="q-board-sel q-board-sel--body">
           <el-option v-for="o in boardOptions" :key="o.value" :value="o.value" :label="o.label" />
         </el-select>
+        <label class="q-board-lbl">单价</label>
+        <el-input-number v-model="bodyPrice" :min="1" :max="9999" :step="1" size="small"
+          controls-position="right" class="q-price-in" data-role="board-price-body" />
+        <span class="q-price-unit">元/㎡</span>
+        <button class="q-price-reset" :disabled="!bodyCustom" title="恢复默认单价"
+          data-role="board-price-reset-body" @click="store.resetBoardPrice(store.boardBody)">恢复默认</button>
+      </div>
+      <div class="q-board-row" style="margin-top: 8px">
         <label class="q-board-lbl">柜门板材</label>
-        <el-select v-model="boardDoorSel" size="small" class="q-board-sel">
+        <el-select v-model="boardDoorSel" size="small" class="q-board-sel q-board-sel--door">
           <el-option v-for="o in boardOptions" :key="o.value" :value="o.value" :label="o.label" />
         </el-select>
+        <label class="q-board-lbl">单价</label>
+        <el-input-number v-model="doorPrice" :min="1" :max="9999" :step="1" size="small"
+          controls-position="right" class="q-price-in" data-role="board-price-door" />
+        <span class="q-price-unit">元/㎡</span>
+        <button class="q-price-reset" :disabled="!doorCustom" title="恢复默认单价"
+          data-role="board-price-reset-door" @click="store.resetBoardPrice(store.boardDoor)">恢复默认</button>
       </div>
       <div class="q-note dim">玻璃、镜面、金属拉丝等特殊门板不是板材，按饰面单价单独计价；切换板材后下方明细与报价即时重算。</div>
     </div>
@@ -403,7 +428,22 @@ function openBom() {
 /* 板材选择 */
 .q-board-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .q-board-lbl { font-size: 12px; color: var(--text-2); white-space: nowrap; }
-.q-board-sel { width: 240px; }
+.q-board-sel { width: 220px; }
+.q-price-in { width: 112px; }
+.q-price-unit { font-size: 11px; color: var(--text-3); white-space: nowrap; margin-left: -4px; }
+.q-price-reset {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-2);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.q-price-reset:hover:not(:disabled) { border-color: var(--ink-300); color: var(--text); }
+.q-price-reset:disabled { opacity: 0.42; cursor: default; }
 
 /* 表格 */
 .q-table { border-radius: var(--radius); overflow: hidden; }

@@ -29,7 +29,7 @@ import {
 } from '../core/cabinet.js';
 import { buildBOM, buildParts, summarizeParts, cabinetHardware } from '../core/parts.js';
 import {
-  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT,
+  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices,
 } from '../data/prices.js';
 import {
   snapshot, loadLocal, saveLocal, clearLocal, normalizeProject, parseProjectFile, isFreshMode,
@@ -428,6 +428,8 @@ export const useDesignStore = defineStore('design', {
       /* 板材类型（R2）：柜体 / 柜门基材分开选，计价按基材不按饰面花色 */
       boardBody: BOARD_BODY_DEFAULT,
       boardDoor: BOARD_DOOR_DEFAULT,
+      /* M20：板材单价自定义（按基材 key 覆盖默认价，空对象 = 全用默认价） */
+      boardPrices: {},
       /* 持久化 */
       noPersist: isFreshMode(),
       restored: false,
@@ -447,6 +449,7 @@ export const useDesignStore = defineStore('design', {
       base.defaults = auto.defaults;
       if (BOARD_TYPES[auto.boardBody]) base.boardBody = auto.boardBody;
       if (BOARD_TYPES[auto.boardDoor]) base.boardDoor = auto.boardDoor;
+      base.boardPrices = normalizeBoardPrices(auto.boardPrices);
       base.savedAt = auto.savedAt;
       base.restored = true;
       hydrate(base);
@@ -587,7 +590,9 @@ export const useDesignStore = defineStore('design', {
     /* M9/T4.1：柜体平面 footprint 互相侵入清单
      * kind='crossFace' 才是真问题（跨墙/跨面穿模）；同墙同面的「吊柜压立柜」是正常做法 */
     planInterferences: (state) => roomInterferences(state.canvases[state.currentCanvas]),
-    bom: (state) => buildBOM(state.canvases[state.currentCanvas], { boardBody: state.boardBody, boardDoor: state.boardDoor }),
+    bom: (state) => buildBOM(state.canvases[state.currentCanvas], {
+      boardBody: state.boardBody, boardDoor: state.boardDoor, boardPrices: state.boardPrices,
+    }),
   },
 
   actions: {
@@ -2137,6 +2142,23 @@ export const useDesignStore = defineStore('design', {
       if (which === 'door') this.boardDoor = key;
       this.scheduleAutoSave();
     },
+    /* M20：自定义板材单价（val 为空 / 非法 / 等于默认价 → 清除覆盖回到默认） */
+    setBoardPrice(key, val) {
+      if (!BOARD_TYPES[key]) return;
+      const next = { ...(this.boardPrices || {}) };
+      if (val == null || val === '') delete next[key];
+      else next[key] = val;
+      this.boardPrices = normalizeBoardPrices(next);
+      this.scheduleAutoSave();
+    },
+    resetBoardPrice(key) {
+      if (!BOARD_TYPES[key]) return;
+      if (!this.boardPrices || this.boardPrices[key] == null) return;
+      const next = { ...this.boardPrices };
+      delete next[key];
+      this.boardPrices = next;
+      this.scheduleAutoSave();
+    },
     openHelp() { this.helpVisible = true; },
     closeHelp() { this.helpVisible = false; },
     /* M15 / M16：新弹窗开关 */
@@ -2806,6 +2828,7 @@ export const useDesignStore = defineStore('design', {
         defaults: this.defaults,
         boardBody: this.boardBody,
         boardDoor: this.boardDoor,
+        boardPrices: this.boardPrices,
         canvases: this.canvases,
       });
       if (ok) this.savedAt = Date.now();
@@ -2824,6 +2847,7 @@ export const useDesignStore = defineStore('design', {
       /* M1：导出侧已带板材类型，导入侧必须回写，否则工程文件往返丢板材（旧缺陷） */
       if (data.boardBody && BOARD_TYPES[data.boardBody]) this.boardBody = data.boardBody;
       if (data.boardDoor && BOARD_TYPES[data.boardDoor]) this.boardDoor = data.boardDoor;
+      this.boardPrices = normalizeBoardPrices(data.boardPrices);
       this.selection = { type: 'wall' };
       this.drag = null;
       this.snapLines = [];

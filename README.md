@@ -1,14 +1,21 @@
-# 柜立方 · Guilifang
+<p align="center">
+  <img src="docs/assets/logo-cabicube.jpg" alt="柜立方 CabiCube" width="480">
+</p>
 
-> 在浏览器里把定制柜「搭」出来：2D 平面 + 3D 效果，一键导出带标注尺寸的设计图，交给专业设计师。
+<h1 align="center">柜立方 CabiCube</h1>
 
-**一个纯前端、零后端、可离线单文件运行的定制柜效果设计工具。**
+<p align="center">
+  <strong>在浏览器里把定制柜「搭」出来：2D 平面 + 3D 效果，一键导出带标注尺寸的设计图，交给专业设计师</strong><br>
+  纯前端 · 零后端 · 可离线单文件运行
+</p>
 
-![Vue 3](https://img.shields.io/badge/Vue-3.4-42b883?logo=vue.js&logoColor=white)
-![Three.js](https://img.shields.io/badge/Three.js-r160-000000?logo=three.js&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white)
-![version](https://img.shields.io/badge/version-v4.10-2563EB)
-![offline](https://img.shields.io/badge/offline-single--file-16a34a)
+<p align="center">
+  <img src="https://img.shields.io/badge/Vue-3.4-42b883?logo=vue.js&logoColor=white" alt="Vue 3">
+  <img src="https://img.shields.io/badge/Three.js-r160-000000?logo=three.js&logoColor=white" alt="Three.js">
+  <img src="https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white" alt="Vite">
+  <img src="https://img.shields.io/badge/version-v4.12-2563EB" alt="version">
+  <img src="https://img.shields.io/badge/offline-single--file-16a34a" alt="offline">
+</p>
 
 ---
 
@@ -26,12 +33,12 @@
 |---|---|
 | **快速搭建** | 6 套预置柜体（衣柜 / 橱柜 / 满墙电视柜 / 转角柜 / 屏风柜 / 鞋柜）、10 种柜内布局、6 个整墙场景模板（整面衣柜墙 / 整面橱柜 / 阳台洗衣柜 / 满墙电视柜 / 整面书柜墙 / 整面玄关柜）、一键镜像 |
 | **多墙空间** | 平面图自由画墙，2D / 3D 双视图同步；L 转角与 T 接头自动延伸闭合，斜墙端面斜接；墙厚 60–400 mm 可调；门 / 窗洞口贯穿开洞，3D 带门窗套与玻璃 |
-| **柜体与异形** | 柜体旋转（90° 步进）、双面墙（同一面墙两侧都能放柜）、任意角圆角、四分之一圆弧柜、顶封板 / 踢脚 / 收口 |
+| **柜体与异形** | 柜体旋转（90° 步进）、双面墙（同一面墙两侧都能放柜）、跨格合并门板（2D / 3D 可直接选中）、任意角圆角、四分之一圆弧柜、顶封板 / 踢脚 / 收口 |
 | **样式与效果** | 8 套整体风格一键换装（奶油 / 极简 / 原木 / 轻奢 / 新中式 / 法式 / 日式 / 通透玻璃）、6 种门板造型（平板 / 回字框 / 玻璃框 / 长虹 / 百叶 / 格栅）、3D 视角预设、浅色 / 深色主题 |
 | **3D 直改** | 选中柜体直接拖层板 / 中竖板抓手，松手落库（一次拖动 = 一步撤销）；3D 开门时抽屉同步抽出；2D 立面拖分格线实时改数据 |
 | **功能位系统** | 14 类安装型功能件（水槽 / 灶 / 烟机 / 洗碗机 / 蒸烤箱 / 微波炉 / 消毒柜 / 冰箱 / 洗衣机 / 烘干机 / 台盆…），挂墙可跨柜；台面随柜体自动派生并开孔；非破坏性适配（删掉功能位即还原门板 / 层板）；水电点位表与台面开孔图 |
 | **设计助手** | 方案体检（越墙 / 重叠 / 门宽 / 门高 / 层板跨度 / 挂衣净高 / 功能位净空 / 烟机同轴等十余条规则，点击定位）、新手三步引导 + 示例衣柜墙、平板触控适配 |
-| **交付与报价** | 一键生成自包含「设计师方案包」（平面布置图、参数表、分格明细、按墙面拆分的展开立面、3D 截图、点位表、开孔图）；导出标注立面图 / 三视图 / CSV / JSON / PNG；投影面积、占地、板件净面积三套面积口径；粗估报价 |
+| **交付与报价** | 一键生成自包含「设计师方案包」（平面布置图、参数表、分格明细、按墙面拆分的展开立面、3D 截图、点位表、开孔图）；导出标注立面图 / 三视图 / CSV / JSON / PNG；投影面积、占地、板件净面积三套面积口径；粗估报价，板材单价支持按工程自定义（覆盖默认价，报价 / BOM / 方案包同链路） |
 | **离线单文件** | `npm run build:offline` 产出单个 HTML（约 7 MB），Three.js、模型、加载器按需惰性内联，双击 `file://` 即可运行 |
 
 ## 界面预览
@@ -83,7 +90,7 @@ node qa/_runner.mjs qa/unit-layouts.mjs qa/unit-fixtures.mjs qa/regression40-m20
 node qa/_runner.mjs qa/verify-offline.mjs
 ```
 
-最近一次门禁水位：**47 套 / 1537 PASS / 0 FAIL**（记录于 `AI迭代手册.md`）。
+最近一次门禁水位：**50 套 / 1587 PASS / 0 FAIL**（记录于 `AI迭代手册.md`）。
 `qa/regression.js`、`regression2/3/5~9/11` 为早期遗留脚本（针对已下线的旧 2D 立面），不在门禁内。
 
 ## 目录结构
@@ -95,6 +102,8 @@ src/
                       方案体检、功能位、BOM 与面积、导出、方案包
   components/         2D 画布、3D 场景、图层 / 属性面板、各类弹窗
   data/               预置柜体、布局、场景、风格、门板造型、功能件、材料、价格
+  brand/              品牌资源（CabiCube Logo 的 data URI，供界面与导出复用）
+  assets/             静态图片（Logo 等）
   styles/             设计令牌与全局样式
 qa/                   回归脚本（regression*）、单元测试（unit-*）、统一 runner
 scripts/              构建、离线单文件打包、模型生成 / 优化
