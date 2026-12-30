@@ -9,6 +9,8 @@ import { S, PAD } from './constants.js';
 import { drawCabinetPlain, floorplanViewport } from './render2d.js';
 /* M9：平面几何唯一实现（与 2D 平面图 / 投影面积同源） */
 import { planOutlineWorld, planRectWorld, planWallEdge } from './planGeom.js';
+/* M19：台面开孔图与 2D/3D 用同一套台面派生 / 开孔数据 */
+import { counterRuns, fixtureCutouts } from './fixtures.js';
 /* 工程文件的 schema 版本只有 persist.js 一个真相源：
  * 导出侧硬编码会导致「导出 schema:2 → 再导入被旧迁移逻辑重建 walls」的数据丢失。 */
 import { SCHEMA } from './persist.js';
@@ -929,4 +931,86 @@ export function buildWallFaceSVG(room, view, styleIdx = 0, opts = {}) {
   return buildDesignSheetSVG(view.wall, styleIdx, {
     zoom: 1.6, ...opts, tagOf: (cb) => tags.get(cb.id),
   });
+}
+
+/* =============================================================
+ * M19 / T10：台面开孔图（俯视 · 与台面派生 / 功能位目录同源）
+ *   一段台面一行；自动孔（台上器具）与手挖孔（自留盆/自留灶）都按
+ *   fixtureCutouts 的台面平面坐标画，标注尺寸、距段左端距离与左右余量。
+ *   定位：给设计师 / 台面厂做沟通参考，不是工厂级加工图。
+ * ============================================================= */
+export function buildCounterCutoutSVG(room, opts = {}) {
+  const k = Number(opts.scale) || 0.28;          // mm → px
+  const cabs = (room && room.cabinets) || [];
+  const walls = (room && room.walls) || [];
+  const ML = 108, MT = 76, MR = 44, MB = 60;
+  const ROW_GAP = 78;
+  const escTxt = (v) => String(v == null ? '' : v).replace(/[<>&"]/g, '');
+  const fmt = (v) => (Math.round(v * 10) / 10).toFixed(1);
+
+  /* 每面墙 × 每个安装面 × 每段台面 = 一条带 */
+  const bands = [];
+  walls.forEach((w) => {
+    if (!(w && w.counter && w.counter.on)) return;
+    const sides = [...new Set([1, ...((w.fixtures || []).map((f) => (Number(f && f.side) < 0 ? -1 : 1)))])];
+    sides.forEach((s) => {
+      const runs = counterRuns(w, cabs, s);
+      if (!runs.length) return;
+      const cuts = fixtureCutouts(w, cabs).filter((c) => (Number(c.side) < 0 ? -1 : 1) === s);
+      const minX = Math.min(...runs.map((r) => r.x1));
+      const maxX = Math.max(...runs.map((r) => r.x2));
+      const maxD = Math.max(...runs.map((r) => r.depth), 620);
+      bands.push({ wall: w, side: s, runs, cuts, minX, maxX, maxD });
+    });
+  });
+
+  const contentW = Math.max(560, ...bands.map((b) => (b.maxX - b.minX) * k + 40));
+  const vbW = Math.round(ML + contentW + MR);
+  const bandH = (b) => b.maxD * k + 62;
+  const vbH = Math.round(MT + bands.reduce((a, b) => a + bandH(b) + ROW_GAP, 0) + MB);
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
+  s += `<style>text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}</style>`;
+  s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="#ffffff"/>`;
+  s += `<text x="${ML}" y="24" font-size="12" fill="${INK}" font-weight="700">${escTxt(opts.title || '台面开孔图')}</text>`;
+  s += `<text x="${ML}" y="40" font-size="8.5" fill="#9aa0a8">俯视：上边贴墙，下边为前口 ｜ 自动孔随器具派生、手挖孔为自留盆/自留灶 ｜ 单位 mm ｜ 仅供沟通，最终以现场复尺为准</text>`;
+
+  if (!bands.length) {
+    s += `<text x="${ML}" y="${MT + 26}" font-size="11" fill="${INK2}">当前空间没有开启台面（或没有贴地的地柜），无开孔图。</text>`;
+    s += `</svg>`;
+    return s;
+  }
+
+  let cy = MT;
+  bands.forEach((b) => {
+    const X = (mm) => ML + (mm - b.minX) * k;
+    const wname = escTxt(b.wall.name || b.wall.id);
+    s += `<text x="${ML}" y="${cy + 12}" font-size="10.5" fill="${INK}" font-weight="700" data-counter-wall="${escTxt(b.wall.id)}">${wname} · ${b.side < 0 ? '背面' : '正面'} · ${b.runs.length} 段台面 · ${b.cuts.length} 个孔</text>`;
+    const top = cy + 22;
+    s += `<text x="${ML - 8}" y="${top + 8}" font-size="8" fill="#9aa0a8" text-anchor="end">贴墙</text>`;
+    b.runs.forEach((r, i) => {
+      const x = X(r.x1), y = top, ww = (r.x2 - r.x1) * k, hh = r.depth * k;
+      s += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(ww)}" height="${fmt(hh)}" fill="#f2f5f9" stroke="${INK}" stroke-width="1" data-counter-run="${i + 1}" data-counter-side="${b.side}"/>`;
+      /* 段长与完成面离地高标注 */
+      s += `<text x="${fmt(x + 4)}" y="${fmt(y + hh + 13)}" font-size="9" fill="${INK2}">段 ${i + 1}：${Math.round(r.x2 - r.x1)} × ${Math.round(r.depth)} ｜ 台面离地 ${Math.round((b.wall.height || 0) - r.topY)}</text>`;
+      s += dimH(x, x + ww, y + hh + 26, `${Math.round(r.x2 - r.x1)}`, INK2);
+      s += `<line x1="${fmt(x)}" y1="${fmt(y + hh + 3)}" x2="${fmt(x + ww)}" y2="${fmt(y + hh + 3)}" stroke="${SOFT}" stroke-width="0.4" stroke-dasharray="3 3"/>`;
+    });
+    /* 开孔：实线圆角矩形 + 尺寸 / 距段左 / 左右余量 */
+    b.cuts.forEach((c, i) => {
+      const run = b.runs.find((r) => c.x + c.w / 2 >= r.x1 - 1 && c.x + c.w / 2 <= r.x2 + 1) || b.runs[0];
+      const x = X(c.x), y = top + c.y * k, ww = c.w * k, hh = c.h * k;
+      const rr = Math.min(c.r || 0, c.w / 2, c.h / 2) * k;
+      s += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(ww)}" height="${fmt(hh)}" rx="${fmt(rr)}" fill="#ffffff" stroke="#c0392b" stroke-width="1.4" data-cutout="${i + 1}" data-cut-src="${escTxt(c.src)}"/>`;
+      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y + hh / 2 - 2)}" font-size="8.5" fill="#c0392b" text-anchor="middle" font-weight="700">${Math.round(c.w)}×${Math.round(c.h)}</text>`;
+      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y + hh / 2 + 10)}" font-size="7.5" fill="${INK2}" text-anchor="middle">${escTxt(c.name || c.label || '自留孔')}</text>`;
+      const fromLeft = Math.round(c.x - run.x1);
+      const margin = c.runX1 != null
+        ? Math.round(Math.min(c.x - c.runX1, c.runX2 - c.x - c.w)) : null;
+      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y - 5)}" font-size="8" fill="${INK2}" text-anchor="middle">距段左 ${fromLeft}${margin != null ? ` ｜ 余量 ${margin}` : ''}${c.r ? ` ｜ R${Math.round(c.r)}` : ''}</text>`;
+    });
+    cy += bandH(b) + ROW_GAP;
+  });
+  s += `<text x="12" y="${vbH - 14}" font-size="8" fill="#9aa0a8">红色实线 = 需开孔（含圆角 R）｜ 灰色虚线 = 台面前口 ｜ 台面段由贴地地柜实时派生</text>`;
+  s += `</svg>`;
+  return s;
 }

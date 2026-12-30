@@ -11,6 +11,9 @@
  * 约定：单元格坐标相对柜身左上角，y 向下（与 cabinet.js / 2D 立面一致）。
  * ============================================================= */
 import { MIN_CELL } from './cabinet.js';
+/* M19：场景附带「台面参数 + 功能位」的唯一生成入口（纯函数） */
+import { makeFixture, clampFixture } from './fixtures.js';
+import { COUNTER_DEFAULT } from '../data/fixtures.js';
 
 /* ---------- ① 柜内布局模板 ----------
  * def：{ id, name, desc, mat?, rows: [[高度占比, 类型, 可选覆盖], …], wide?: [列…], wideMin? }
@@ -58,7 +61,21 @@ export const LAYOUTS = [
 ];
 
 export const LAYOUT_BY_ID = new Map(LAYOUTS.map((l) => [l.id, l]));
-export function layoutById(id) { return LAYOUT_BY_ID.get(id) || null; }
+
+/* M19：场景专用布局（不进右栏「柜内布局」按钮，LAYOUTS 恒为 10 个）。
+ * 功能位场景各跨按设备净空定宽，宽跨会天然变成对开门、窄跨仍是单开门，
+ * 同排把手就乱了；这里显式锁 leaves=1 / 统一把手档位，守住 M14 对齐口径。 */
+const SCENE_LAYOUTS = [
+  { id: 'kitchen-fx', name: '功能地柜', desc: '双抽屉 + 单开门（功能位场景）',
+    rows: [[0.16, 'drawer'], [0.16, 'drawer'], [0.68, 'door', { leaves: 1, handle: 'dot' }]] },
+  { id: 'top-fx', name: '功能吊柜', desc: '整格单开门 + 圆点拉手（功能位场景）',
+    rows: [[1, 'door', { leaves: 1, handle: 'dot' }]] },
+];
+const SCENE_LAYOUT_BY_ID = new Map(SCENE_LAYOUTS.map((l) => [l.id, l]));
+export function layoutById(id) {
+  return LAYOUT_BY_ID.get(id) || SCENE_LAYOUT_BY_ID.get(id) || null;
+}
+export function isSceneLayout(id) { return SCENE_LAYOUT_BY_ID.has(id); }
 
 /* 按列定义生成单元格；任一格 < MIN_CELL 直接判失败（返回 null） */
 function buildCellsFromCols(ow, oh, cols, opts) {
@@ -88,7 +105,12 @@ function buildCellsFromCols(ow, oh, cols, opts) {
         ? (opts.hinge === 'right' ? 'right' : 'left')
         : (ci === 0 ? 'left' : ci === m - 1 ? 'right' : 'left');
       const c = { x: x0, y: y0, w, h, type, mat: extra.mat || opts.mat || 'cream' };
-      if (type === 'door') c.hinge = hinge;
+      if (extra.handle) c.handle = extra.handle;
+      if (type === 'door') {
+        c.hinge = hinge;
+        /* M19 场景专用布局可显式锁扇数与把手档位，避免跨宽不同导致同排混用 */
+        if (extra.leaves != null) c.leaves = extra.leaves === 2 ? 2 : 1;
+      }
       out.push(c);
       y0 = y1;
     }
@@ -153,6 +175,139 @@ function splitBays(W, target, minW, maxN) {
   return out;
 }
 
+/* =============================================================
+ * M19 / T9：带台面与功能位的场景方案（纯函数）
+ * 返回 { bays, counter, fixtures }：bays 仍走原 applyScene 的柜体生成链，
+ * counter / fixtures 由 applyScene 追加到墙段上，实现「一键出整墙」。
+ * 功能位坐标与柜体同为墙立面坐标（x 从墙左、y 从墙顶向下），mm。
+ * ============================================================= */
+const planWall = (W, H) => ({ id: 'scene-wall', name: '场景墙', length: W, height: H });
+const planFx = (wall, kind, id, opts = {}) => makeFixture(wall, kind, { id, ...opts });
+
+/** 按配方权重把 W 分摊成若干跨（每跨吃取整误差，首尾贴墙） */
+function weightedBays(W, recipe) {
+  const total = recipe.reduce((a, r) => a + r.w, 0);
+  let acc = 0;
+  return recipe.map((r, i) => {
+    const x = Math.round((W * acc) / total);
+    acc += r.w;
+    const x2 = i === recipe.length - 1 ? W : Math.round((W * acc) / total);
+    return { x, w: x2 - x, role: r.k, label: r.name };
+  });
+}
+
+/** 厨房配方（P0 固定版；P1 开放勾选） */
+function kitchenRecipe(W) {
+  if (W < 2400) return [
+    { k: 'fridge', w: 650, name: '冰箱位' },
+    { k: 'sink', w: 800, name: '水槽柜' },
+    { k: 'hob', w: 900, name: '灶柜' },
+  ];
+  if (W < 3200) return [
+    { k: 'sink', w: 800, name: '水槽柜' },
+    { k: 'prep', w: 600, name: '备餐柜' },
+    { k: 'hob', w: 900, name: '灶柜' },
+    { k: 'dish', w: 600, name: '洗碗机位' },
+  ];
+  return [
+    { k: 'fridge', w: 650, name: '冰箱位' },
+    { k: 'sink', w: 900, name: '水槽柜' },
+    { k: 'prep', w: 600, name: '备餐柜' },
+    { k: 'hob', w: 900, name: '灶柜' },
+    { k: 'dish', w: 600, name: '洗碗机位' },
+    { k: 'tall', w: 600, name: '电器高柜位' },
+  ];
+}
+
+const KITCHEN_BASE_H = 820;
+const KITCHEN_TOP_H = 700;
+const COUNTER_THICK = 20;
+/* 台面完成面离地 = 820 + 20 = 840；吊柜底距台面 700 → 吊柜顶 y = H − 2240 */
+const KITCHEN_TOP_Y = (H) => H - (KITCHEN_BASE_H + COUNTER_THICK + 700 + KITCHEN_TOP_H);
+const KITCHEN_COUNTER_Y = (H) => H - KITCHEN_BASE_H - COUNTER_THICK;
+
+export function buildKitchenScene(W, H) {
+  const empty = { bays: null, counter: null, fixtures: [] };
+  if (W < 1800 || H < 2240) return empty;
+  const recipe = kitchenRecipe(W);
+  const spans = weightedBays(W, recipe);
+  if (spans.some((s) => s.w < 420)) return empty;
+  const wall = planWall(W, H);
+  const counterY = KITCHEN_COUNTER_Y(H);
+  const topY = KITCHEN_TOP_Y(H);
+  const centerOf = (role) => {
+    const s = spans.find((b) => b.role === role);
+    return s ? s.x + s.w / 2 : null;
+  };
+  const hobCx = centerOf('hob') != null ? centerOf('hob') : W / 2;
+  const hoodX = Math.round(hobCx - 450);
+
+  const bays = [];
+  spans.forEach((s, i) => {
+    const hinge = i % 2 ? 'right' : 'left';
+    bays.push({ x: s.x, w: s.w, name: '地柜', layout: 'kitchen-fx', role: s.role,
+      y: H - KITCHEN_BASE_H, h: KITCHEN_BASE_H, d: 600, bottom: 100, top: 0, hinge });
+    /* 烟机覆盖区间的吊柜留空（烟机机体进入） */
+    const overlap = Math.min(s.x + s.w, hoodX + 900) - Math.max(s.x, hoodX);
+    bays.push({ x: s.x, w: s.w, name: '吊柜', layout: overlap > 100 ? 'open' : 'top-fx', role: s.role,
+      y: topY, h: KITCHEN_TOP_H, d: 350, bottom: 0, top: 0, hinge });
+  });
+
+  const fixtures = [];
+  const add = (kind, opts) => fixtures.push(planFx(wall, kind, 'fx' + (fixtures.length + 1), opts));
+  const sinkSpan = spans.find((s) => s.role === 'sink');
+  if (sinkSpan) add('sink', { x: Math.round(sinkSpan.x + (sinkSpan.w - 800) / 2), y: counterY, w: 800, h: 650 });
+  add('hob', { x: Math.round(hobCx - 375), y: counterY, w: 750, h: 0 });
+  add('hood-wall', { x: hoodX, y: counterY - 700 - 570, w: 900, h: 570 });
+  const dishSpan = spans.find((s) => s.role === 'dish');
+  if (dishSpan) add('dishwasher', { x: Math.round(dishSpan.x + (dishSpan.w - 600) / 2), y: H - 780, w: 600, h: 780 });
+  const fridgeSpan = spans.find((s) => s.role === 'fridge');
+  if (fridgeSpan) {
+    const fw = Math.min(700, fridgeSpan.w);
+    add('fridge-free', { x: Math.round(fridgeSpan.x + (fridgeSpan.w - fw) / 2), y: H - 1850, w: fw, h: 1850 });
+  }
+  return { bays, counter: { ...COUNTER_DEFAULT, on: true, thick: COUNTER_THICK }, fixtures };
+}
+
+const LAUNDRY_TOP_H = 700;
+const LAUNDRY_COUNTER_Y = (H) => H - 900;   // 阳台台面完成面 900
+const LAUNDRY_BASE_H = 880;
+
+export function buildLaundryScene(W, H) {
+  const empty = { bays: null, counter: null, fixtures: [] };
+  if (W < 1200 || H < 2000) return empty;
+  const spans = splitBays(W, 600, 420, 4);
+  if (!spans) return empty;
+  const wall = planWall(W, H);
+  const counterY = LAUNDRY_COUNTER_Y(H);
+  const baseY = H - LAUNDRY_BASE_H;   // 柜身顶 = 台面底 = counterY + 20
+  const bays = [];
+  spans.forEach((s, i) => {
+    const hinge = i % 2 ? 'right' : 'left';
+    const name = i === 0 ? '洗手台柜' : (i === 1 ? '洗衣机位' : '收纳柜');
+    bays.push({ x: s.x, w: s.w, name, layout: i === 1 ? 'open' : 'door', role: i === 0 ? 'basin' : (i === 1 ? 'washer' : 'store'),
+      y: baseY, h: LAUNDRY_BASE_H, d: 650, bottom: 100, top: 0, hinge });
+  });
+  if (H >= 2200) {
+    const topY = counterY - 650 - LAUNDRY_TOP_H;
+    if (topY >= 0) {
+      spans.forEach((s, i) => {
+        bays.push({ x: s.x, w: s.w, name: '吊柜', layout: 'door', role: 'top',
+          y: topY, h: LAUNDRY_TOP_H, d: 350, bottom: 0, top: 0, hinge: i % 2 ? 'right' : 'left' });
+      });
+    }
+  }
+  const fixtures = [];
+  const add = (kind, opts) => fixtures.push(planFx(wall, kind, 'fx' + (fixtures.length + 1), opts));
+  const b0 = spans[0];
+  add('basin', { x: Math.round(b0.x + (b0.w - 600) / 2), y: counterY, w: 600, h: 600 });
+  if (spans[1]) {
+    const b1 = spans[1];
+    add('washer', { x: Math.round(b1.x + (b1.w - 650) / 2), y: H - 900, w: 650, h: 900 });
+  }
+  return { bays, counter: { ...COUNTER_DEFAULT, on: true, thick: COUNTER_THICK, back: 20 }, fixtures };
+}
+
 export const SCENES = [
   {
     id: 'wardrobe-wall', name: '整面衣柜墙', desc: '通高衣柜 / 挂衣 / 叠放交替排满', mat: 'cream',
@@ -176,22 +331,14 @@ export const SCENES = [
     },
   },
   {
-    id: 'kitchen-wall', name: '整面橱柜', desc: '地柜 + 吊柜，中间留操作台', mat: 'oak',
-    build(W, H) {
-      if (W < 800 || H < 1800) return null;
-      const baseH = 820;
-      const topH = 700;
-      if (H - baseH - topH < 450) return null;
-      const bays = splitBays(W, 600, 420, 8);
-      if (!bays) return null;
-      const out = [];
-      bays.forEach((b, i) => {
-        const hinge = i % 2 ? 'right' : 'left';
-        out.push({ ...b, name: '地柜', layout: 'kitchen', y: H - baseH, h: baseH, d: 600, bottom: 100, top: 0, hinge });
-        out.push({ ...b, name: '吊柜', layout: 'door', y: 0, h: topH, d: 350, bottom: 0, top: 0, hinge });
-      });
-      return out;
-    },
+    id: 'kitchen-wall', name: '整面橱柜', desc: '地柜 + 台面 + 水槽/灶/烟机/洗碗机 + 吊柜（M19）', mat: 'oak',
+    build(W, H) { return buildKitchenScene(W, H).bays; },
+    plan(W, H) { return buildKitchenScene(W, H); },
+  },
+  {
+    id: 'balcony-laundry', name: '阳台洗衣柜', desc: '洗手台 + 洗衣机位 + 连续台面 + 吊柜（M19）', mat: 'cream',
+    build(W, H) { return buildLaundryScene(W, H).bays; },
+    plan(W, H) { return buildLaundryScene(W, H); },
   },
   {
     id: 'tv-wall', name: '满墙电视柜', desc: '上吊柜 + 下地柜，中间留电视位', mat: 'grey',
@@ -275,4 +422,22 @@ export function buildSceneBays(sceneId, W, H) {
   if (!sc || w <= 0 || h <= 0) return null;
   const bays = sc.build(w, h);
   return Array.isArray(bays) && bays.length ? bays : null;
+}
+
+/**
+ * 场景完整方案（M19）：柜体 bays + 台面参数 + 功能位。
+ * 旧场景（无 plan）返回 { bays, counter:null, fixtures:[] }，行为完全一致。
+ */
+export function buildScenePlan(sceneId, W, H) {
+  const sc = sceneById(sceneId);
+  const w = Math.round(Number(W) || 0);
+  const h = Math.round(Number(H) || 0);
+  if (!sc || w <= 0 || h <= 0) return null;
+  if (typeof sc.plan === 'function') {
+    const p = sc.plan(w, h);
+    if (!p || !Array.isArray(p.bays) || !p.bays.length) return null;
+    return { bays: p.bays, counter: p.counter || null, fixtures: Array.isArray(p.fixtures) ? p.fixtures : [] };
+  }
+  const bays = buildSceneBays(sceneId, w, h);
+  return bays ? { bays, counter: null, fixtures: [] } : null;
 }

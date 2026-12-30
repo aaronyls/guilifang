@@ -14,10 +14,10 @@
 | 产品 | 柜立方 · 定制柜效果设计工具（纯前端、离线单文件、file:// 双击即用） |
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
-| 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈7.07MB，文件名不可变） |
-| 当前版本 | v4.8 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** + **M15 样式效果（R3：门板造型库 / 一键换装 / 3D 视角预设）** + **M16 设计助手（R4：方案体检 / 新手引导 / 平板触控）** + **M17 界面视觉升级（Architectural Studio 设计语言 / 玻璃浮层 / 自适应顶栏 / 3D 渐变棚景）** + **M18 墙体厚度自定义（60–400）+ 门窗洞口（门/窗贯穿开洞、平面符号与沿墙拖动、3D 门窗套与玻璃、导出与持久化、体检挡洞口）** |
-| 验证水位 | 在线 **1350 PASS / 0 FAIL**（42 套）= 1253（v4.7 基线）+ **38（r37 M18）** + **55（unit-openings）** + **4（unit-checks 洞口遮挡）**；离线 **23 PASS / 0 FAIL**、构建自检 15 项；离线包 **7,072,401 B**（sha256 `1fd56ab2…`） |
-| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）** → **M15（R3 门板造型库 / 一键换装 / 视角预设）** → **M16（R4 方案体检 / 新手引导 / 平板触控）** → **M17（界面视觉升级 v4.7，2026-12-28）** → **M18（墙厚自定义 + 门窗洞口 v4.8，2026-12-28）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§30） |
+| 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈7.14MB，文件名不可变） |
+| 当前版本 | v4.8 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** + **M15 样式效果（R3：门板造型库 / 一键换装 / 3D 视角预设）** + **M16 设计助手（R4：方案体检 / 新手引导 / 平板触控）** + **M17 界面视觉升级（Architectural Studio 设计语言 / 玻璃浮层 / 自适应顶栏 / 3D 渐变棚景）** + **M18 墙体厚度自定义（60–400）+ 门窗洞口（门/窗贯穿开洞、平面符号与沿墙拖动、3D 门窗套与玻璃、导出与持久化、体检挡洞口）** + **M19 功能位系统 P0（功能件目录 / 挂墙功能位 / 台面实时派生与开孔 / 非破坏性 drops / 3D 带孔台面 / 6 条体检 / 场景升级 / 点位表与开孔图 / 报价参考项）** + **M20 界面三修（分层弹窗按钮单行 / 开放格宽高直改联动柜体 / 3D 拖层板实时读数）** |
+| 验证水位 | 在线 **1537 PASS / 0 FAIL**（47 套）= 1516（M19 + UI 收口）+ **21（r40 M20）**；离线 **23 + 8 PASS / 0 FAIL**、构建自检 15 项；离线包 **7,137,718 B**（sha256 `da9af374…`） |
+| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）** → **M15（R3 门板造型库 / 一键换装 / 视角预设）** → **M16（R4 方案体检 / 新手引导 / 平板触控）** → **M17（界面视觉升级 v4.7，2026-12-28）** → **M18（墙厚自定义 + 门窗洞口 v4.8，2026-12-28）** → **M19（功能位系统 P0 v4.9，2026-12-29）** → **M20（界面三修 v4.10，2026-12-30）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§30；M19 方案见 `docs/定制柜功能位系统-研究与实施计划.md`） |
 
 ---
 
@@ -26,6 +26,7 @@
 - **核心价值**：搭建效率（场景预设/布局生成）+ 图纸交付（带标注立面图 → 交设计师）。
 - **报价只做粗估**，不是核心价值，不再深化。
 - **明确砍掉/延后**：排料优化、铰链建模、五金/滑轨选型、开料单精细化、工厂级施工图册。**不做 CAD 级精度、不做任意多边形柜编辑器。**
+- **界面文案铁律（2026-12-30 用户定，后续所有功能默认遵守）**：功能说明、使用提示、取值范围解释、免责声明一律收进 `src/components/HelpModal.vue` 的「使用说明」，**不在界面直接展示**；界面只留字段、数值、状态与交互控件（必要提示可用 `title` 悬停）。除非用户特别说明，不要新增 `.hint` / `.dc-tip` 说明块、说明性 badge 或卡片副标题描述。删除界面说明时**必须同步补进使用说明**，保证信息不丢。守门用例：`qa/regression39-ui.mjs`（U1 / U4）。
 
 ---
 
@@ -317,6 +318,26 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - ⚠️ **改 3D 墙体不要绕开 `openingPieces`**：没洞口时它返回原 quad 一整块（M11/M12 几何零变化，r32/r33 全绿的前提）；有洞口时端头块必须保留裁剪后的 quad，不能全换成方盒子（斜接端头会露缝）。
 
 
+### 4.10 功能位系统（M19 / v4.9）
+
+- **五层模型**：① 功能件目录 `src/data/fixtures.js`（14 件，含冰箱/洗衣机/水槽/灶/烟机/洗碗机/蒸烤箱/微波炉/消毒柜/台盆；面板/机体/净空/开孔/水电点位/散热/扣减规则单一真相源）→ ② 台面与开孔 `src/core/fixtures.js`（`wall.counter` 参数 + `wall.cutouts` 手挖孔，派生 `counterRuns` / `fixtureCutouts`）→ ③ 功能位实例 `wall.fixtures[]`（**挂墙**、可跨柜、`side=±1`）→ ④ 柜体非破坏性适配 `fixtureDrops`（读时派生，不改 `cells`/`panels`）→ ⑤ 体检 / 点位表 / 开孔图 / 报价参考项。
+- **挂墙坐标**：`x` 从墙左端、`y` 从墙顶向下（mm），离地高 = `wall.height − (y + h)`；台面平面 `x` 沿墙、`y` 沿进深（从墙内表面指向观众）。SCHEMA 仍为 3，`normalizeWall` 补 `counter/cutouts/fixtures`，`COUNTER_DEFAULT.on=false` → 旧工程零变化。
+- **台面实时派生**：同面、同侧、贴地、顶高一致（±5）且间隙 ≤30 的地柜合并成一段；顶高不同自动分段（高低台）。台面不是可拖对象，只存参数；3D 用 `THREE.Shape.holes + ExtrudeGeometry` 一次挤出带孔台面（不引 CSG / 不加 GLB）；功能位用程序化简模。
+- **非破坏性 drops**：`fixtureDrops(cb, wall)` 返回 `cells/panels/shelves/dividers/hideParts/decorDoors/extras/hits`，`buildParts(cb,{wall})` / `cabinetHardware(cb,{wall})` / `Canvas3D` / `drawCabinet` 都消费同一份；删功能位即恢复门板/抽面/层板/底板。⚠️ 跨柜功能位会「擦到」邻柜，找宿主柜要取覆盖宽度最大的那个，不要用 `find` 第一个命中。
+- **场景专用隐藏布局**：`SCENE_LAYOUTS`（`kitchen-fx` / `top-fx`）经 `layoutById` 回落解析，**不进右栏「柜内布局」按钮**（`LAYOUTS` 恒 10 个）。功能位场景各跨按设备净空定宽，必须显式锁 `leaves:1` + `handle:'dot'`，否则同排混用单开门/对开门、把手档位不齐，破 M14 对齐规则。
+- **场景 / 落位**：`buildScenePlan(sceneId,W,H)` → `{bays,counter,fixtures}`，`applyScene` 同一 commit 落库。`kitchen-wall` 升级为地柜 + 台面 + 5 类功能位 + 吊柜（吊柜顶 `y=H−2240`，即台面完成面上方 700 净空），新增 `balcony-laundry`。⚠️ `applyScene` 的 `findFreePosFor` 必须 `{preferBottom:true}`，否则柜体组不贴墙顶时会被整体上移、地柜悬空（旧场景 `bh=墙高`，结果不变）。
+- **交付 / 报价**：`designerPack` 增「功能位与水电点位表」+ 内嵌台面开孔图（`exporters.buildCounterCutoutSVG`）；`ExportModal` 增「台面开孔图 PNG」与「功能位与水电点位表 CSV」；`QuoteModal` 把 `bom.counter.items` 列为**参考项（不计入板材 ×2.2 主报价）**。
+- **体检**：`checks.js` 6 条 `fx-*` 规则（净宽 / 净高 / 净深 / 烟机同轴 / 洗碗机距水槽 ≤3m / 灶下禁装电器），`CheckModal.goto` 可定位功能位。
+
+### 4.11 开放格直改 / 拖层板实时读数 / 分层弹窗按钮（M20 / v4.10）
+
+- **开放格宽高直改**：右栏单元格面板（`selType === 'board'`）的「宽 / 高」对开放格启用 `DimInput`，门板/抽屉格仍只读；`data-role="cell-size"` 是测试锚点。
+  - store 新增 `resizeCell(cellIndex, key, value)`：贴柜身外轮廓（`body.ow/oh`）的格 → 走 `dragCellEdge → dragCabinetEdge` 联动改柜体 `w/h`（**左上角锚定：宽向右长、高向下长**，与 `setCabinetSize` 同口径）；内部格 → 只挪分隔线。贴墙/重叠被拒时 `_undo.pop()` + 保留原值。
+  - `DimInput` 聚焦期间不吃外部 prop 更新 → 输入被夹取/拒绝后要 `nextTick` 递增 `:key`（`boardSizeKey`）强制回显真实值，否则框里留着用户输的越界数字。
+- **3D 拖层板实时读数**：`Canvas3D.moveDivDrag` 每次移动调 `store.previewDividerPos(id, want)`（只改 `selection.pos` 显示值，**不动 `cells`**）；松手 `endDivDrag` 才 `commit + dragDivider`。右栏「位置」是 `el-input-number :model-value="store.selection.pos"`，天然跟着刷新。2D 拖层板本来就走 `dragDivider` 实时改数据+选区。
+- **分层弹窗快捷按钮**：`.quick button` 加 `white-space: nowrap; flex: 0 0 auto; line-height: 1; display: inline-flex`，`.quick` `flex-shrink: 0`，避免 380px 弹窗里把「2 份」折成两行。测试读 `getBoundingClientRect().height === 28` 与 `scrollHeight <= clientHeight`。
+- 回归：`qa/regression40-m20.mjs`（21 条：G1 弹窗按钮 / G2 开放格改宽高+撤销+内部格+外轮廓格+门板只读+越界回显 / G3 3D 拖层板中途读数+松手落库）。
+
 ---
 
 ## 5. 唯一交付物与构建守门
@@ -337,6 +358,8 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **门禁合计 933**（27 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 31（r25 墙体几何）+ 26（r26 柜体旋转）+ 29（r27 双面墙 / 四分之一圆弧 / 2D 立面下线）+ 25（r28 画墙 / T 型接头 + 两点距离）+ **21（r29 端面贴侧面 / 角度吸附）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`87）+ 36（`unit-frame3d`）+ **40（`unit-walljoint` 延展 + 拉直）** + 39（`unit-cabrot`）；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
 - **专项清单**：`regression25-m4`（31：端面延展 60 / 共线不延展 / 拖拽实时伸缩与尺寸 / 3D 墙长墙厚 / 竖向拖动方向 / 新墙同空间）、`regression28-m7`（25：L 角贴合 / 画墙开关 / 草稿预览 / 从墙上任意位置起笔 / 从外部接到墙中段 / 拖端点吸附到中线 / T 型标注两点距离 / 3D 无墙柱）、`regression29-m8`（21：L 角无缺口 / T 墙延展 / 3D 墙身同步 / 拖起点与终点拉直 / 共线校准 / 画墙草稿拉直）、`unit-walljoint`（40：接头判定 / 延展量 / T 型与偏心 T / 共线 / 容差 / 不同墙厚 / 三墙共点 / 短墙保护 / 吸附 / 脏数据 / `straightenOntoWall`）、`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（87：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~9`/`11`）：仍在跑 **v3.7 已下线的 2D 立面**，因此会红（click 超时 / 立面断言），**不在门禁内**，不要为它们改业务代码。
+- **M20 门禁 = 47 套 / 1537 PASS**：31 非 legacy `regression*` + 16 `unit-*`（新增 `regression40-m20.mjs` 守分层弹窗 / 开放格宽高直改 / 3D 拖层板实时读数）。一键命令：
+  `FILES=$(ls qa/regression*.js qa/regression*.mjs qa/unit-*.mjs | grep -vE "qa/regression(\.js|2\.js|3\.js|5\.js|6\.js|7\.js|8\.js|9\.js|11\.js)$" | sort -V) && node qa/_runner.mjs $FILES`（需 5183/5193 dev server；禁止用 `--all`，它会把 legacy 脚本也算进来）。
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
 - 离线包校验：`node qa/_runner.mjs qa/verify-offline.mjs`（打开 `dist/*.html` 的 file://，不需要 dev server）。
@@ -571,6 +594,22 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 - 3D 改分格走「抓手」：`Canvas3D` 的 divRoot 层（不进 group，不触发整场重建），
   位置用 `cabPlanToWall + toWorld` 换算（旋转柜/墙背面通用），拖动量用「屏幕位移投影到轴向」算；
   **松手才写数据**（一次 commit），拖动中只移动抓手 + 半透明预览板
+- **M19 功能位系统 P0（v4.9，2026-12-29，详见 §4.10）**：14 件功能件目录 + 挂墙功能位 + 台面实时派生 +
+  自动/手挖开孔 + 非破坏性 `fixtureDrops` + 3D 带孔台面与简模 + 6 条 `fx-*` 体检 +
+  `kitchen-wall` 升级 / `balcony-laundry` 新场景 + 点位表 / 开孔图 / 报价参考项 + 导出两项 + 持久化。
+  新增 `qa/unit-fixtures.mjs`(80)、`qa/unit-checks-fx.mjs`(33)、`qa/regression38-m19.mjs`(32)；
+  `unit-layouts`(35) / `unit-handle-align`(12) / `regression33-m13`(41) 同步到 M19 场景口径。
+  ⚠️ 门禁抓到并修掉两个真 bug：`applyScene` 未 `preferBottom` 导致功能位场景地柜悬空；
+  `render2d.js` 漏导入 `fixtureDrops` 导致 2D 立面整块不渲染（Vue computed 抛错后保留旧值，表现为「画布为空」）。
+- **界面收口（2026-12-30，见 §1 界面文案铁律）**：右栏 `.hint` / `.dc-tip` / 说明性 badge 与卡片副标题全删，
+  信息同步进 `HelpModal.vue`（新增「功能位与台面」章节 + 墙面尺寸 / 柜体旋转 / 陈设深度 / 预置模块条目）；
+  底部标签栏改一行 `nowrap + overflow-x:auto`，鼠标拖拽（window 级监听，**不要 setPointerCapture**，
+  否则 Chrome 把 click 派给容器、标签点不动）与滚轮横向映射；`.part.bottom` 34% / min-height 196px，
+  功能件分类一行、卡片区独立滚动，默认可见 4 张卡。新增 `qa/regression39-ui.mjs`(19)。
+- **三处界面修复（M20，2026-12-30，见 §4.11）**：① 分层设置快捷按钮单行不换行（`nowrap + flex:0 0 auto`）；
+  ② 开放格宽高可手改（`store.resizeCell`：贴外轮廓联动柜体 w/h，内部格只挪分隔线；门板格仍只读；
+  越界被拒后输入框回显真实值）；③ 3D 拖层板中途 `previewDividerPos` 实时更新右栏「位置」，松手才落库。
+  新增 `qa/regression40-m20.mjs`(21)。
 
 【改代码后的验证（必做）】
 1. 语法：node --check 改动的 .js/.mjs

@@ -23,6 +23,8 @@ const visible = computed({
 });
 
 const summary = computed(() => store.bom.summary);
+/* M19：台面 / 挡水 / 开孔加工费是「参考项」，与板材 ×2.2 的主报价口径分离 */
+const reference = computed(() => store.bom.counter || { on: false, items: [], total: 0 });
 
 const money = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
 const num = (n, d = 0) => Number(n || 0).toFixed(d);
@@ -123,7 +125,10 @@ function quoteText() {
   lines.push(`材料成本：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}`);
   lines.push(`预估报价：${money(s.cost.total)}（材料 × ${s.cost.factor}，含开料加工 / 封边人工 / 运输 / 利润）`);
   lines.push(`折合：投影面积 ${money(perProj.value)}/㎡（投影 ${num(projArea.value, 2)} ㎡） ｜ 板件净面积 ${money(perNet.value)}/㎡`);
-  lines.push('注：不含台面、五金升级、现场安装与运输上楼，实际以工厂复尺报价为准。');
+  if (reference.value.items.length) {
+    lines.push(`参考项（不计入报价）：${reference.value.items.map((it) => `${it.label} ${it.qty}${it.unit} ${money(it.amount)}`).join(' ＋ ')} ＝ ${money(reference.value.total)}`);
+  }
+  lines.push('注：台面 / 后挡水 / 开孔加工费仅列为参考项，不参与材料 × 系数公式；不含五金升级、现场安装与运输上楼，实际以工厂复尺及台面厂报价为准。');
   return lines.join('\n');
 }
 
@@ -275,6 +280,28 @@ function openBom() {
         <span class="q-sum-op">× {{ cost.factor }}</span>
         <span class="q-sum-total">预估报价 <b>{{ money(cost.total) }}</b></span>
       </div>
+    </div>
+
+    <!-- M19：参考项（台面 / 挡水 / 开孔加工），只列示、不进主报价 -->
+    <div class="q-block" v-if="reference.items.length" data-role="counter-reference">
+      <div class="q-block-hd">
+        <span>参考项 · 台面与开孔加工（不计入上方报价）</span>
+        <span class="q-block-val">{{ money(reference.total) }}</span>
+      </div>
+      <el-table :data="reference.items" size="small" class="q-table" border>
+        <el-table-column prop="label" label="项目" min-width="150" />
+        <el-table-column label="数量" width="92" align="right">
+          <template #default="{ row }">{{ row.qty }} {{ row.unit }}</template>
+        </el-table-column>
+        <el-table-column label="参考单价" width="100" align="right">
+          <template #default="{ row }">{{ money(row.price) }}</template>
+        </el-table-column>
+        <el-table-column label="金额" width="100" align="right">
+          <template #default="{ row }"><b>{{ money(row.amount) }}</b></template>
+        </el-table-column>
+        <el-table-column prop="note" label="说明" min-width="160" show-overflow-tooltip />
+      </el-table>
+      <div class="q-note dim">台面按贴地地柜实时派生的分段长度计延米，开孔加工按孔数计；仅作方案阶段粗估参考，由台面厂单独报价，不参与板材 × {{ cost.factor }} 公式。</div>
     </div>
 
     <div class="q-note" v-if="shelfLine">工艺构成：{{ shelfLine }}</div>

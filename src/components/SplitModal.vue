@@ -99,16 +99,22 @@ function confirm() {
 .field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 6px; }
 .field label .unit { float: right; color: var(--text-3); font-weight: 400; }
 .count-row { display: flex; align-items: center; gap: 10px; }
-.quick { display: flex; gap: 4px; }
+.quick { display: flex; gap: 4px; flex-shrink: 0; }
 .quick button {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--input-bg);
   color: var(--text-2);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
     background var(--dur-1) var(--ease);

@@ -11,6 +11,13 @@ const report = computed(() => store.checkReport || { issues: [], summary: { warn
 
 /* 点一条提醒 → 选中对应柜体 / 格子 / 跨格门板，并回到平面图 */
 function goto(it) {
+  /* M19：功能位类提醒直接选中功能位（不落在某个柜体上） */
+  if (it.fixtureId) {
+    if (store.viewMode !== '2d') store.viewMode = '2d';
+    store.setSelection({ type: 'fixture', wallId: it.wallId, id: it.fixtureId });
+    store.checkVisible = false;
+    return;
+  }
   const sel = it.cellIndex != null
     ? { type: 'board', id: it.cabId, boardIndex: it.cellIndex }
     : (it.pid ? { type: 'panel', id: it.cabId, pid: it.pid } : { type: 'cabinet', id: it.cabId });

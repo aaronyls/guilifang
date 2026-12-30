@@ -1,12 +1,18 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, nextTick } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import { MATERIALS, MATERIAL_KEYS, PRESETS, PRESET_SVGS, TYPE_NAMES, PANEL_TYPES, DOOR_STYLES } from '../data/index.js';
 import { DECOR_TABS, decorOf, decorCardSvg } from '../data/decor.js';
 import { matSwatchBg } from '../utils/color.js';
-import { bodyOf, plinthOf, shelfTypeOf, railsOf, mergeCandidates } from '../core/cabinet.js';
+import { bodyOf, plinthOf, shelfTypeOf, railsOf, mergeCandidates, MIN_CELL } from '../core/cabinet.js';
 import { LAYOUTS, SCENES } from '../core/layouts.js';
 import { openingName, openingSizeText } from '../core/openings.js';
+/* M19：功能件目录 / 台面参数 / 点位表 */
+import {
+  FIXTURES, FIXTURE_CATS, COUNTER_MATS, fixtureGlyphSvg, fixtureNicheText,
+  UTILITY_NAMES, UTILITY_WHERE_NAMES,
+} from '../data/fixtures.js';
+import { fixtureSpec, fixtureName, fixtureSchedule, fixtureCutouts, normalizeCounter } from '../core/fixtures.js';
 import { decorZoneOf, MOUNT_NAMES } from '../store/design.js';
 import DimInput from './DimInput.vue';
 import { HANDLE_TYPES } from '../core/handles.js';
@@ -34,6 +40,54 @@ const cabTab = ref('basic');
 /* 预置模块：柜体 Tab + 各陈设 Tab */
 const tab = ref('cabinet');
 const decorList = computed(() => decorOf(tab.value));
+
+/* 底部标签栏单行横向滚动：鼠标按住可拖动平移，滚轮映射为横向。
+ * 拖动超过阈值就吞掉这一次 click，避免「拖着找标签」误切分类。 */
+const tabStrip = ref(null);
+let tabDrag = null;
+let tabDragMoved = false;
+function onTabsPointerDown(e) {
+  const el = tabStrip.value;
+  if (!el || e.button !== 0 || e.pointerType === 'touch') return; // 触屏交给原生横滑
+  tabDrag = { x: e.clientX, left: el.scrollLeft, id: e.pointerId };
+  tabDragMoved = false;
+  /* 不在容器上 setPointerCapture：捕获会让 Chrome 把 click 派发给容器而不是标签，
+   * 标签就点不动了。改用 window 监听，拖出条外也能继续平移。 */
+  window.addEventListener('pointermove', onTabsPointerMove);
+  window.addEventListener('pointerup', onTabsPointerUp);
+  window.addEventListener('pointercancel', onTabsPointerUp);
+}
+function onTabsPointerMove(e) {
+  const el = tabStrip.value;
+  if (!tabDrag || !el || e.pointerId !== tabDrag.id) return;
+  const dx = e.clientX - tabDrag.x;
+  if (Math.abs(dx) > 4) { tabDragMoved = true; el.classList.add('dragging'); }
+  if (tabDragMoved) el.scrollLeft = tabDrag.left - dx;
+}
+function onTabsPointerUp() {
+  const el = tabStrip.value;
+  if (el) el.classList.remove('dragging');
+  window.removeEventListener('pointermove', onTabsPointerMove);
+  window.removeEventListener('pointerup', onTabsPointerUp);
+  window.removeEventListener('pointercancel', onTabsPointerUp);
+  tabDrag = null;
+  /* click 在 pointerup 之后派发，故延到下一个宏任务再复位 */
+  if (tabDragMoved) setTimeout(() => { tabDragMoved = false; }, 0);
+}
+function onTabsClickCapture(e) {
+  if (!tabDragMoved) return;
+  tabDragMoved = false;
+  e.preventDefault();
+  e.stopPropagation();
+}
+function onTabsWheel(e) {
+  const el = tabStrip.value;
+  if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+  const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  const before = el.scrollLeft;
+  el.scrollLeft += d;
+  if (el.scrollLeft !== before) e.preventDefault();
+}
 
 const selType = computed(() => store.selection && store.selection.type);
 /* M18：活动墙（墙厚 / 门窗洞口都挂在墙段上；单墙 room 时 store.wall 是 room 本体，没有 thickness） */
@@ -73,6 +127,41 @@ function delOpening() {
   if (!sel || sel.type !== 'opening') return;
   store.removeOpening(sel.wallId || store.activeWallId, sel.id);
 }
+/* ---------------- M19：功能位 / 台面 ---------------- */
+const fxCat = ref('kitchen');
+const fxWall = computed(() => (store.selection && store.selection.type === 'fixture' && store.selection.wallId)
+  ? store._wallSeg(store.selection.wallId) : store.activeWall);
+const fxWallId = computed(() => (fxWall.value && fxWall.value.id) || store.activeWallId);
+const wallFixtures = computed(() => (fxWall.value && fxWall.value.fixtures) || []);
+const selFx = computed(() => store.curFixture ? store.curFixture() : null);
+const fxSpec = computed(() => (selFx.value ? fixtureSpec(selFx.value) : null));
+const fxPoints = computed(() => {
+  if (!selFx.value || !fxWall.value) return [];
+  const row = fixtureSchedule(fxWall.value, store.room.cabinets).rows.find((r) => r.id === selFx.value.id);
+  return row ? row.utilities : [];
+});
+const fxCuts = computed(() => (fxWall.value ? fixtureCutouts(fxWall.value, store.room.cabinets).filter((c) => c.fid === (selFx.value && selFx.value.id)) : []));
+const counterCfg = computed(() => normalizeCounter(fxWall.value && fxWall.value.counter));
+const manualCuts = computed(() => (fxWall.value && fxWall.value.cutouts) || []);
+function updFx(key, v) {
+  const sel = store.selection;
+  if (!sel || sel.type !== 'fixture') return;
+  store.updateFixture(sel.wallId || fxWallId.value, sel.id, { [key]: v });
+}
+function delFx() {
+  const sel = store.selection;
+  if (sel && sel.type === 'fixture') store.removeFixture(sel.wallId || fxWallId.value, sel.id);
+}
+function addFx(kind) {
+  store.addFixture(kind, { wallId: fxWallId.value });
+}
+function setCounter(patch) { store.setCounter(fxWallId.value, patch); }
+function addManualCut() {
+  const id = store.addCutout(fxWallId.value, { label: '自留孔' });
+  if (id) ElMessage.success('已添加手挖孔（自留盆 / 自留灶）');
+}
+function fxGlyph(id) { return fixtureGlyphSvg(id); }
+
 const cb = computed(() => store.curCabinet);
 const body = computed(() => (cb.value ? bodyOf(cb.value) : null));
 const selCell = computed(() => {
@@ -116,6 +205,13 @@ function setCabMat(m) {
 }
 function setBoardType(t) { store.setCellType(cellIdx.value, t); }
 function setBoardHandle(h) { store.setCellProp(cellIdx.value, 'handle', h); }
+/* M20：开放格宽高直改（贴外轮廓的格联动柜体尺寸，内部格改分隔线） */
+const boardSizeKey = ref(0);
+function setBoardSize(key, v) {
+  store.resizeCell(cellIdx.value, key, v);
+  /* 被墙边/相邻柜体拒绝或被邻格夹取时，强制回显真实值 */
+  nextTick(() => { boardSizeKey.value++; });
+}
 function setDoorCfg(key, v) { store.setDoorConfig(cellIdx.value, key, v); }
 function setCabSize(key, v) { store.setCabinetSize(cb.value, key, v); }
 function setGap(key, v) { store.setCabinetGap(cb.value, key, v); }
@@ -263,7 +359,6 @@ function allHandles(v) {
           <div class="sec">
             <div class="sec-hd">
               <h3>墙面尺寸</h3>
-              <span class="badge">宽 {{ WALL_MIN.w }}–{{ WALL_MAX.w }} · 高 {{ WALL_MIN.h }}–{{ WALL_MAX.h }} mm</span>
             </div>
             <div class="row">
               <div class="field"><label>墙宽<span class="unit">mm</span></label>
@@ -276,15 +371,10 @@ function allHandles(v) {
               </div>
             </div>
             <!-- M18：墙厚自定义（平面墙带 / 3D 墙身 / 柜体贴墙位置同步） -->
-            <div class="row" style="margin-top: 8px" data-role="wall-thickness">
-              <div class="field"><label>墙厚<span class="unit">mm</span></label>
-                <DimInput :model-value="wallThk" :min="60" :max="400" :step="10" @change="setWallThickness" />
-              </div>
-              <div class="field"><label>当前墙厚</label>
-                <div class="flat">60–400 mm 可调</div>
-              </div>
+            <div class="field" style="margin-top: 8px" data-role="wall-thickness">
+              <label>墙厚<span class="unit">mm</span></label>
+              <DimInput :model-value="wallThk" :min="60" :max="400" :step="10" @change="setWallThickness" />
             </div>
-            <div class="hint">墙厚同时改变平面图墙带宽度、3D 墙身厚度与柜体贴墙位置（默认 120 mm）</div>
           </div>
 
           <!-- M18：门窗洞口 -->
@@ -309,8 +399,114 @@ function allHandles(v) {
                 <span class="op-del" title="删除洞口" @click.stop="removeOpeningRow(op)">✕</span>
               </button>
             </div>
-            <div v-else class="flat" style="margin-top: 8px">还没有门窗洞口；点上方按钮添加，平面图里可直接拖动位置</div>
-            <div class="hint">门洞落地；窗洞默认窗台 900。洞口贯穿墙厚，3D 自动开洞并带门窗框。</div>
+          </div>
+
+          <!-- M19：台面参数（台面几何由地柜实时派生） -->
+          <div class="sec" data-role="counter-config">
+            <div class="sec-hd">
+              <h3>台面</h3>
+              <span class="badge">{{ counterCfg.on ? '已开启' : '未开启' }}</span>
+            </div>
+            <div class="btn-row">
+              <el-button size="small" :type="counterCfg.on ? 'primary' : ''" @click="setCounter({ on: !counterCfg.on })">
+                {{ counterCfg.on ? '关闭台面' : '开启台面' }}
+              </el-button>
+              <el-button size="small" @click="addManualCut">＋ 自留孔</el-button>
+            </div>
+            <div class="row" style="margin-top: 8px">
+              <div class="field"><label>材质</label>
+                <el-select :model-value="counterCfg.mat" size="small" style="width: 100%" @change="(v) => setCounter({ mat: v })">
+                  <el-option v-for="(m, k) in COUNTER_MATS" :key="k" :label="m.name + ' ¥' + m.price + '/延米'" :value="k" />
+                </el-select>
+              </div>
+              <div class="field"><label>板厚<span class="unit">mm</span></label>
+                <el-input-number :model-value="counterCfg.thick" :min="10" :max="60" :step="5" size="small" controls-position="right" style="width: 100%"
+                  @change="(v) => setCounter({ thick: v })" />
+              </div>
+            </div>
+            <div v-if="manualCuts.length" class="op-list" style="margin-top: 8px">
+              <div v-for="c in manualCuts" :key="c.id" class="op-row">
+                <span class="op-ico">孔</span>
+                <span class="op-main"><b>{{ c.label || '自留孔' }}</b><em>{{ Math.round(c.w) }}×{{ Math.round(c.h) }} mm · 距左 {{ Math.round(c.x) }}</em></span>
+                <span class="op-del" title="删除" @click.stop="store.removeCutout(fxWallId, c.id)">✕</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- M19：功能位列表 -->
+          <div class="sec" data-role="fixture-list">
+            <div class="sec-hd"><h3>功能位与水电点位</h3><span class="badge">{{ wallFixtures.length }} 个</span></div>
+            <div v-if="wallFixtures.length" class="op-list">
+              <button v-for="(f, fi) in wallFixtures" :key="f.id" class="op-row" :data-fixture-row="f.id" @click="store.setSelection({ type: 'fixture', wallId: fxWallId, id: f.id })">
+                <span class="op-ico fx">F{{ fi + 1 }}</span>
+                <span class="op-main"><b>{{ fixtureName(f) }}</b><em>距左 {{ f.x }} · {{ Math.round(f.w) }}×{{ Math.round(f.h) }} · 净空 {{ fixtureNicheText(f) }}</em></span>
+                <span class="op-del" title="删除功能位" @click.stop="store.removeFixture(fxWallId, f.id)">✕</span>
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <!-- ===== M19：功能位属性 ===== -->
+        <template v-else-if="selType === 'fixture' && selFx">
+          <div class="sec">
+            <div class="sec-hd">
+              <h3>{{ fixtureName(selFx) }}</h3>
+              <span class="badge">功能位 · {{ fxSpec.install }}</span>
+            </div>
+            <div class="field"><label>功能件类型</label>
+              <el-select :model-value="selFx.kind" size="small" style="width: 100%" @change="(v) => updFx('kind', v)">
+                <el-option v-for="it in FIXTURES" :key="it.id" :label="it.name" :value="it.id" />
+              </el-select>
+            </div>
+            <div class="row">
+              <div class="field"><label>距墙左<span class="unit">mm</span></label>
+                <DimInput :model-value="selFx.x" :min="0" :max="20000" :step="10" @change="(v) => updFx('x', v)" />
+              </div>
+              <div class="field"><label>宽<span class="unit">mm</span></label>
+                <DimInput :model-value="selFx.w" :min="200" :max="20000" :step="10" @change="(v) => updFx('w', v)" />
+              </div>
+            </div>
+            <div class="row">
+              <div class="field"><label>距墙顶<span class="unit">mm</span></label>
+                <DimInput :model-value="selFx.y" :min="0" :max="5000" :step="10" @change="(v) => updFx('y', v)" />
+              </div>
+              <div class="field"><label>高<span class="unit">mm</span></label>
+                <DimInput :model-value="selFx.h" :min="0" :max="5000" :step="10" @change="(v) => updFx('h', v)" />
+              </div>
+            </div>
+            <div class="row">
+              <div class="field"><label>安装面</label>
+                <el-radio-group :model-value="selFx.side" size="small" @change="(v) => updFx('side', v)">
+                  <el-radio-button :value="1">正面</el-radio-button>
+                  <el-radio-button :value="-1">背面</el-radio-button>
+                </el-radio-group>
+              </div>
+              <div class="field"><label>门板处理</label>
+                <el-select :model-value="selFx.front" size="small" style="width: 100%" @change="(v) => updFx('front', v)">
+                  <el-option label="同饰面门" value="panel" /><el-option label="自带面板" value="own" /><el-option label="无面板" value="none" />
+                </el-select>
+              </div>
+            </div>
+            <div class="field"><label>备注（进点位表）</label>
+              <el-input :model-value="selFx.note" size="small" placeholder="型号 / 安装要求" @change="(v) => updFx('note', v)" />
+            </div>
+            <div class="field"><label>需净空<span class="unit">mm</span></label>
+              <div class="flat">{{ fixtureNicheText(selFx) }}</div>
+            </div>
+          </div>
+
+          <div class="sec" v-if="fxCuts.length">
+            <div class="sec-hd"><h3>台面开孔</h3><span class="badge">{{ fxCuts.length }} 个</span></div>
+            <div v-for="c in fxCuts" :key="c.id" class="flat">{{ Math.round(c.w) }} × {{ Math.round(c.h) }} mm · R{{ Math.round(c.r) }} · 距孔左 {{ Math.round(c.x) }} · 距台面边 {{ Math.round(Math.min(c.x - (c.runX1 || 0), (c.runX2 || 0) - c.x - c.w)) }}</div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-hd"><h3>水电点位</h3><span class="badge">{{ fxPoints.length }} 个</span></div>
+            <div v-for="p in fxPoints" :key="p.no" class="flat">{{ p.no }} · {{ p.name }} · 离地 {{ p.h }} · {{ UTILITY_WHERE_NAMES[p.where] || p.where }}</div>
+          </div>
+
+          <div class="sec">
+            <el-button type="danger" plain style="width: 100%" size="small" @click="delFx">删除该功能位（恢复原柜体）</el-button>
           </div>
         </template>
 
@@ -365,7 +561,6 @@ function allHandles(v) {
                 </el-radio-group>
               </div>
             </template>
-            <div class="hint">平面图里可直接拖动洞口沿墙移动；改墙长/墙高时洞口会自动夹回墙面范围。</div>
             <div class="btn-row" style="margin-top: 10px">
               <el-button size="small" type="danger" plain style="flex: 1" @click="delOpening">删除洞口</el-button>
             </div>
@@ -385,7 +580,7 @@ function allHandles(v) {
               </div>
             </div>
             <div class="field"><label>位置</label>
-              <div class="flat">x {{ store.curBlock.x }} · y {{ store.curBlock.y }} mm（拖拽可调）</div>
+              <div class="flat">x {{ store.curBlock.x }} · y {{ store.curBlock.y }} mm</div>
             </div>
             <!-- v3.7：墙有两个面 -->
             <div class="field"><label>所在面</label>
@@ -445,7 +640,6 @@ function allHandles(v) {
                 <button v-for="l in LAYOUTS" :key="l.id" class="ly-btn" :title="l.desc + '（按柜身尺寸自适应，可撤销）'"
                   @click="applyLayout(l.id)">{{ l.name }}</button>
               </div>
-              <div class="hint">按当前柜身重排分格：顶柜 / 挂衣 / 抽屉 / 层板… 宽柜自动分三列</div>
             </div>
 
             <!-- 朝向：绕柜体轮廓中心旋转（v3.6）。0=背板贴墙；90/270=一侧贴墙向房间伸出；180=掉头 -->
@@ -458,7 +652,6 @@ function allHandles(v) {
                   <el-radio-button :value="1">正面</el-radio-button>
                   <el-radio-button :value="-1">背面</el-radio-button>
                 </el-radio-group>
-                <div class="hint">平面图里把柜子拖到墙的另一侧，也会自动换面</div>
               </div>
               <div class="row">
                 <div class="field"><label>旋转<span class="unit">°</span></label>
@@ -479,10 +672,6 @@ function allHandles(v) {
                 <el-button size="small" title="顺时针转 90°" @click="store.rotateCabinet(cb.id, 90)">↷ 转</el-button>
                 <el-button size="small" @click="store.setCabinetRotation(cb.id, 0)">朝向归零</el-button>
                 <el-button size="small" title="左右镜像：门开向 / 抽屉 / 圆角 / 陈设一起翻" @click="mirrorCab()">⇋ 镜像</el-button>
-              </div>
-              <div class="hint">
-                绕柜体自身中心旋转，转完始终贴墙、不会钻进墙里｜
-                2D 平面图会显示 <b>↻角度</b>，3D 里柜体连同内部陈设一起转
               </div>
             </div>
 
@@ -674,8 +863,7 @@ function allHandles(v) {
                 <h3>柜内陈设</h3>
                 <span class="badge" v-if="cabDecor.length">{{ cabDecor.length }} 件</span>
               </div>
-              <div class="flat" v-if="!cabDecor.length">从预置模块拖入，或点一下放入</div>
-              <div v-else class="decor-chips">
+              <div v-if="cabDecor.length" class="decor-chips">
                 <span v-for="d in cabDecor" :key="d.did" class="decor-chip"
                   :class="{ active: selDecor && selDecor.did === d.did }"
                   @click="store.setSelection({ type: 'decor', id: cb.id, decorId: d.did })">{{ d.name }}</span>
@@ -691,12 +879,14 @@ function allHandles(v) {
         <template v-else-if="selType === 'board' && cb && selCell">
           <div class="sec">
             <h3>面板 · {{ TYPE_NAMES[selCell.type] }} {{ cellIdx + 1 }}<span v-if="selCell.hidden" class="badge-dim">已隐藏</span></h3>
-            <div class="row">
+            <div class="row" data-role="cell-size">
               <div class="field"><label>宽<span class="unit">mm</span></label>
-                <el-input-number :model-value="selCell.w" disabled controls-position="right" style="width: 100%" />
+                <DimInput :key="'w' + boardSizeKey" :model-value="selCell.w" :min="MIN_CELL" :step="10" :disabled="!isOpenCell"
+                  @change="(v) => setBoardSize('w', v)" />
               </div>
               <div class="field"><label>高<span class="unit">mm</span></label>
-                <el-input-number :model-value="selCell.h" disabled controls-position="right" style="width: 100%" />
+                <DimInput :key="'h' + boardSizeKey" :model-value="selCell.h" :min="MIN_CELL" :step="10" :disabled="!isOpenCell"
+                  @change="(v) => setBoardSize('h', v)" />
               </div>
             </div>
             <div class="field"><label>面板类型</label>
@@ -842,10 +1032,6 @@ function allHandles(v) {
               <label>离墙距离<span class="unit">mm</span></label>
               <DimInput :model-value="decorDepth.z" :min="decorDepth.baseZ" :max="decorDepth.baseZ + decorDepth.max" :step="10"
                 @change="(v) => store.setDecorDepth(cb, selDecor.did, v, { absolute: true, snap: true })" />
-              <div class="hint">
-                贴墙 {{ decorDepth.baseZ }} ｜ 可推远 {{ decorDepth.max }} ｜
-                3D 里按住 <b>Shift</b> 拖动可沿深度轴移动
-              </div>
             </div>
             <!-- 朝向：绕 Y 轴旋转，枢轴是模型几何中心（位置 / 拾取口径不变） -->
             <div class="field">
@@ -856,10 +1042,6 @@ function allHandles(v) {
                 <el-button v-for="a in [0, 90, 180, 270]" :key="a" size="small"
                   :type="(selDecor.rotY || 0) === a ? 'primary' : ''"
                   @click="store.setDecorRotation(cb, selDecor.did, a)">{{ a }}°</el-button>
-              </div>
-              <div class="hint">
-                绕 Y 轴改变模型朝向（在 3D 效果里生效）｜
-                3D 里按住 <b>Alt</b> 左右拖动可直接旋转
               </div>
             </div>
             <div class="btn-row" style="margin-top: 8px">
@@ -895,21 +1077,35 @@ function allHandles(v) {
     </div>
 
     <div class="part bottom">
-      <div class="preset-tabs">
+      <div class="preset-tabs" ref="tabStrip"
+        @pointerdown="onTabsPointerDown" @click.capture="onTabsClickCapture" @wheel="onTabsWheel">
         <button class="pt-tab" :class="{ active: tab === 'scene' }" @click="tab = 'scene'">场景</button>
+        <button class="pt-tab" :class="{ active: tab === 'fixture' }" @click="tab = 'fixture'">功能件</button>
         <button v-for="t in DECOR_TABS" :key="t.id" class="pt-tab" :class="{ active: tab === t.id }"
           @click="tab = t.id">{{ t.name }}</button>
       </div>
 
       <template v-if="tab === 'scene'">
         <div class="scenes">
-          <button v-for="sc in SCENES" :key="sc.id" class="scene-card" :title="sc.desc + '（按当前活动墙宽高整墙排布，可撤销）'"
+          <button v-for="sc in SCENES" :key="sc.id" class="scene-card" :title="sc.desc"
             @click="store.applyScene(sc.id)">
             <b>{{ sc.name }}</b>
-            <span>{{ sc.desc }}</span>
           </button>
         </div>
-        <div class="dc-tip">按当前活动墙宽高整墙排布 · 一次生成可一步撤销</div>
+      </template>
+
+      <template v-else-if="tab === 'fixture'">
+        <div class="fx-cats">
+          <button v-for="c in FIXTURE_CATS" :key="c.id" class="fx-cat" :class="{ active: fxCat === c.id }" @click="fxCat = c.id">{{ c.name }}</button>
+        </div>
+        <div class="decors">
+          <div v-for="it in FIXTURES.filter(f => f.cat === fxCat)" :key="it.id" class="decor-card"
+            :title="`${it.name} · 面板 ${it.panel.w}×${it.panel.h} · 净空 ${it.niche.w}×${it.niche.h}×${it.niche.d} mm`"
+            @click="addFx(it.id)">
+            <span class="dc-ico" v-html="fxGlyph(it.id)"></span>
+            <span class="dc-name">{{ it.name }}</span>
+          </div>
+        </div>
       </template>
 
       <template v-else-if="tab === 'cabinet'">
@@ -930,7 +1126,6 @@ function allHandles(v) {
             <span class="dc-name">{{ it.name }}</span>
           </div>
         </div>
-        <div class="dc-tip">拖入柜体 · 触屏点一下放入</div>
       </template>
     </div>
   </aside>
@@ -948,7 +1143,8 @@ function allHandles(v) {
   transition: background 0.25s;
 }
 .part.top { flex: 1; overflow-y: auto; border-bottom: 1px solid var(--border); }
-.part.bottom { height: 30%; display: flex; flex-direction: column; min-height: 0; }
+/* 底部预置区：给标签栏 + 分类 + 卡片留出稳定的可视高度，内容各自独立滚动 */
+.part.bottom { height: 34%; min-height: 196px; display: flex; flex-direction: column; }
 .props { padding: 0 16px 16px; }
 .sec { border-bottom: 1px solid var(--border); padding: 12px 0; }
 .sec:last-child { border-bottom: none; }
@@ -1008,8 +1204,6 @@ h3::before {
   padding: 6px 9px;
   line-height: 1.55;
 }
-.hint { font-size: 10.5px; color: var(--text-3); line-height: 1.55; margin-top: 4px; }
-.hint b { color: var(--text-2); font-weight: 600; }
 .field :deep(.el-radio-group) { flex-wrap: wrap; gap: 4px 0; }
 .field :deep(.el-radio-button__inner) { padding: 6px 9px; font-size: 11px; }
 .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -1199,13 +1393,26 @@ h3::before {
 /* ---------- 预置模块：Tab ---------- */
 .preset-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   padding: 9px 10px 8px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scroll-behavior: auto;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-x;
 }
+.preset-tabs::-webkit-scrollbar { height: 5px; }
+.preset-tabs::-webkit-scrollbar-thumb { background: var(--ink-300); border-radius: 3px; }
+.preset-tabs.dragging { cursor: grabbing; }
 .pt-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
   padding: 4px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
@@ -1261,14 +1468,6 @@ h3::before {
 .decor-card .dc-ico { display: block; width: 100%; height: 34px; }
 .decor-card .dc-ico :deep(svg) { width: 100%; height: 100%; display: block; }
 .decor-card .dc-name { font-size: 10px; color: var(--text-2); line-height: 1.3; text-align: center; }
-.dc-tip {
-  flex-shrink: 0;
-  padding: 6px 10px 7px;
-  font-size: 10px;
-  color: var(--text-3);
-  border-top: 1px solid var(--border);
-  background: var(--surface-2);
-}
 
 /* 柜体属性里的陈设清单 */
 .decor-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1337,6 +1536,41 @@ h3::before {
   background: #b98a4d;
 }
 .op-ico.window { background: #5b8fbf; }
+/* M19：功能位列表 / 功能件分类 */
+.op-ico.fx { background: #3f7f74; font-size: 10px; letter-spacing: -0.3px; }
+.fx-cats {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 8px 10px;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  touch-action: pan-x;
+}
+.fx-cats::-webkit-scrollbar { height: 4px; }
+.fx-cats::-webkit-scrollbar-thumb { background: var(--ink-300); border-radius: 3px; }
+.fx-cat {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
+}
+.fx-cat:hover { color: var(--text); background: var(--active-bg); }
+.fx-cat.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+  font-weight: 600;
+}
 .op-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .op-main b { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .op-main em { font-style: normal; font-size: 10.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
@@ -1402,5 +1636,4 @@ h3::before {
   transform: translateY(-1px);
 }
 .scene-card b { font-size: 12.5px; color: var(--text); font-weight: 600; }
-.scene-card span { font-size: 10.5px; color: var(--text-3); line-height: 1.45; }
 </style>

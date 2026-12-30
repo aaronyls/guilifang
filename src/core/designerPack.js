@@ -11,11 +11,14 @@
  * ============================================================= */
 import {
   cabinetCellRows, downloadText, stamp,
-  buildFloorplanExportSVG, buildWallFaceSVG, wallFaceViews, cabinetTagMap, planShapeText,
+  buildFloorplanExportSVG, buildWallFaceSVG, buildCounterCutoutSVG,
+  wallFaceViews, cabinetTagMap, planShapeText,
 } from './exporters.js';
+import { fixtureSchedule } from './fixtures.js';
 import { buildBOM, cabinetFootprintArea, roomPlanFootprintArea } from './parts.js';
 import { roomInterferences } from './planGeom.js';
 import { BOARD_TYPES } from '../data/prices.js';
+import { UTILITY_WHERE_NAMES } from '../data/fixtures.js';
 import { getThreeApi } from './sceneBridge.js';
 
 const esc = (v) => String(v == null ? '' : v)
@@ -108,6 +111,10 @@ export async function buildDesignerPackHTML(store, opts = {}) {
         svg: buildWallFaceSVG(room, v, store.styleIdx, { ...(opts.sheet || {}), tags }),
       })),
       cabinets: cabinetTableRows(room, tags),
+      /* M19：功能位与水电点位表 + 台面开孔图（与 store.scheduleOf / 3D 台面同源） */
+      fx: (room.walls || []).flatMap((w) => fixtureSchedule(w, room.cabinets || []).rows),
+      cutSheet: buildCounterCutoutSVG(room),
+      fxOn: (room.walls || []).some((w) => (w.counter && w.counter.on) || (w.fixtures || []).length),
       bom: buildBOM(room, { boardBody, boardDoor }),
       proj: cabinetFootprintArea(room) || 0,
       planArea: roomPlanFootprintArea(room) || 0,
@@ -135,8 +142,12 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     a.cabs += r.cabinets.length;
     a.walls += r.wallCount;
     a.faces += r.faces.length;
+    a.fx += r.fx.length;
+    a.cuts += (r.bom.cutouts || []).length;
+    a.counter += (r.bom.counter && r.bom.counter.total) || 0;
     return a;
-  }, { pieces: 0, sheets: 0, area: 0, proj: 0, plan: 0, bandM: 0, material: 0, total: 0, cabs: 0, walls: 0, faces: 0 });
+  }, { pieces: 0, sheets: 0, area: 0, proj: 0, plan: 0, bandM: 0, material: 0, total: 0,
+    cabs: 0, walls: 0, faces: 0, fx: 0, cuts: 0, counter: 0 });
   const r2 = (v) => Math.round(v * 100) / 100;
   totals.area = r2(totals.area);
   totals.proj = r2(totals.proj);
@@ -214,6 +225,8 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     <div class="sumcard"><div class="k">封边用量</div><div class="v">${totals.bandM} m</div></div>
     <div class="sumcard"><div class="k">板材类型</div><div class="v" style="font-size:14px">柜体 ${bodyName}<br>柜门 ${doorName}</div></div>
     <div class="sumcard"><div class="k">粗估价格</div><div class="v">${money(totals.total)}</div></div>
+    ${totals.fx ? `<div class="sumcard"><div class="k">功能位 / 台面孔</div><div class="v">${totals.fx} / ${totals.cuts}</div></div>
+    <div class="sumcard"><div class="k">台面参考项</div><div class="v">${money(totals.counter)}</div></div>` : ''}
   </div>
   <div class="hint">投影面积 = 柜体投影到所在墙面的面积（同一面墙重叠只算一次，各墙分别并集后相加）；
     占地 = 平面轮廓并集（转角 / 旋转柜真实占的地面）。两者口径不同，不能互相比较。</div>
@@ -259,6 +272,36 @@ export async function buildDesignerPackHTML(store, opts = {}) {
       });
     });
     h += `</table>`;
+
+    /* M19 / T10：功能位与水电点位表 + 台面开孔图 */
+    if (r.fxOn) {
+      h += `<h3>功能位与水电点位表（共 ${r.fx.length} 处）</h3>`;
+      if (!r.fx.length) {
+        h += `<p style="color:var(--ink2);font-size:12.5px">已开启台面，暂无功能位。</p>`;
+      } else {
+        h += `<table data-role="fixture-schedule">
+          <tr><th>编号</th><th>功能件</th><th>所在墙</th><th>距墙左</th><th>下沿离地</th><th>面板尺寸</th><th>机体 W×H×D</th><th>台面开孔</th><th>净空要求</th><th>水电点位</th><th>备注</th></tr>`;
+        r.fx.forEach((f) => {
+          const pts = f.utilities.map((u) => `${u.no} ${u.name} 离地 ${u.h}（${UTILITY_WHERE_NAMES[u.where] || u.where}）`).join('；') || '—';
+          h += `<tr><td><span class="tag">${esc(f.no)}</span></td><td>${esc(f.name)}</td><td>${esc(f.wallName)}</td>
+            <td class="num">${f.x}</td><td class="num">${f.bottom}</td><td class="num">${esc(f.panel)}</td>
+            <td class="num">${esc(f.body)}</td><td class="num">${esc(f.cut)}</td><td>${esc(f.niche)}</td>
+            <td>${esc(pts)}</td><td>${esc(f.note)}</td></tr>`;
+        });
+        h += `</table>`;
+        h += `<div class="hint">点位高度为离地 mm，位置口径：${esc(Object.values(UTILITY_WHERE_NAMES).join(' / '))}。
+          水电点位仅供与设计师/水电工沟通，最终以现场定位与厂家安装说明为准。</div>`;
+      }
+      h += `<h3>台面开孔图（俯视）</h3><div class="sheet nobreak">${r.cutSheet}</div>`;
+      if (r.bom.counter && r.bom.counter.items.length) {
+        h += `<table data-role="counter-reference"><tr><th>参考项</th><th>数量</th><th>单位</th><th>单价</th><th>金额</th><th>说明</th></tr>`;
+        r.bom.counter.items.forEach((it) => {
+          h += `<tr><td>${esc(it.label)}</td><td class="num">${it.qty}</td><td>${esc(it.unit)}</td>
+            <td class="num">${money(it.price)}</td><td class="num">${money(it.amount)}</td><td>${esc(it.note)}</td></tr>`;
+        });
+        h += `</table><div class="hint">台面 / 挡水 / 开孔加工费为<b>参考项</b>，不计入上方板材粗估价格（${money(r.bom.summary.cost.total)}），最终以台面厂报价为准。</div>`;
+      }
+    }
 
     /* 各墙面展开立面：一面墙可能有正 / 背两面，分开出图 */
     h += `<h3>各墙面展开立面（共 ${r.faces.length} 张）</h3>`;

@@ -112,6 +112,8 @@ function floorplanTarget(ev) {
   const cornerEl = t.closest('[data-cab-corner]');
   /* M18：门窗洞口（画在墙带之上，有自己的命中层） */
   const openingEl = t.closest('[data-opening]');
+  /* M19：功能位符号（最上层） */
+  const fixtureEl = t.closest('[data-fixture]');
   const wallEl = t.closest('[data-wall]');
   const cabEl = t.closest('[data-cab]');
   if (endEl) return { wallEl, endEl, cabEl, cornerEl, openingEl };
@@ -132,7 +134,7 @@ function floorplanTarget(ev) {
       };
     }
   }
-  return { wallEl, endEl: null, cabEl, cornerEl: null, openingEl };
+  return { wallEl, endEl: null, cabEl, cornerEl: null, openingEl, fixtureEl };
 }
 
 function selectWall(wallId) {
@@ -222,7 +224,7 @@ function startWallDraw(ev, ctm, vp) {
  *  墙体本体   → 选中并准备「整面平移」
  *  空白       → 清回墙面选择 */
 function onFloorplanDown(ev) {
-  const { wallEl, endEl, cabEl, cornerEl, openingEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl } = floorplanTarget(ev);
   const room = store.room || {};
   const ctm = captureCTM(svgEl());
   /* 拖拽期冻结取景（M3）：平面图 viewBox 随墙长/柜体位置变化实时重算会让画面轻微重排 */
@@ -262,6 +264,29 @@ function onFloorplanDown(ev) {
         type: 'openingMove', wallId, id, ctm,
         startX: ev.clientX, startY: ev.clientY, moved: false,
         offset: along - (Number(op.x) || 0),
+      });
+      cursor.value = 'ew-resize';
+      return;
+    }
+  }
+
+  /* 1.6) M19 功能位：选中并准备沿墙拖动（与洞口同构，松手前阈值内只选中） */
+  if (fixtureEl) {
+    const wallId = fixtureEl.getAttribute('data-fixture-wall');
+    const id = fixtureEl.getAttribute('data-fixture');
+    const seg = (room.walls || []).find((w) => w.id === wallId);
+    const fx = seg && (seg.fixtures || []).find((f) => f.id === id);
+    if (seg && fx) {
+      const pt = ptFromMatrix(ev, ctm);
+      const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+      const along = pt
+        ? (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar)
+        : (Number(fx.x) || 0);
+      store.setSelection({ type: 'fixture', wallId, id });
+      store.drag = withVp({
+        type: 'fixtureMove', wallId, id, ctm,
+        startX: ev.clientX, startY: ev.clientY, moved: false,
+        offset: along - (Number(fx.x) || 0),
       });
       cursor.value = 'ew-resize';
       return;
@@ -401,6 +426,23 @@ function onFloorplanMove(ev, svg) {
     cursor.value = 'ew-resize';
     return;
   }
+  if (drag && drag.type === 'fixtureMove') {
+    if (!drag.moved) {
+      if (!beyondSlop(drag, ev)) return;
+      drag.moved = true;
+      store.commit();
+    }
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    const seg = (store.room.walls || []).find((w) => w.id === drag.wallId);
+    if (!seg) return;
+    const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+    const along = (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar);
+    const nx = Math.round((along - drag.offset) / 10) * 10;
+    store.updateFixture(drag.wallId, drag.id, { x: nx }, { noCommit: true });
+    cursor.value = 'ew-resize';
+    return;
+  }
   if (drag && drag.type === 'wallMove') {
     if (!drag.moved) {
       if (!beyondSlop(drag, ev)) return;
@@ -418,9 +460,9 @@ function onFloorplanMove(ev, svg) {
   }
   /* 无拖拽：手柄给抓手，柜体给手型，墙体本体给移动光标 */
   if (store.wallDraw) { cursor.value = 'crosshair'; return; }
-  const { wallEl, endEl, cabEl, cornerEl, openingEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl } = floorplanTarget(ev);
   if (cornerEl || endEl) cursor.value = 'grab';
-  else if (openingEl) cursor.value = 'ew-resize';
+  else if (openingEl || fixtureEl) cursor.value = 'ew-resize';
   else if (cabEl) cursor.value = 'pointer';
   else if (wallEl) cursor.value = 'move';
   else cursor.value = 'default';

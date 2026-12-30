@@ -125,8 +125,9 @@ async (page) => {
     };
   });
   ok('G3.1 整面橱柜：6 地柜 + 6 吊柜', g3.ok && g3.n === 12 && g3.baseN === 6 && g3.topN === 6, JSON.stringify({ n: g3.n, b: g3.baseN, t: g3.topN }));
-  ok('G3.2 地柜贴地（y=1880 h=820），吊柜贴顶（y=0 h=700）',
-    g3.ok && g3.baseY === '1880,1880,1880,1880,1880,1880' && g3.baseH === 820 && g3.topY === '0,0,0,0,0,0' && g3.topH === 700,
+  /* M19：吊柜改为「台面完成面上方 700 净空」，顶 y = H − 2240 = 460 */
+  ok('G3.2 地柜贴地（y=1880 h=820），吊柜挂台面上方（y=460 h=700）',
+    g3.ok && g3.baseY === '1880,1880,1880,1880,1880,1880' && g3.baseH === 820 && g3.topY === '460,460,460,460,460,460' && g3.topH === 700,
     `${g3.baseY} / ${g3.topY}`);
   ok('G3.3 地柜布局 = 抽屉/抽屉/门', g3.ok && g3.baseTypes === 'drawer/drawer/door', String(g3.baseTypes));
   const g3geo = await checkRoomy();
@@ -276,13 +277,13 @@ async (page) => {
   /* ================= G6 界面入口 ================= */
   await resetWall(3600, 2700);
   await page.waitForTimeout(400);
-  /* 底部预设区：场景 Tab 在第一个，共 5 张场景卡 */
+  /* 底部预设区：场景 Tab 在第一个；M19 新增「阳台洗衣柜」→ 共 6 张场景卡 */
   const sceneTab = page.locator('.preset-tabs .pt-tab', { hasText: '场景' });
   ok('G6.1 底部预设区有「场景」Tab', (await sceneTab.count()) === 1, `n=${await sceneTab.count()}`);
   await sceneTab.first().click();
   await page.waitForTimeout(250);
   const sceneCards = await page.locator('.scene-card').count();
-  ok('G6.2 场景 Tab 列出 5 个场景模板', sceneCards === 5, `n=${sceneCards}`);
+  ok('G6.2 场景 Tab 列出 6 个场景模板（含 M19 阳台洗衣柜）', sceneCards === 6, `n=${sceneCards}`);
   await page.locator('.scene-card', { hasText: '整面衣柜墙' }).click();
   await page.waitForTimeout(500);
   const ui1 = await run(() => {

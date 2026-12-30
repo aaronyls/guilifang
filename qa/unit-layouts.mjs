@@ -9,7 +9,7 @@
  *   - 场景：整墙排满、跨与跨不重叠、上下柜/中间留空不重叠、小墙直接返回 null
  * ============================================================= */
 import {
-  LAYOUTS, SCENES, buildLayoutCells, buildSceneBays, mirrorCellsX,
+  LAYOUTS, SCENES, buildLayoutCells, buildSceneBays, buildScenePlan, mirrorCellsX,
 } from '../src/core/layouts.js';
 import { MIN_CELL } from '../src/core/cabinet.js';
 
@@ -133,10 +133,29 @@ const kBase = kw.filter((b) => b.name === '地柜');
 const kTop = kw.filter((b) => b.name === '吊柜');
 ok('整面橱柜：6 地柜 + 6 吊柜', kBase.length === 6 && kTop.length === 6, `${kBase.length}/${kTop.length}`);
 ok('整面橱柜：地柜贴地（y=1880 h=820 bottom=100）', kBase.every((b) => b.y === 1880 && b.h === 820 && b.bottom === 100));
-ok('整面橱柜：吊柜贴顶（y=0 h=700 bottom=0）', kTop.every((b) => b.y === 0 && b.h === 700 && b.bottom === 0));
-ok('整面橱柜：中间留出 1180mm 操作台（不重叠）', kTop.every((b) => b.y + b.h === 700) && kBase.every((b) => b.y === 1880));
-ok('整面橱柜：地柜用「地柜」布局（双抽 + 对开门）',
-  kBase.every((b) => b.layout === 'kitchen') && buildLayoutCells(600, 720, 'kitchen').length === 3);
+/* M19：吊柜不再贴顶，改为「台面上方 700 操作净空」——吊柜顶 y = H − 2240 */
+ok('整面橱柜（M19）：吊柜挂在台面上方（y=460 h=700 bottom=0）',
+  kTop.every((b) => b.y === 460 && b.h === 700 && b.bottom === 0));
+ok('整面橱柜（M19）：吊柜底到台面完成面 700 净空，与地柜不重叠',
+  kTop.every((b) => b.y + b.h === 1160) && kBase.every((b) => b.y === 1880)
+  && 1860 - 1160 === 700);
+ok('整面橱柜（M19）：地柜用场景专用布局（双抽 + 单开门圆点拉手）',
+  kBase.every((b) => b.layout === 'kitchen-fx')
+  && buildLayoutCells(600, 720, 'kitchen-fx').length === 3
+  && buildLayoutCells(600, 720, 'kitchen-fx')[2].leaves === 1
+  && buildLayoutCells(600, 720, 'kitchen-fx')[2].handle === 'dot');
+ok('整面橱柜（M19）：场景方案带台面 + 5 类功能位（含冰箱 / 烟机 / 洗碗机）',
+  (() => {
+    const p = buildScenePlan('kitchen-wall', 3600, 2700);
+    return p && p.counter && p.counter.on === true && p.fixtures.length >= 5
+      && ['sink', 'hob', 'hood-wall', 'dishwasher', 'fridge-free'].every((k) => p.fixtures.some((f) => f.kind === k));
+  })());
+ok('阳台洗衣柜（M19）：场景方案带台面 + 洗手盆 / 洗衣机位',
+  (() => {
+    const p = buildScenePlan('balcony-laundry', 3600, 2700);
+    return p && p.counter && p.counter.on === true
+      && p.fixtures.some((f) => f.kind === 'basin') && p.fixtures.some((f) => f.kind === 'washer');
+  })());
 
 /* 满墙电视柜：上吊柜 + 下地柜，中间电视位 */
 const tw = buildSceneBays('tv-wall', 3600, 2700);

@@ -11,6 +11,8 @@ import { makePlanOutline } from './cabinet.js';
 import { doorStyleId } from '../data/doorStyles.js';
 /* M18：门窗洞口规范化（唯一口径在 core/openings.js） */
 import { normalizeOpenings } from './openings.js';
+/* M19：台面参数 / 手工开孔 / 功能位规范化（唯一口径在 core/fixtures.js） */
+import { normalizeCounter, normalizeCutouts, normalizeFixtures } from './fixtures.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
 export const SCHEMA = 3;
@@ -32,7 +34,8 @@ const clampInt = (v, lo, hi, d) => Math.min(hi, Math.max(lo, Math.round(num(v, d
 /* ---------------- 墙段规范化（SCHEMA 3 新增） ----------------
  * 墙段是「沿墙长 × 净高」的立面单元：room.w/h 只是活动墙的镜像缓存，
  * walls[activeWallIdx].length/height 才是唯一真相（加载时由这里写回）。
- * 白名单：id/name/length/height/angle/x/y/curve/thickness/openings —— 其它字段一律丢弃。 */
+ * 白名单：id/name/length/height/angle/x/y/curve/thickness/openings/counter/cutouts/fixtures
+ * —— 其它字段一律丢弃。M19 三个新字段都是加法字段，SCHEMA 保持 3、二次规范化幂等。 */
 function normalizeCurve(c) {
   /* 圆弧墙（P2）：只认 { radius, sweep } 两个有限数值，其它一律当直墙（null） */
   if (!c || typeof c !== 'object') return null;
@@ -59,6 +62,10 @@ export function normalizeWall(w, i, fallback = {}) {
   };
   /* M18：门窗洞口（缺省 []；白名单字段由 openings.js 夹进墙长/墙高范围） */
   wall.openings = normalizeOpenings(o.openings, wall);
+  /* M19：台面参数（缺省 on:false，旧工程零变化）、手工开孔、功能位 */
+  wall.counter = normalizeCounter(o.counter);
+  wall.cutouts = normalizeCutouts(o.cutouts, wall);
+  wall.fixtures = normalizeFixtures(o.fixtures, wall);
   return wall;
 }
 

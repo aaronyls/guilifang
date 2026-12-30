@@ -5,14 +5,15 @@ import { useDesignStore } from '../store/design.js';
 import { getThreeApi } from '../core/sceneBridge.js';
 import { renderWallSVG } from '../core/render2d.js';
 import {
-  buildThreeViewSVG, buildProjectJSON, buildFloorplanExportSVG,
+  buildThreeViewSVG, buildProjectJSON, buildFloorplanExportSVG, buildCounterCutoutSVG,
   svgToPngDataUrl, downloadDataUrl, downloadText, stamp,
 } from '../core/exporters.js';
+import { fixtureSchedule } from '../core/fixtures.js';
 import { partsToCSV } from '../core/parts.js';
 import { downloadDesignerPack } from '../core/designerPack.js';
 
 const store = useDesignStore();
-const checks = ref(['designPack', 'plan', 'effect', 'views', 'project']);
+const checks = ref(['designPack', 'plan', 'cutout', 'points', 'effect', 'views', 'project']);
 const scale = ref(2);
 const exporting = ref(false);
 
@@ -24,6 +25,8 @@ const visible = computed({
 const OPTIONS = [
   { key: 'designPack', name: '设计师方案包', desc: '一个文件全打包：带标注立面图 + 柜体参数与\n分格明细 + 3D 效果图 + 粗估汇总，可打印 PDF\n或直接发给设计师', tag: 'HTML', hot: true },
   { key: 'plan', name: '平面布置图', desc: '多墙体空间俯视图：墙段 / 柜体占位 / 旋转与\n圆弧半径标注，带外形总尺寸，可打印', tag: 'PNG' },
+  { key: 'cutout', name: '台面开孔图', desc: '台面俯视图：自动孔 / 自留孔尺寸、圆角 R、\n距段左与左右余量，给设计师和台面厂核对', tag: 'PNG' },
+  { key: 'points', name: '功能位与水电点位表', desc: '编号 / 功能件 / 面板与机体尺寸 / 净空 /\n开孔 / 水电点位高度与位置，交给水电工', tag: 'CSV' },
   { key: 'effect', name: '3D 渲染效果图', desc: '当前视角的立体效果，PNG 位图', tag: 'PNG' },
   { key: 'views', name: '施工三视图', desc: '含柜门 / 无柜门各一张（无门版暴露内部格局），\n每格中心标注净宽×高，带尺寸标尺，可打印深化', tag: 'PNG' },
   { key: 'elevation', name: '2D 立面图', desc: '当前墙面的立面排版图，无网格背景', tag: 'PNG' },
@@ -50,6 +53,30 @@ async function doExport() {
       const png = await svgToPngDataUrl(svg, scale.value);
       downloadDataUrl(png, `${base}-平面布置图.png`);
       ok++; await sleep(260);
+    }
+    if (has('cutout')) {
+      /* M19：台面开孔图与方案包内嵌的是同一张（同源派生） */
+      const svg = buildCounterCutoutSVG(store.room, { title: '台面开孔图' });
+      const png = await svgToPngDataUrl(svg, scale.value);
+      downloadDataUrl(png, `${base}-台面开孔图.png`);
+      ok++; await sleep(260);
+    }
+    if (has('points')) {
+      const rows = (store.room.walls || []).flatMap((w) => fixtureSchedule(w, store.room.cabinets || []).rows);
+      if (!rows.length) {
+        ElMessage.warning('当前空间没有功能位，已跳过点位表');
+      } else {
+        const head = ['编号', '功能件', '所在墙', '距墙左mm', '下沿离地mm', '面板宽x高', '机体W×H×D',
+          '台面开孔', '净空要求', '水电点位', '备注'];
+        const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+        const lines = [head.map(q).join(',')];
+        rows.forEach((f) => lines.push([
+          f.no, f.name, f.wallName, f.x, f.bottom, f.panel, f.body, f.cut, f.niche,
+          f.utilities.map((u) => `${u.no} ${u.name} 离地${u.h} ${u.where}`).join('；'), f.note,
+        ].map(q).join(',')));
+        downloadText('\uFEFF' + lines.join('\r\n'), `${base}-功能位与水电点位表.csv`, 'text/csv;charset=utf-8');
+        ok++; await sleep(260);
+      }
     }
     if (has('effect')) {
       const api = getThreeApi();

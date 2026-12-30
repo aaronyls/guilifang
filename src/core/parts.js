@@ -23,6 +23,8 @@ import { outlineUnionArea } from './geometry.js';
 import { floorplanSegments, planOutlineWorld } from './planGeom.js';
 import { doorLeaves, DOOR_GAP_MM } from './handles.js';
 import { MATERIALS } from '../data/materials.js';
+/* M19：柜体非破坏性适配（读时派生，不改 cells/panels） */
+import { fixtureDrops, fixtureCutouts, counterRuns, counterReference } from './fixtures.js';
 import {
   MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, SHEET_AREA, thickFactor, LABOR_FACTOR,
   BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, SPECIAL_PANEL_MATS,
@@ -67,6 +69,8 @@ const GROOVE_DEEP = 8;  // 进槽：背板前表面距柜背（槽深）
 const GROOVE_IN = 6;    // 进槽：背板四边各伸入 6mm
 
 const r2 = (v) => Math.round(v * 100) / 100;
+/* M19：分格线段是否被功能位扣掉（BOM 板件与五金共用同一判据） */
+const segDropped = (list, s) => list.some((d) => Math.abs(d.pos - s.pos) < 1 && Math.abs(d.a - s.a) < 1 && Math.abs(d.b - s.b) < 1);
 
 /* 背板厚度：按 specs.back 文案解析 */
 export function backThickness(spec = {}) {
@@ -88,12 +92,20 @@ function bodyMatOf(cb) {
 /**
  * 生成一个柜体的板件清单
  * @param {object} cb 柜体
- * @param {{skip?: string[]}} [opts]
+ * @param {{skip?: string[], wall?: object}} [opts]
+ *   opts.wall = 功能位所在的墙段（带 fixtures / counter）。**不传则行为与 M18 完全一致**。
  * @returns {Array<object>} Part[]
  */
 export function buildParts(cb, opts = {}) {
   const sp = cb.specs || {};
   const skip = new Set(opts.skip || []);
+  const drops = opts.wall && Array.isArray(opts.wall.fixtures) ? fixtureDrops(cb, opts.wall) : null;
+  if (drops) {
+    if (drops.hideParts.back) skip.add('back');
+    if (drops.hideParts.bottom) skip.add('bottom');
+    if (drops.hideParts.top) skip.add('top');
+    if (drops.hideParts.kick) skip.add('kick');
+  }
   const body = bodyOf(cb);
   const t = Math.max(9, Math.round(Number(sp.thick) || 18));
   const D = Math.max(100, Math.round(Number(cb.d) || 600));
@@ -179,6 +191,7 @@ export function buildParts(cb, opts = {}) {
    */
   const seg = cabinetDividerSegments(cb);
   seg.h.forEach((s) => {
+    if (drops && segDropped(drops.shelves, s)) return;
     const L = spanInset(cb, 'h', s.a, s.b).len;
     if (L < 20) return;
     const st = shelfTypeOf(cb, s.pos);
@@ -192,6 +205,7 @@ export function buildParts(cb, opts = {}) {
     if (row) row.shelfType = st;
   });
   seg.v.forEach((s) => {
+    if (drops && segDropped(drops.dividers, s)) return;
     const L = spanInset(cb, 'v', s.a, s.b).len;
     if (L < 20) return;
     add('divider', L, innerDepth, t, { l1: band, l2: band, w1: 0, w2: band }, { note: '竖板：两端 + 前沿封边' });
@@ -209,8 +223,9 @@ export function buildParts(cb, opts = {}) {
 
   /* ---- 3. 门板 / 抽面 / 翻门（四边封边，四周减门缝）---- */
   const dT = Math.max(9, t);
-  (cb.cells || []).forEach((c) => {
+  (cb.cells || []).forEach((c, ci) => {
     if (c.hidden || c.type === 'open') return;
+    if (drops && drops.cells.includes(ci)) return;
     const leaves = c.type === 'door' ? doorLeaves(c) : [{ w: c.w }];
     const dh = Math.max(20, c.h - DOOR_GAP_MM * 2);
     const role = c.type === 'drawer' ? 'drawer' : (c.type === 'door' ? 'door' : 'flip');
@@ -223,6 +238,7 @@ export function buildParts(cb, opts = {}) {
 
   /* ---- 3b. 跨格门板：两个开放格共用一块门板，按合并后的包围盒出料 ---- */
   (cb.panels || []).forEach((p) => {
+    if (drops && drops.panels.includes(p.pid)) return;
     const synth = panelAsCell(p);
     const leaves = doorLeaves(synth);
     const dh = Math.max(20, p.h - DOOR_GAP_MM * 2);
@@ -236,6 +252,18 @@ export function buildParts(cb, opts = {}) {
     });
   });
 
+  /* ---- 3c. M19：功能位同饰面装饰门（front:'panel'，覆盖区原门被扣后补一块） ---- */
+  if (drops) {
+    drops.decorDoors.forEach((dd) => {
+      add('door', Math.max(20, dd.w - DOOR_GAP_MM * 2), Math.max(20, dd.h - DOOR_GAP_MM * 2), dT,
+        { l1: band, l2: band, w1: band, w2: band }, {
+          mat: dd.mat || mat,
+          variant: 'fixtureDoor',
+          note: `${dd.label}；四周减 3mm 门缝，需配电磁/反弹器或按电器面板开连接件`,
+        });
+    });
+  }
+
   /* ---- 4. 底座：底部侧板 / 支撑板 / 踢脚板 ----
    * 柜身离地（bottom>0）且设了脚线高度（plinthH>0）时，底部由三件组成：
    *   底部侧板 ×2 —— 托住柜身，与柜身侧板同一垂直面
@@ -244,7 +272,7 @@ export function buildParts(cb, opts = {}) {
    */
   const plinth = plinthOf(cb, body.bottom);
   /* 柜身离地就必须有底座结构；踢脚板只是「装不装」的选择 */
-  if (plinth.hasBase) {
+  if (plinth.hasBase && !(drops && drops.hideParts.plinth)) {
     if (!hp.left) add('bottomSide', body.bottom, partDepth, t, { l1: band, l2: 0, w1: 0, w2: 0 },
       { note: '底座左侧板，托住柜身' });
     if (!hp.right) add('bottomSide', body.bottom, partDepth, t, { l1: band, l2: 0, w1: 0, w2: 0 },
@@ -317,10 +345,12 @@ export function buildParts(cb, opts = {}) {
 }
 
 /* ---------- 五金统计 ---------- */
-export function cabinetHardware(cb) {
+export function cabinetHardware(cb, opts = {}) {
   const hw = { hinge: 0, bar: 0, dot: 0, slide: 0, pin: 0 };
-  (cb.cells || []).forEach((c) => {
+  const drops = opts.wall && Array.isArray(opts.wall.fixtures) ? fixtureDrops(cb, opts.wall) : null;
+  (cb.cells || []).forEach((c, i) => {
     if (c.hidden) return;
+    if (drops && drops.cells.includes(i)) return;
     if (c.type === 'door') {
       const n = doorLeaves(c).length;
       const per = c.h > 1600 ? 4 : (c.h > 1000 ? 3 : 2);
@@ -333,7 +363,10 @@ export function cabinetHardware(cb) {
   });
   const seg = cabinetDividerSegments(cb);
   /* 层板销只配活动层板：每层两侧各 2 个 = 4 个；固定层板走三合一 / 木销 */
-  seg.h.forEach((s) => { if (shelfTypeOf(cb, s.pos) !== 'fixed') hw.pin += 4; });
+  seg.h.forEach((s) => {
+    if (drops && segDropped(drops.shelves, s)) return;
+    if (shelfTypeOf(cb, s.pos) !== 'fixed') hw.pin += 4;
+  });
   return hw;
 }
 
@@ -450,19 +483,36 @@ export function roomPlanFootprintArea(room) {
 export function buildBOM(wall, opts = {}) {
   const parts = [];
   const byCab = [];
+  const extras = [];
   const hardware = { hinge: 0, bar: 0, dot: 0, slide: 0, pin: 0 };
+  const cabs = wall.cabinets || [];
+  /* M19：w 可能是 room（带 walls[]）或单墙视图；按柜体所属墙段找功能位 */
+  const segs = Array.isArray(wall.walls) ? wall.walls : (Array.isArray(wall.fixtures) ? [wall] : []);
+  const segOf = (cb) => segs.find((w) => w.id === cb.wallId) || (segs.length === 1 ? segs[0] : null);
 
-  (wall.cabinets || []).forEach((cb, i) => {
+  cabs.forEach((cb, i) => {
     if (cb.hidden) return;
-    const rows = buildParts(cb, { code: 'G' + (i + 1) + '-' });
+    const seg = segOf(cb);
+    const rows = buildParts(cb, { code: 'G' + (i + 1) + '-', wall: seg });
     rows.forEach((p) => parts.push(p));
-    const hw = cabinetHardware(cb);
+    const dp = seg && Array.isArray(seg.fixtures) ? fixtureDrops(cb, seg) : null;
+    if (dp) dp.extras.forEach((e) => extras.push({ ...e, cabId: cb.id, cabName: cb.name }));
+    const hw = cabinetHardware(cb, { wall: seg });
     Object.keys(hardware).forEach((k) => { hardware[k] += hw[k]; });
     byCab.push({ id: cb.id, name: cb.name, index: i, count: rows.length, pieces: rows.reduce((a, p) => a + p.qty, 0) });
   });
 
+  /* M19：台面开孔图数据 + 参考项（报价单「参考项」单独列，不进板材 total 公式） */
+  const cutouts = segs.flatMap((w) => fixtureCutouts(w, cabs));
+  const counter = segs.map((w) => counterReference(w, cabs)).reduce((a, r) => {
+    a.items.push(...r.items);
+    a.total += r.total;
+    a.on = a.on || r.on;
+    return a;
+  }, { on: false, items: [], total: 0, mat: 'quartz', matName: '石英石' });
+
   return {
-    parts, byCab, hardware,
+    parts, byCab, hardware, extras, cutouts, counter,
     summary: summarizeParts(parts, { hardware, boardBody: opts.boardBody, boardDoor: opts.boardDoor }),
   };
 }

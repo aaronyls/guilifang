@@ -15,6 +15,14 @@ qa/ref/
 # ---- 日志 ----
 *.log
 
+# ---- 打包 / 压缩产物 ----
+*.zip
+
+# ---- 本地工程样本（.miora 为局部调试留档，非运行必需）----
+docs/assets/*.miora
+
 # ---- 系统 / 编辑器 ----
 .DS_Store
 Thumbs.db
+.vscode/
+.idea/

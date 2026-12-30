@@ -15,9 +15,18 @@
  *  10) hang-height    标了「挂衣 / 长衣 / 短衣」的格子净高不足
  *                     （长衣 ≥ 1300、短衣 ≥ 900、未注明 ≥ 1100，扣上下板厚）
  *  11) opening-blocked 柜体立面挡住同一面墙的门窗洞口（M18）
+ * M19 / T8 功能位六条（只提示、不改数据）：
+ *  12) fx-fit-width      功能位净宽不足
+ *  13) fx-fit-height     嵌入位净高不足
+ *  14) fx-fit-depth      所在柜进深不足（嵌入 ≥550 / 洗碗机 ≥580 / 洗衣机 ≥650）
+ *  15) fx-hood-align     灶上无烟机 / 烟机与灶不同轴
+ *  16) fx-dish-near-sink 洗碗机距水槽 > 3m 或墙面无水槽
+ *  17) fx-oven-under-hob 蒸烤箱/消毒柜装在灶正下方
  * ============================================================= */
 import { cabinetDividerSegments } from './cabinet.js';
 import { leafCount, DOOR_GAP_MM } from './handles.js';
+import { fixtureSpec, fixtureName } from '../data/fixtures.js';
+import { fixtureRect, facadeRect, fixtureCenterX, fixturesForCabinet } from './fixtures.js';
 
 export const CHECK_RULE_NAMES = {
   'over-wall': '超出墙面',
@@ -31,6 +40,12 @@ export const CHECK_RULE_NAMES = {
   'cell-small': '格口过小',
   'hang-height': '挂衣净高',
   'opening-blocked': '挡住洞口',
+  'fx-fit-width': '功能位净宽',
+  'fx-fit-height': '功能位净高',
+  'fx-fit-depth': '功能位净深',
+  'fx-hood-align': '烟机与灶',
+  'fx-dish-near-sink': '洗碗机距水槽',
+  'fx-oven-under-hob': '灶下禁装电器',
 };
 
 const sign = (side) => (Number(side) < 0 ? -1 : 1);
@@ -172,6 +187,96 @@ export function checkRoom(room) {
       }
     }
   }
+
+  /* ---------------- M19 / T8：功能位体检 ----------------
+   * 只基于「功能位目录 + 墙立面几何」可算的量，不猜意图；
+   * issue 带 fixtureId/wallId 供 CheckModal 直接选中功能位。 */
+  const fxIssue = (level, rule, wall, fx, message, extra = {}) => {
+    issues.push({
+      key: `${rule}|${wall.id}|${fx.id}${extra.otherId ? '|' + extra.otherId : ''}`,
+      level,
+      rule,
+      ruleName: CHECK_RULE_NAMES[rule] || rule,
+      cabId: extra.cabId || '',
+      cabName: fixtureName(fx),
+      fixtureId: fx.id,
+      wallId: wall.id,
+      message,
+      ...extra,
+    });
+  };
+  walls.forEach((wall) => {
+    const fxs = (wall && Array.isArray(wall.fixtures)) ? wall.fixtures.filter(Boolean) : [];
+    if (!fxs.length) return;
+    const wallCabs = cabs.filter((cb) => (cb.wallId || (active && active.id)) === wall.id);
+    const hostCabs = (fx) => wallCabs.filter((cb) => fixturesForCabinet(cb, { ...wall, fixtures: [fx] }).length > 0);
+    const specOf = (fx) => fixtureSpec(fx);
+    const byKind = (k) => fxs.filter((f) => f.kind === k);
+    const center = fixtureCenterX;
+
+    fxs.forEach((fx) => {
+      const sp = specOf(fx);
+      const hosts = hostCabs(fx);
+      const host0 = hosts[0];
+      const add = (level, rule, msg, otherId) => fxIssue(level, rule, wall, fx, msg, { cabId: host0 && host0.id, otherId });
+      /* ① 净宽：占位宽 / 覆盖柜跨度 都要 ≥ niche.w */
+      if (sp.niche && sp.niche.w > 0) {
+        const need = sp.niche.w;
+        if (Number(fx.w) + 20 < need) {
+          add('warn', 'fx-fit-width', `${fixtureName(fx)}位宽 ${Math.round(fx.w)}mm，需净宽 ${Math.round(need)}mm（差 ${Math.round(need - fx.w)}mm）`);
+        } else if (hosts.length) {
+          const r = fixtureRect(fx);
+          const span = Math.max(...hosts.map((cb) => {
+            const f = facadeRect(cb);
+            return Math.min(f.x2, r.x2) - Math.max(f.x1, r.x1);
+          }));
+          if (span + 20 < need) {
+            add('warn', 'fx-fit-width', `所在柜可用净宽 ${Math.round(span)}mm，${fixtureName(fx)}需 ${Math.round(need)}mm`);
+          }
+        }
+      }
+      /* ② 净高：嵌入位自身高度 / 柜身净高 */
+      if (sp.install === 'cabinet' && sp.niche && sp.niche.h > 0) {
+        const need = sp.niche.h;
+        if (Number(fx.h) + 20 < need) {
+          add('warn', 'fx-fit-height', `${fixtureName(fx)}开口高 ${Math.round(fx.h)}mm，需 ${Math.round(need)}mm（差 ${Math.round(need - fx.h)}mm）`);
+        }
+      }
+      /* ③ 净深：所在柜进深（取覆盖柜的最小进深） */
+      if (sp.niche && sp.niche.d > 0 && hosts.length) {
+        const d = Math.min(...hosts.map((cb) => Number(cb.d) || 0));
+        if (d + 10 < sp.niche.d) {
+          add('warn', 'fx-fit-depth', `柜深 ${Math.round(d)}mm < ${fixtureName(fx)}需净深 ${Math.round(sp.niche.d)}mm，机器会凸出或装不进`);
+        }
+      }
+      /* ④ 灶上烟机同轴 */
+      if (fx.kind === 'hob') {
+        const hoods = [...byKind('hood-wall'), ...byKind('hood-side')].filter((o) => sign(o.side) === sign(fx.side));
+        const near = hoods.map((o) => ({ o, d: Math.abs(center(o) - center(fx)) })).sort((a, b) => a.d - b.d)[0];
+        if (!near || near.d > 450) {
+          add('tip', 'fx-hood-align', `灶具上方 900mm 范围内没有烟机，建议补一台同轴烟机`);
+        } else if (near.d > 50) {
+          add('tip', 'fx-hood-align', `烟机与灶具中心偏 ${Math.round(near.d)}mm，建议 ≤50mm`, near.o.id);
+        }
+      }
+      /* ⑤ 洗碗机紧邻水槽 */
+      if (fx.kind === 'dishwasher') {
+        const sinks = [...byKind('sink'), ...byKind('basin')].filter((o) => sign(o.side) === sign(fx.side));
+        if (!sinks.length) {
+          add('warn', 'fx-dish-near-sink', `这面墙没有水槽位；洗碗机给排水需靠近水槽（≤3m）且点位在相邻柜`);
+        } else {
+          const d = Math.min(...sinks.map((o) => Math.abs(center(o) - center(fx))));
+          if (d > 3000) add('warn', 'fx-dish-near-sink', `洗碗机距水槽 ${Math.round(d)}mm > 3000mm，给排水过长且不符合就近原则`);
+        }
+      }
+      /* ⑥ 灶下不装蒸烤箱 / 消毒柜 */
+      if (['steam-oven', 'oven', 'sterilizer'].includes(fx.kind)) {
+        const hobs = byKind('hob').filter((o) => sign(o.side) === sign(fx.side));
+        const bad = hobs.find((o) => Math.abs(center(o) - center(fx)) < 200 && Number(fx.y) > Number(o.y));
+        if (bad) add('warn', 'fx-oven-under-hob', `${fixtureName(fx)}装在燃气灶正下方，高温与燃气风险，建议移到高柜或邻跨`, bad.id);
+      }
+    });
+  });
 
   /* 警告在前，同级保持发现顺序 */
   const order = { warn: 0, tip: 1 };

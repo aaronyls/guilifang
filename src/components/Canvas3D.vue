@@ -12,6 +12,9 @@ import { registerThree, setThreeAnchor, getThreeAnchor } from '../core/sceneBrid
 import { getDecorModelSync, requestDecorModel, hasDecorModel, prefetchDecorModels, progressState, onProgress } from '../core/assets3d.js';
 import { decorZOf, zFrameOf, dzOf, cabinetInnerZ } from '../core/decorPlace.js';
 import { SCALE, roomAnchor, wallFrame, localToWorld, worldToLocal, spaceBounds, inwardNormal } from '../core/frame3d.js';
+/* M19：台面派生 / 开孔 / 功能件目录 */
+import { counterRuns, fixtureCutouts, normalizeCounter, fixtureRect, fixtureDrops } from '../core/fixtures.js';
+import { fixtureSpec, fixtureName, COUNTER_MATS } from '../data/fixtures.js';
 
 const store = useDesignStore();
 
@@ -365,6 +368,26 @@ function ensureStaticMats() {
       color: 0xbcd7ea, roughness: 0.08, metalness: 0.0, transparent: true, opacity: 0.28,
       side: THREE.DoubleSide, depthWrite: false,
     });
+    /* M19：台面 / 功能位简模（程序化，零 GLB 增量） */
+    MAT.counter = new THREE.MeshStandardMaterial({ color: 0xeceae4, roughness: 0.42, metalness: 0.02 });
+    MAT.counterEdge = new THREE.LineBasicMaterial({ color: 0x9b9488 });
+    MAT.fx = {
+      steel: new THREE.MeshStandardMaterial({ color: 0xc6cbd1, roughness: 0.28, metalness: 0.72 }),
+      dark: new THREE.MeshStandardMaterial({ color: 0x23262c, roughness: 0.32, metalness: 0.25 }),
+      glass: new THREE.MeshStandardMaterial({ color: 0x1c2733, roughness: 0.12, metalness: 0.45 }),
+      white: new THREE.MeshStandardMaterial({ color: 0xf4f5f6, roughness: 0.5, metalness: 0.03 }),
+      panel: new THREE.MeshStandardMaterial({ color: 0xe8dfd0, roughness: 0.7, metalness: 0 }),
+      trim: new THREE.MeshStandardMaterial({ color: 0x8f959e, roughness: 0.3, metalness: 0.78 }),
+    };
+  }
+  /* 台面材质按参数换色（石英石/岩板/不锈钢/亚克力） */
+  if (MAT.counter) {
+    const seg = store.activeWall;
+    const matId = normalizeCounter(seg && seg.counter).mat;
+    const palette = { quartz: 0xeceae4, sintered: 0x8c8f8e, stainless: 0xc6cbd1, acrylic: 0xf8f8f6 };
+    MAT.counter.color.set(palette[matId] != null ? palette[matId] : palette.quartz);
+    MAT.counter.metalness = matId === 'stainless' ? 0.68 : 0.02;
+    MAT.counter.roughness = matId === 'stainless' ? 0.3 : 0.42;
   }
   // 墙面：浅色主题接近纯白，深色主题改成浅灰（否则一片黑看不出体量）
   MAT.wall.color.set(dark ? 0x44474e : 0xefede8);
@@ -647,6 +670,10 @@ function buildCabinet(cb) {
   const bodyKey = spec.bodyMat || bodyMaterialKey();
   const ud = { kind: 'cabinet', id: cb.id, cellIndex: -1 };
   const hp = spec.hideParts || {};
+  /* M19：功能位非破坏性适配（读时派生）；只在构建期墙段有 fixtures 时生效 */
+  const drops = buildSeg && Array.isArray(buildSeg.fixtures) ? fixtureDrops(cb, buildSeg) : null;
+  const segGone = (list, s) => list.some((d) => Math.abs(d.pos - s.pos) < 1 && Math.abs(d.a - s.a) < 1 && Math.abs(d.b - s.b) < 1);
+  const hide = (k) => !!(drops && drops.hideParts[k]);
 
   /* M2.2 异形柜：平面轮廓（cabinetPlanOutline，x=沿墙 y=深度，顶点可带 r）有圆角时，
    * 3D 用「挤出壳体 + 顶底板薄片」表达；无圆角时下面全部走原 box 路径（行为完全不变）。 */
@@ -704,11 +731,11 @@ function buildCabinet(cb) {
   const innerZ0 = backMode === 'overlay' ? tb : GROOVE + tb;
 
   /* 有圆角时原矩形侧板 / 顶底板 / 背板会戳出轮廓，改由下面的挤出壳体承担 */
-  if (!hp.bottom && !useShell) addBox(g, W - 2 * t, t, bodyD, W / 2, botGap + t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
-  if (!hp.top && !useShell) addBox(g, topOver ? W : W - 2 * t, t, bodyD, W / 2, bTop - t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.bottom && !hide('bottom') && !useShell) addBox(g, W - 2 * t, t, bodyD, W / 2, botGap + t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
+  if (!hp.top && !hide('top') && !useShell) addBox(g, topOver ? W : W - 2 * t, t, bodyD, W / 2, bTop - t / 2, bodyZc, getMatSized(THREE, bodyKey, W, bodyD), ud);
   if (!hp.left && !useShell) addBox(g, t, sideH, bodyD, t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
   if (!hp.right && !useShell) addBox(g, t, sideH, bodyD, W - t / 2, sideY, bodyZc, getMatSized(THREE, bodyKey, bodyD, sideH), ud);
-  if (!hp.back && tb > 0 && !useShell) {
+  if (!hp.back && !hide('back') && tb > 0 && !useShell) {
     const inG = backMode === 'groove' ? 2 * 6 * SCALE : 0;
     const backZ = backMode === 'groove' ? GROOVE + tb / 2 : tb / 2;
     addBox(g, W - 2 * t + inG, bH - 2 * t + inG, tb, W / 2, botGap + bH / 2, backZ,
@@ -728,12 +755,12 @@ function buildCabinet(cb) {
     const shell = extrudePlan(bandShape, bH, shellMat, { ...ud, m22: 'shell' });
     shell.position.y = botGap + bH;             // 占 [botGap, bTop]
     g.add(shell);
-    if (!hp.top) {
+    if (!hp.top && !hide('top')) {
       const plateTop = extrudePlan(outerShape, t, plateMat, { ...ud, m22: 'plate' });
       plateTop.position.y = botGap + bH;        // 向下 t：占 [bTop−t, bTop]
       g.add(plateTop);
     }
-    if (!hp.bottom) {
+    if (!hp.bottom && !hide('bottom')) {
       const plateBottom = extrudePlan(outerShape, t, plateMat, { ...ud, m22: 'plate' });
       plateBottom.position.y = botGap + t;      // 向下 t：占 [botGap, botGap+t]
       g.add(plateBottom);
@@ -759,12 +786,14 @@ function buildCabinet(cb) {
    * 和开料单（parts.js 里的 lf/rt/up/dn）同一套口径。
    * 早先这里直接用线段全长，3D 里层板会顶穿侧板、竖板会顶穿顶底板。 */
   seg.h.forEach((s) => {
+    if (drops && segGone(drops.shelves, s)) return;
     const sp = spanInset(cb, 'h', s.a, s.b);
     const len = Math.max(10, sp.len);
     addBox(g, len * SCALE, t, innerD, (sp.from + len / 2) * SCALE,
       bTop - s.pos * SCALE, innerZ, getInteriorMat(THREE, bodyKey, len * SCALE, D), ud);
   });
   seg.v.forEach((s) => {
+    if (drops && segGone(drops.dividers, s)) return;
     const sp = spanInset(cb, 'v', s.a, s.b);
     const len = Math.max(10, sp.len);
     addBox(g, t, len * SCALE, innerD, s.pos * SCALE,
@@ -789,7 +818,7 @@ function buildCabinet(cb) {
   /* 底部底座：底部侧板 ×2 + 踢脚板（内退 plinthBack）+ 支撑板（中竖板向下延伸）
    * 圆角柜：底座侧板前沿退到轮廓内（D − 前角半径），踢脚板宽度按该深度处的可用宽度收窄 */
   const plinth = plinthOf(cb, body.bottom);
-  if (botGap > 0.02 && plinth.hasBase) {
+  if (botGap > 0.02 && plinth.hasBase && !hide('plinth')) {
     const pH = Math.min(body.bottom, plinth.plinthH) * SCALE;
     const back = plinth.plinthBack * SCALE;
     if (useShell) {
@@ -886,6 +915,7 @@ function buildCabinet(cb) {
   const GAP = 0.006; // 6mm 门缝
   cb.cells.forEach((c, i) => {
     if (c.hidden) return;
+    if (drops && drops.cells.includes(i)) return;   // 功能位占位：不画原门/抽面
     /* 圆角柜：前脸两侧被圆角吃掉，面板按前脸可用 x 区间收窄（否则会穿出壳体） */
     let x0 = c.x;
     let x1 = c.x + c.w;
@@ -983,6 +1013,18 @@ function buildCabinet(cb) {
     }
     if (c.type !== 'door' && c.type !== 'drawer') addHandles(g, hc, bTop, D, udCell);
   });
+
+  /* M19：功能位同饰面装饰门（front:'panel'）—— 覆盖区原门被扣后补一整块 */
+  if (drops && store.showDoors) {
+    drops.decorDoors.forEach((dd) => {
+      const dw = Math.max(0.02, dd.w * SCALE - 0.006);
+      const dh = Math.max(0.02, dd.h * SCALE - 0.006);
+      const cx = (dd.x + dd.w / 2) * SCALE;
+      const cy = bTop - (dd.y + dd.h / 2) * SCALE;
+      addBox(g, dw, dh, t, cx, cy, D - t / 2,
+        getMatSized(THREE, dd.mat, dw, dh), { kind: 'fixtureDoor', id: cb.id, fid: dd.fid });
+    });
+  }
 
   /* 跨格门板：一块门板盖住两个相邻开放格（属性面板「合并门板」生成）。
    * 开合逻辑与单元格门板同一套：pivot 挂在合页边、柜体前平面，把手进同一个 pivot。 */
@@ -1355,6 +1397,13 @@ function registerCellBounds(cb, c, i) {
 function boundsOf(kind, id, extra) {
   if (kind === 'decor') return decorBounds.get(extra && extra.decorId) || null;
   if (kind === 'board') return cellBounds.get(`${id}:${extra && extra.boardIndex}`) || null;
+  /* M19：功能位包围盒在构建时登记（世界坐标，含背面墙 π 旋转） */
+  if (kind === 'fixture') {
+    const wid = (extra && extra.wallId) || (store.selection && store.selection.wallId) || (store.activeWall && store.activeWall.id);
+    if (wid && fixtureBounds.has(`${wid}:${id}`)) return fixtureBounds.get(`${wid}:${id}`);
+    for (const [k, b] of fixtureBounds) { if (k.endsWith(':' + id)) return b; }
+    return null;
+  }
   const cb = store.cabinetById(id);
   const body = cb ? bodyOf(cb) : null;
   if (!cb || !body) return null;
@@ -1656,6 +1705,8 @@ function moveDivDrag(e) {
   const want = Math.round(d.orig + delta);
   d.cur = want;
   d.moved = Math.abs(want - d.orig) >= 1;
+  /* M20：右栏「位置」读数实时跟随（只改选区显示值，柜体数据仍松手才写） */
+  store.previewDividerPos(d.id, want);
   /* 只移动抓手（真实层板数据松手才改），并给一块半透明预览板 */
   const body = bodyOf(cb);
   const seg = wallSegOf(cb);
@@ -1772,6 +1823,7 @@ function rebuild() {
   /* 包围盒登记表每次重建都清空（装饰品 / 单元格尺寸可能变了） */
   decorBounds.clear();
   cellBounds.clear();
+  fixtureBounds.clear();
 
   const room = store.room;
   const walls = roomWalls();
@@ -1916,6 +1968,9 @@ function rebuild() {
       maxDepth = Math.max(maxDepth, Math.max(cb.d, e.v1) * SCALE);
     });
 
+    /* M19：台面（带孔挤出）+ 功能位简模，挂墙 group、不进柜体 holder */
+    buildCounterAndFixtures(seg, wg, ww, wh, roomCabs);
+
     buildSeg = null;
   });
 
@@ -1947,6 +2002,200 @@ function rebuild() {
 let wallCountRef = -1;
 
 let maxDepthRef = 0.6;
+
+/* =============================================================
+ * M19 / T3：台面（带孔）+ 功能位简模
+ *
+ * 台面由 core/fixtures.js 的 counterRuns 实时从地柜派生，开孔由 fixtureCutouts 派生；
+ * 3D 用 THREE.Shape.holes + ExtrudeGeometry 一次挤出带孔板，**不需要 CSG、不加 GLB**。
+ * 墙背面（side=-1）用 holder 绕 Y 转 π + 平移 −墙厚，内部几何一律按 +侧局部坐标写。
+ * 所有几何 userData.kind='fixture'|'counter'，拾取与轮廓走既有链路。
+ * ============================================================= */
+const fixtureBounds = new Map();   // `${wallId}:${fxId}` -> 世界包围盒
+
+function roundedRectShape(path, x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+  path.moveTo(x + rr, y);
+  path.lineTo(x + w - rr, y);
+  if (rr) path.quadraticCurveTo(x + w, y, x + w, y + rr); else path.lineTo(x + w, y);
+  path.lineTo(x + w, y + h - rr);
+  if (rr) path.quadraticCurveTo(x + w, y + h, x + w - rr, y + h); else path.lineTo(x + w, y + h);
+  path.lineTo(x + rr, y + h);
+  if (rr) path.quadraticCurveTo(x, y + h, x, y + h - rr); else path.lineTo(x, y + h);
+  path.lineTo(x, y + rr);
+  if (rr) path.quadraticCurveTo(x, y, x + rr, y); else path.lineTo(x, y);
+  return path;
+}
+
+/** 墙段局部 x（点坐标，中心由调用方加半宽）；背面镜像 */
+function fxLocalX(seg, side, ww, xmm) {
+  return side > 0 ? xmm * SCALE - ww / 2 : ww / 2 - xmm * SCALE;
+}
+
+function fxHolder(wg, side, tw) {
+  if (side > 0) return wg;
+  const h = new THREE.Group();
+  h.rotation.y = Math.PI;
+  h.position.z = -tw;
+  wg.add(h);
+  return h;
+}
+
+function addCounterRun(holder, seg, run, c, cuts, ww, wh, side) {
+  const xa0 = fxLocalX(seg, side, ww, run.x1);
+  const xb0 = fxLocalX(seg, side, ww, run.x2);
+  const xa = Math.min(xa0, xb0);
+  const xb = Math.max(xa0, xb0);
+  const D = run.depth * SCALE;
+  const T = c.thick * SCALE;
+  const shape = roundedRectShape(new THREE.Shape(), xa, -D, xb - xa, D, 0.04);
+  let holeCount = 0;
+  cuts.forEach((cut) => {
+    if (cut.side !== side) return;
+    if (cut.x < run.x1 - 1 || cut.x + cut.w > run.x2 + 1) return;
+    const hx0 = fxLocalX(seg, side, ww, cut.x);
+    const hx1 = fxLocalX(seg, side, ww, cut.x + cut.w);
+    const hx = Math.min(hx0, hx1);
+    const hy = -(cut.y + cut.h) * SCALE;
+    const p = roundedRectShape(new THREE.Path(), hx, hy, cut.w * SCALE, cut.h * SCALE, cut.r * SCALE);
+    shape.holes.push(p);
+    holeCount++;
+  });
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: T, bevelEnabled: false, steps: 1, curveSegments: 6 });
+  /* Extrude 沿 +Z → 绕 X 转 −90° 躺平：(x,y,z) → (x, z, −y)；shape 的 y=−进深 → 世界 z=进深 */
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, MAT.counter);
+  const yBottom = wh - run.baseY * SCALE;
+  mesh.position.y = yBottom;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData = { kind: 'counter', wallId: seg.id, run: run.x1, holes: holeCount, len3d: Math.round(run.x2 - run.x1) };
+  holder.add(mesh);
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 28), MAT.counterEdge);
+  edge.position.y = yBottom;
+  edge.userData = { kind: 'counter', wallId: seg.id };
+  holder.add(edge);
+  /* 后挡水（贴墙）/ 前挡水（贴前沿） */
+  const yTop = wh - run.topY * SCALE;
+  if (c.back > 0) {
+    const bh = c.back * SCALE;
+    addBox(holder, xb - xa, bh, 0.18, (xa + xb) / 2, yTop + bh / 2, 0.09, MAT.counter,
+      { kind: 'counter', wallId: seg.id, part: 'back' });
+  }
+  if (c.front > 0) {
+    const fh = c.front * SCALE;
+    addBox(holder, xb - xa, fh, 0.18, (xa + xb) / 2, yTop + fh / 2, D - 0.09, MAT.counter,
+      { kind: 'counter', wallId: seg.id, part: 'front' });
+  }
+}
+
+function registerFixtureBounds(seg, fx, side, tw, box) {
+  const lx = side > 0 ? box.cx : -box.cx;
+  const lz = side > 0 ? box.cz : -tw - box.cz;
+  const p = toWorld(seg.id, lx, box.cy, lz);
+  fixtureBounds.set(`${seg.id}:${fx.id}`, {
+    cx: p.x, cy: p.y, cz: p.z,
+    w: box.w, h: box.h, d: box.d,
+    rot: rotOf(seg.id) + (side < 0 ? Math.PI : 0),
+  });
+}
+
+/** 一个功能位的程序化简模（按目录 glyph 分类，零外部模型） */
+function addFixtureModel(holder, seg, fx, c, ww, wh, side, tw, runDepth) {
+  const sp = fixtureSpec(fx);
+  const ud = { kind: 'fixture', id: fx.id, wallId: seg.id, fxKind: fx.kind };
+  const W = fx.w * SCALE;
+  const H = (sp.install === 'counter' ? (sp.body ? sp.body.h : 200) : Math.max(sp.panel.h, fx.h)) * SCALE;
+  const D = Math.min((sp.body ? sp.body.d : 550) * SCALE, runDepth * SCALE);
+  const cx = fxLocalX(seg, side, ww, fx.x + fx.w / 2);
+  const cy = sp.install === 'counter'
+    ? wh - fx.y * SCALE
+    : wh - (fx.y + fx.h / 2) * SCALE;
+  const cz = sp.install === 'counter' ? Math.min(D / 2, runDepth * SCALE / 2) : D / 2;
+  const F = MAT.fx;
+  const box = { cx, cy, cz, w: W, h: Math.max(0.08, H), d: Math.max(0.08, D) };
+
+  switch (sp.glyph) {
+    case 'sink':
+    case 'basin': {
+      /* 不锈钢盆：外沿 + 深色内凹 + 立柱龙头 */
+      addBox(holder, W, 0.1, D, cx, cy - 0.06, cz, F.steel, ud);
+      addBox(holder, W * 0.86, 0.16, D * 0.8, cx, cy - 0.22, cz, F.dark, ud);
+      addBox(holder, W * 0.84, 0.04, D * 0.78, cx, cy - 0.3, cz, F.steel, ud);
+      addBox(holder, 0.12, 0.5, 0.12, cx - W * 0.35, cy + 0.22, cz - D * 0.36, F.trim, ud);
+      addBox(holder, 0.36, 0.1, 0.12, cx - W * 0.35 + 0.14, cy + 0.44, cz - D * 0.36, F.trim, ud);
+      break;
+    }
+    case 'hob': {
+      /* 黑色玻璃灶面 + 两个燃烧器圈 */
+      addBox(holder, W, 0.06, D, cx, cy + 0.035, cz, F.glass, ud);
+      [-0.23, 0.23].forEach((k) => {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(Math.min(0.42, W * 0.11), 0.035, 6, 20), F.trim);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(cx + W * k, cy + 0.08, cz);
+        ring.userData = ud;
+        holder.add(ring);
+      });
+      break;
+    }
+    case 'hood':
+    case 'hoodSide': {
+      addBox(holder, W, H * 0.38, D, cx, cy - H * 0.18, cz, F.steel, ud);
+      addBox(holder, W * 0.32, H * 0.5, D * 0.5, cx, cy + H * 0.26, cz - D * 0.2, F.steel, ud);
+      addBox(holder, W, 0.05, D * 0.9, cx, cy - H * 0.38, cz, F.dark, ud);
+      break;
+    }
+    case 'washer':
+    case 'dryer': {
+      addBox(holder, W, H, D, cx, cy, cz, F.white, ud);
+      const door = new THREE.Mesh(new THREE.CylinderGeometry(Math.min(W, H) * 0.3, Math.min(W, H) * 0.3, 0.05, 24), F.glass);
+      door.rotation.x = Math.PI / 2;
+      door.position.set(cx, cy, cz + D / 2 + 0.03);
+      door.userData = ud;
+      holder.add(door);
+      addBox(holder, W * 0.5, 0.08, 0.06, cx, cy + H * 0.38, cz + D / 2 + 0.03, F.trim, ud);
+      break;
+    }
+    case 'fridge': {
+      const mat = fx.front === 'panel' ? F.panel : F.white;
+      addBox(holder, W, H, D, cx, cy, cz, mat, ud);
+      addBox(holder, 0.025, H * 0.92, 0.03, cx, cy, cz + D / 2 + 0.02, F.trim, ud);
+      addBox(holder, 0.06, H * 0.18, 0.08, cx + W * 0.38, cy + H * 0.12, cz + D / 2 + 0.04, F.trim, ud);
+      addBox(holder, 0.06, H * 0.18, 0.08, cx + W * 0.38, cy - H * 0.2, cz + D / 2 + 0.04, F.trim, ud);
+      break;
+    }
+    case 'dishwasher':
+    case 'sterilizer':
+    case 'microwave':
+    case 'oven':
+    default: {
+      const frontMat = fx.front === 'panel' ? F.panel : (sp.glyph === 'oven' || sp.glyph === 'microwave' ? F.glass : F.dark);
+      addBox(holder, W, H, D, cx, cy, cz, F.white, ud);
+      addBox(holder, W * 0.96, H * 0.9, 0.06, cx, cy, cz + D / 2 + 0.035, frontMat, ud);
+      addBox(holder, W * 0.5, 0.07, 0.08, cx, cy + H * 0.36, cz + D / 2 + 0.08, F.trim, ud);
+      break;
+    }
+  }
+  registerFixtureBounds(seg, fx, side, tw, box);
+}
+
+/** 一面墙的台面 + 全部功能位（在 rebuild 的 walls.forEach 里调用） */
+function buildCounterAndFixtures(seg, wg, ww, wh, roomCabs) {
+  const c = normalizeCounter(seg.counter);
+  const tw = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
+  const cuts = fixtureCutouts(seg, roomCabs);
+  const fxs = Array.isArray(seg.fixtures) ? seg.fixtures : [];
+  const sides = [...new Set([1, ...fxs.map((f) => (Number(f.side) < 0 ? -1 : 1))])];
+  sides.forEach((side) => {
+    const holder = fxHolder(wg, side, tw);
+    const runs = c.on ? counterRuns(seg, roomCabs, side) : [];
+    runs.forEach((run) => addCounterRun(holder, seg, run, c, cuts, ww, wh, side));
+    fxs.filter((f) => (Number(f.side) < 0 ? -1 : 1) === side).forEach((fx) => {
+      const run = runs.find((r) => fx.x + fx.w / 2 >= r.x1 && fx.x + fx.w / 2 <= r.x2);
+      addFixtureModel(holder, seg, fx, c, ww, wh, side, tw, run ? run.depth : 620);
+    });
+  });
+}
 
 /* 把相机对准内容（只在初始化 / 切换画布 / 重置视角时调用） */
 function frameScene() {
@@ -2395,6 +2644,11 @@ function initScene() {
       wallMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wall') n++; }); return n; })(),
       /* v3.7：接头墙柱网格数（v3.8 起墙柱已下线，恒为 0；字段保留给旧断言） */
       jointMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wallJoint') n++; }); return n; })(),
+      /* M19：台面 / 功能位 3D 构件（回归验证带孔挤出和简模真的建出来） */
+      counterMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'counter') n++; }); return n; })(),
+      counterHoles: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'counter') n += o.userData.holes || 0; }); return n; })(),
+      fixtureMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'fixture') n++; }); return n; })(),
+      fixtureBoxes: [...fixtureBounds.entries()].map(([key, b]) => ({ key, cx: +b.cx.toFixed(2), cy: +b.cy.toFixed(2), cz: +b.cz.toFixed(2), w: +b.w.toFixed(2), h: +b.h.toFixed(2), d: +b.d.toFixed(2) })),
       wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
       bg: scene && scene.background ? (scene.background.isColor ? '#' + scene.background.getHexString() : 'gradient') : null,
@@ -2627,7 +2881,7 @@ function onPointerDown(e) {
   if (dh) { startDivDrag(e, dh); return; }
   const hit = pick(e);
 
-  if (!hit || hit.kind === 'wall' || hit.kind === 'floor') {
+  if (!hit || hit.kind === 'wall' || hit.kind === 'floor' || hit.kind === 'counter') {
     if (hit && hit.kind === 'wall') {
       /* M3：多墙下点哪面墙就切哪面墙（2D 立面跟着走，属性面板显示该墙） */
       if (roomWalls().length > 1 && hit.wallId) store.selectWall(hit.wallId);
@@ -2671,6 +2925,9 @@ function onPointerDown(e) {
     store.setSelection({ type: 'cabinet', id: hit.id });
   } else if (hit.kind === 'block') {
     store.setSelection({ type: 'block', id: hit.id });
+  } else if (hit.kind === 'fixture') {
+    store.setSelection({ type: 'fixture', wallId: hit.wallId, id: hit.id });
+    return;
   }
 
   const obj = hit.kind === 'block' ? store.blockById(hit.id) : store.cabinetById(hit.id);
@@ -2809,8 +3066,9 @@ function onPointerMove(e) {
     el.style.cursor = 'grab';
   }
   /* 悬停：浅色外轮廓（只在对象变化时写 state，不引起无谓重绘） */
-  store.setHover(hit && hit.kind !== 'wall' && hit.kind !== 'floor'
-    ? { type: hit.kind === 'cell' ? 'board' : hit.kind, id: hit.id, decorId: hit.decorId, boardIndex: hit.cellIndex, pid: hit.pid }
+  store.setHover(hit && hit.kind !== 'wall' && hit.kind !== 'floor' && hit.kind !== 'counter'
+    ? { type: hit.kind === 'cell' ? 'board' : hit.kind, id: hit.id, wallId: hit.wallId,
+        decorId: hit.decorId, boardIndex: hit.cellIndex, pid: hit.pid }
     : null);
 }
 

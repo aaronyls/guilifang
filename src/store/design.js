@@ -8,13 +8,19 @@ import { checkRoom } from '../core/checks.js';
 import {
   clampOpening, clampWallOpenings, makeOpening, normalizeOpenings, openingKind, OPENING_DEFAULT, OPENING_MIN_H,
 } from '../core/openings.js';
+/* M19：功能位 / 台面 / 开孔（数据规范化唯一口径在 core/fixtures.js + data/fixtures.js） */
+import {
+  clampFixture, makeFixture, normalizeCounter, normalizeCutouts, nextCutoutId, nextFixtureId,
+  fixtureCutouts, counterRuns, fixtureDrops, fixtureSchedule, counterReference,
+} from '../core/fixtures.js';
+import { fixtureById as fixtureDefById, fixtureName, FIXTURE_DISCLAIMER } from '../data/fixtures.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 /* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
 import { snapPlanX, roomInterferences } from '../core/planGeom.js';
 /* M13/R2：柜内布局模板 / 场景模板 / 镜像（纯函数在 core/layouts.js） */
 import {
-  layoutById, sceneById, buildLayoutCells, buildSceneBays, mirrorCellsX,
+  layoutById, sceneById, buildLayoutCells, buildSceneBays, buildScenePlan, mirrorCellsX,
 } from '../core/layouts.js';
 import {
   splitCells, removeDivider, moveDivider, moveCellEdge, resizeCabinetEdge,
@@ -78,6 +84,10 @@ function ensureWall(seg, i) {
   /* M18：门窗洞口（缺省 []；旧快照/导入数据在这里补齐并夹进墙面范围） */
   if (!Array.isArray(w.openings)) w.openings = [];
   else w.openings = normalizeOpenings(w.openings, w);
+  /* M19：台面参数 / 手工开孔 / 功能位（缺省值幂等，旧快照零变化） */
+  w.counter = normalizeCounter(w.counter);
+  w.cutouts = normalizeCutouts(w.cutouts, w);
+  if (!Array.isArray(w.fixtures)) w.fixtures = [];
   return w;
 }
 
@@ -495,6 +505,8 @@ export const useDesignStore = defineStore('design', {
         h: seg.height,
         blocks: (r.blocks || []).filter(onSeg),
         cabinets: (r.cabinets || []).filter(onSeg),
+        /* M19：墙段上的台面/开孔/功能位在合成视图里保留只读引用 */
+        counter: seg.counter, cutouts: seg.cutouts, fixtures: seg.fixtures, openings: seg.openings,
       };
     },
     /* 多选：selection.ids 是唯一数据源，type==='multi' 时属性面板显示批量设置 */
@@ -728,6 +740,7 @@ export const useDesignStore = defineStore('design', {
         h: seg.height,
         blocks: (room.blocks || []).filter(onSeg),
         cabinets: (room.cabinets || []).filter(onSeg),
+        counter: seg.counter, cutouts: seg.cutouts, fixtures: seg.fixtures, openings: seg.openings,
       };
     },
     /* M2：切换 2D 视图。单墙空间没有平面图（D2），强制回立面；顶视图任意墙数可用 */
@@ -1225,6 +1238,152 @@ export const useDesignStore = defineStore('design', {
       }
       return true;
     },
+    /* =============================================================
+     * M19 / T5：功能位、台面参数、手工开孔
+     * 全部挂在墙段（walls[i]）上，与 M18 洞口同构；一次增删改 = 一步撤销。
+     * ============================================================= */
+    _wallSeg(wallId) {
+      const room = this.room;
+      const wid = wallId || this.activeWallId;
+      return (room && Array.isArray(room.walls) ? room.walls : []).find((w) => w.id === wid)
+        || (room && room.walls ? room.walls[room.activeWallIdx || 0] : null);
+    },
+    /** 功能位定位：{type:'fixture', wallId, id} */
+    findFixture(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !id) return null;
+      return (wall.fixtures || []).find((f) => f.id === id) || null;
+    },
+    /** 当前选中功能位（属性面板用） */
+    curFixture() {
+      const sel = this.selection;
+      if (!sel || sel.type !== 'fixture') return null;
+      return this.findFixture(sel.wallId, sel.id);
+    },
+    /** 台面 / 开孔 / drops / 点位表 / 参考项的统一读取入口（组件与 QA 都走这里） */
+    counterOf(wallId) { return normalizeCounter(this._wallSeg(wallId) && this._wallSeg(wallId).counter); },
+    counterRunsOf(wallId, side = 1) {
+      const w = this._wallSeg(wallId);
+      return w ? counterRuns(w, this.room.cabinets, side) : [];
+    },
+    cutoutsOf(wallId) {
+      const w = this._wallSeg(wallId);
+      return w ? fixtureCutouts(w, this.room.cabinets) : [];
+    },
+    dropsOf(cb) {
+      const w = this._wallSeg(cb && cb.wallId);
+      return w ? fixtureDrops(cb, w) : null;
+    },
+    scheduleOf(wallId) {
+      const w = this._wallSeg(wallId);
+      return w ? fixtureSchedule(w, this.room.cabinets) : { rows: [], cutouts: [], runs: [] };
+    },
+    counterReferenceOf(wallId) {
+      const w = this._wallSeg(wallId);
+      return w ? counterReference(w, this.room.cabinets) : { on: false, items: [], total: 0 };
+    },
+    /** 添加功能位：优先对齐到选中柜体，否则按目录默认落位到活动墙 */
+    addFixture(kind, opts = {}) {
+      const def = fixtureDefById(kind);
+      if (!def) { ElMessage.warning('未知功能件'); return null; }
+      const wall = this._wallSeg(opts.wallId);
+      if (!wall) return null;
+      if (!Array.isArray(wall.fixtures)) wall.fixtures = [];
+      if (wall.fixtures.length >= 24) { ElMessage.warning('单面墙最多 24 个功能位'); return null; }
+      let anchor = { ...opts };
+      /* 未给锚点时，选中柜体 → 按柜体所在位置对齐 */
+      const sel = this.selection;
+      if (anchor.x == null && sel && (sel.type === 'cabinet' || sel.type === 'board')) {
+        const cb = this.cabinetById(sel.id);
+        if (cb && (!cb.wallId || cb.wallId === wall.id)) {
+          const H = Number(wall.height) || 2800;
+          const b = bodyOf(cb);
+          const w = Math.min(anchor.w || def.panel.w, cb.w);
+          anchor.x = Math.round(cb.x + (cb.w - w) / 2);
+          if (def.install === 'counter') {
+            const runs = counterRuns(wall, this.room.cabinets, cb.side || 1);
+            const run = runs.find((r) => cb.x >= r.x1 - 1 && cb.x + cb.w <= r.x2 + 1);
+            anchor.y = run ? run.topY : cb.y + b.top - 20;
+          } else if (def.install === 'bay' || (def.height && def.height.ref === 'floor')) {
+            anchor.y = Math.max(0, H - (anchor.h || def.panel.h));
+          } else {
+            anchor.y = Math.round(cb.y + b.top);
+          }
+          anchor.side = cb.side || 1;
+        }
+      }
+      if (!opts.noCommit) this.commit();
+      const fx = makeFixture(wall, kind, anchor);
+      wall.fixtures.push(fx);
+      if (!opts.keepSelection) this.selection = { type: 'fixture', wallId: wall.id, id: fx.id };
+      return fx;
+    },
+    updateFixture(wallId, id, patch = {}, opts = {}) {
+      const wall = this._wallSeg(wallId);
+      const list = wall && Array.isArray(wall.fixtures) ? wall.fixtures : null;
+      if (!list) return null;
+      const i = list.findIndex((f) => f.id === id);
+      if (i < 0) return null;
+      if (!opts.noCommit) this.commit();
+      const cur = list[i];
+      if (patch.kind && patch.kind !== cur.kind) {
+        /* 换件：尺寸与 front 回到新目录默认，位置尽量保留 */
+        const next = makeFixture(wall, patch.kind, {
+          id: cur.id, x: cur.x, y: cur.y, side: cur.side, name: '', note: cur.note,
+        });
+        list[i] = next;
+        return next;
+      }
+      const merged = { ...cur };
+      ['x', 'y', 'w', 'h', 'side', 'name', 'front', 'note'].forEach((k) => {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) merged[k] = patch[k];
+      });
+      if (Object.prototype.hasOwnProperty.call(patch, 'spec')) merged.spec = patch.spec;
+      list[i] = { ...clampFixture(wall, merged), id: cur.id };
+      return list[i];
+    },
+    removeFixture(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !Array.isArray(wall.fixtures)) return false;
+      const i = wall.fixtures.findIndex((f) => f.id === id);
+      if (i < 0) return false;
+      this.commit();
+      wall.fixtures.splice(i, 1);
+      if (this.selection && this.selection.type === 'fixture' && this.selection.id === id) {
+        this.selection = { type: 'wall', wallId: wall.id };
+      }
+      return true;
+    },
+    setCounter(wallId, patch = {}) {
+      const wall = this._wallSeg(wallId);
+      if (!wall) return null;
+      this.commit();
+      wall.counter = normalizeCounter({ ...normalizeCounter(wall.counter), ...patch });
+      return wall.counter;
+    },
+    addCutout(wallId, opts = {}) {
+      const wall = this._wallSeg(wallId);
+      if (!wall) return null;
+      if (!Array.isArray(wall.cutouts)) wall.cutouts = [];
+      this.commit();
+      const raw = {
+        id: opts.id || nextCutoutId(wall), label: opts.label || '自留孔',
+        x: opts.x != null ? opts.x : 200, y: opts.y != null ? opts.y : 100,
+        w: opts.w || 650, h: opts.h || 350, r: opts.r == null ? 10 : opts.r,
+      };
+      const c = normalizeCutouts([raw], wall)[0];
+      wall.cutouts.push(c);
+      return c;
+    },
+    removeCutout(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !Array.isArray(wall.cutouts)) return false;
+      const i = wall.cutouts.findIndex((c) => c.id === id);
+      if (i < 0) return false;
+      this.commit();
+      wall.cutouts.splice(i, 1);
+      return true;
+    },
     /* 柜体外轮廓（M2 渲染/拾取用；M1 只保证数据可存可取） */
     setCabinetOutline(cbId, outline) {
       const cb = this.cabinetById(cbId);
@@ -1403,6 +1562,9 @@ export const useDesignStore = defineStore('design', {
       const onActive = (o) => !o.wallId || o.wallId === wid;
       room.blocks = room.blocks.filter((b) => !onActive(b));
       room.cabinets = room.cabinets.filter((c) => !onActive(c));
+      /* M19：柜子清掉后，功能位与手工开孔也要一起清（否则台面派生读到空柜却残留符号） */
+      const seg = this._wallSeg(wid);
+      if (seg) { seg.fixtures = []; seg.cutouts = []; }
       this.selection = { type: 'wall' };
       this.drag = null;
     },
@@ -1415,8 +1577,13 @@ export const useDesignStore = defineStore('design', {
       room.blocks = room.blocks.filter((b) => !onActive(b));
       room.cabinets = room.cabinets.filter((c) => !onActive(c));
       const seg = room.walls[room.activeWallIdx || 0];
-      /* M18：重置活动墙 = 墙尺寸回默认 + 清掉这面墙的门窗洞口（墙厚保留用户设置） */
-      if (seg) { seg.length = ROOM_W; seg.height = ROOM_H; seg.openings = []; }
+      /* M18：重置活动墙 = 墙尺寸回默认 + 清掉这面墙的门窗洞口（墙厚保留用户设置）
+       * M19：功能位 / 手工开孔 / 台面开关一并复位，避免清空后残留"看不见的占位" */
+      if (seg) {
+        seg.length = ROOM_W; seg.height = ROOM_H; seg.openings = [];
+        seg.fixtures = []; seg.cutouts = [];
+        seg.counter = normalizeCounter({ on: false });
+      }
       room.w = ROOM_W;
       room.h = ROOM_H;
       this.selection = { type: 'wall' };
@@ -1568,7 +1735,8 @@ export const useDesignStore = defineStore('design', {
       const wall = this.wall;
       const W = Number(wall && wall.w) || 0;
       const H = Number(wall && wall.h) || 0;
-      const bays = buildSceneBays(sceneId, W, H);
+      const plan = buildScenePlan(sceneId, W, H);
+      const bays = plan && plan.bays;
       if (!bays || !bays.length) {
         ElMessage.warning(`当前墙面（${Math.round(W)}×${Math.round(H)}）放不下「${sc.name}」`);
         return [];
@@ -1577,7 +1745,9 @@ export const useDesignStore = defineStore('design', {
       const minY = Math.min(...bays.map((b) => b.y));
       const bw = Math.max(...bays.map((b) => b.x + b.w)) - minX;
       const bh = Math.max(...bays.map((b) => b.y + b.h)) - minY;
-      const base = findFreePosFor(wall, bw, bh);
+      /* M19：带台面的场景柜体组不贴墙顶（吊柜挂在台面上方），必须贴地找空位，
+       * 否则 findFreePosFor 默认从 y=0 起会把整组上移，地柜悬空。旧场景 bh=墙高，结果不变。 */
+      const base = findFreePosFor(wall, bw, bh, { preferBottom: true });
       if (!base) {
         ElMessage.warning('当前墙面空间不足：先清空墙面，或新建画布再套用场景');
         return [];
@@ -1615,6 +1785,16 @@ export const useDesignStore = defineStore('design', {
         this.room.cabinets.push(cb);
         made.push(cb);
       });
+      /* M19：场景附带的台面参数与功能位一起落库（同一 commit、一步撤销） */
+      const seg = this._wallSeg(wid);
+      if (seg && plan) {
+        if (!Array.isArray(seg.fixtures)) seg.fixtures = [];
+        if (plan.counter) seg.counter = normalizeCounter({ ...normalizeCounter(seg.counter), ...plan.counter });
+        (plan.fixtures || []).forEach((raw) => {
+          const id = nextFixtureId(seg);
+          seg.fixtures.push(clampFixture(seg, { ...raw, id, x: (raw.x || 0) + dx, y: (raw.y || 0) + dy }));
+        });
+      }
       this.selection = made.length === 1
         ? { type: 'cabinet', id: made[0].id }
         : { type: 'multi', id: made[0].id, ids: made.map((c) => c.id) };
@@ -1725,6 +1905,41 @@ export const useDesignStore = defineStore('design', {
         this.selection.pos = np;
       }
       return np;
+    },
+    /* M20：3D 拖层板过程中的实时读数（只改选区显示值，不动柜体数据；松手才 commit） */
+    previewDividerPos(cabinetId, pos) {
+      if (this.selection && this.selection.type === 'divider' && this.selection.id === cabinetId) {
+        this.selection.pos = pos;
+      }
+    },
+    /* M20：开放格宽高直改 —— 贴柜体外轮廓的格联动改柜体尺寸，内部格改分隔线。
+     * 口径与「柜体尺寸」输入一致：宽向右长、高向下长（左上角锚定），越界/重叠自动回退。 */
+    resizeCell(index, key, value) {
+      const cb = this.curCabinet;
+      if (!cb) return 0;
+      const cell = cb.cells[index];
+      if (!cell) return 0;
+      const v = Math.round(Number(value) || 0);
+      const cur = key === 'w' ? cell.w : cell.h;
+      if (!Number.isFinite(v) || v === cur) return 0;
+      if (v < MIN_CELL) {
+        ElMessage.warning(`尺寸不足：最小 ${MIN_CELL} mm`);
+        return 0;
+      }
+      const body = bodyOf(cb);
+      const isW = key === 'w';
+      const outer = isW ? body.ow : body.oh;
+      const atOuter = Math.abs((isW ? cell.x + cell.w : cell.y + cell.h) - outer) < 0.5;
+      const edge = isW ? 'e' : 's';
+      const delta = v - cur;
+      this.commit();
+      const applied = this.dragCellEdge(cb.id, index, edge, delta);
+      if (!applied) {
+        this._undo.pop();
+        ElMessage.warning(atOuter ? '尺寸已到墙边或会与相邻柜体重叠' : '尺寸受相邻单元格限制');
+        return 0;
+      }
+      return applied;
     },
     /* ---------- 拖拽单元格边 ---------- */
     dragCellEdge(cabinetId, cellIndex, edge, delta) {
@@ -2163,6 +2378,16 @@ export const useDesignStore = defineStore('design', {
         if (!wall) return;
         this.commit();
         wall.openings = (wall.openings || []).filter((o) => o.id !== sel.id);
+        this.selection = { type: 'wall', wallId: wall.id };
+        return;
+      }
+      /* M19：功能位（挂在墙段上，删掉即恢复原门板/层板） */
+      if (sel.type === 'fixture') {
+        const wid = sel.wallId || this.activeWallId;
+        const wall = (room.walls || []).find((w) => w.id === wid) || (room.walls || [])[room.activeWallIdx || 0];
+        if (!wall) return;
+        this.commit();
+        wall.fixtures = (wall.fixtures || []).filter((f) => f.id !== sel.id);
         this.selection = { type: 'wall', wallId: wall.id };
         return;
       }

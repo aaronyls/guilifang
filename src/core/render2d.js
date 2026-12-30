@@ -10,6 +10,9 @@ import { findClosedLoops, wallTJoints } from './geometry.js';
 import {
   floorplanSegments, planLocalToWorld, cabPlanWorld, planOutlineWorld, planRectWorld, planFootprint,
 } from './planGeom.js';
+/* M19：台面带 / 开孔 / 功能位符号（与 3D、方案包同源派生） */
+import { normalizeCounter, counterRuns, fixtureCutouts, fixtureDrops } from './fixtures.js';
+import { fixtureSpec, fixtureName } from '../data/fixtures.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -531,6 +534,9 @@ function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
   const t = (spec.thick || 18) * S;
   const hp = spec.hideParts || {};
   const hover = opts.hover || null;
+  /* M19：功能位覆盖层（读时派生，不改 cells）；不传 opts.wall 时与旧版逐像素一致 */
+  const drops = opts.wall && Array.isArray(opts.wall.fixtures) ? fixtureDrops(cb, opts.wall) : null;
+  const segGone = (list, s) => list.some((d) => Math.abs(d.pos - s.pos) < 1 && Math.abs(d.a - s.a) < 1 && Math.abs(d.b - s.b) < 1);
   const inMulti = selection && selection.type === 'multi' && Array.isArray(selection.ids) && selection.ids.includes(cb.id);
   const frameSel = inMulti || (selection && (selection.type === 'cabinet' || ((selection.type === 'board' || selection.type === 'divider') && selection.id === cb.id)));
   /* 柜体悬停：只在「没选中任何东西」或「悬停的是柜体本身」时描浅色边 */
@@ -617,8 +623,21 @@ function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
   /* 单元格 */
   cb.cells.forEach((c, i) => {
     if (c.hidden) return;
+    if (drops && drops.cells.includes(i)) return;   // 功能位占位：原门/抽面不画
     s += `<g data-cell="${cb.id}:${i}">${drawCell(c, i, cb, bo, colors, selection, styleIdx, opts)}</g>`;
   });
+  /* 功能位同饰面装饰门（front:'panel'） */
+  if (drops) {
+    drops.decorDoors.forEach((dd) => {
+      const x = bo.x + dd.x * S;
+      const y = bo.y + dd.y * S;
+      const w = dd.w * S;
+      const h = dd.h * S;
+      s += `<g data-fixture-door="${escXml(dd.fid)}" style="pointer-events:none">`;
+      s += `<rect x="${r2(x + 1)}" y="${r2(y + 1)}" width="${r2(Math.max(1, w - 2))}" height="${r2(Math.max(1, h - 2))}" fill="${cBody}" stroke="${cFrame}" stroke-width="1.4"/>`;
+      s += `<text x="${r2(x + w / 2)}" y="${r2(y + h / 2 + 3)}" text-anchor="middle" font-size="10" fill="${cText}">${escXml(dd.label)}</text></g>`;
+    });
+  }
 
   /* 拉条：结构加强件，只画「透过开放格能看见」的那一段。
    * 门板/抽面是实体面，把拉条整条画在门板上会变成「门上有斜纹」，客户会误读；
@@ -658,6 +677,7 @@ function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
   const seg = cabinetDividerSegments(cb);
   seg.h.forEach((sg) => {
     if (divHidden(cb, 'h', sg.pos)) return;
+    if (drops && segGone(drops.shelves, sg)) return;
     const py = bo.y + sg.pos * S;
     const divSel = selection && selection.type === 'divider' && selection.id === cb.id && selection.dir === 'h' && Math.abs(selection.pos - sg.pos) < 0.5;
     const divHov = !divSel && hover && hover.type === 'divider' && hover.id === cb.id && hover.dir === 'h' && Math.abs(hover.pos - sg.pos) < 0.5;
@@ -667,6 +687,7 @@ function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
   });
   seg.v.forEach((sg) => {
     if (divHidden(cb, 'v', sg.pos)) return;
+    if (drops && segGone(drops.dividers, sg)) return;
     const px = bo.x + sg.pos * S;
     const divSel = selection && selection.type === 'divider' && selection.id === cb.id && selection.dir === 'v' && Math.abs(selection.pos - sg.pos) < 0.5;
     const divHov = !divSel && hover && hover.type === 'divider' && hover.id === cb.id && hover.dir === 'v' && Math.abs(hover.pos - sg.pos) < 0.5;
@@ -714,6 +735,45 @@ function drawCabinet(cb, colors, selection, styleIdx, opts = {}) {
   return s;
 }
 
+/* M19：墙立面的台面横带 + 功能位符号（与平面图 / 3D / 方案包同一份派生数据）。
+ * 坐标与 renderWallSVG 一致：ox=oy=PAD、S=0.16 px/mm，y 从墙顶向下。 */
+export function drawElevationFixtures(wall, colors = {}, opts = {}) {
+  const conf = normalizeCounter(wall && wall.counter);
+  const fxs = Array.isArray(wall && wall.fixtures) ? wall.fixtures : [];
+  if (!conf.on && !fxs.length) return '';
+  const cabs = opts.cabinets || (wall && wall.cabinets) || [];
+  const cText = colors.cText || '#909399';
+  const cFx = '#2563EB';
+  const cCounter = '#d6cbb4';
+  let s = '';
+  if (conf.on) {
+    counterRuns(wall, cabs, 1).forEach((run) => {
+      const h = Math.max(1.5, conf.thick * S);
+      s += `<rect data-counter-elev="1" x="${r2(PAD + run.x1 * S)}" y="${r2(PAD + run.topY * S)}" width="${r2((run.x2 - run.x1) * S)}" height="${r2(h)}" fill="${cCounter}" stroke="${cText}" stroke-width="0.8"/>`;
+      if (conf.back > 0) {
+        s += `<rect x="${r2(PAD + run.x1 * S)}" y="${r2(PAD + (run.topY - conf.back) * S)}" width="${r2((run.x2 - run.x1) * S)}" height="${r2(Math.max(1, conf.back * S))}" fill="${cCounter}" opacity="0.75" style="pointer-events:none"/>`;
+      }
+    });
+  }
+  fxs.forEach((fx) => {
+    const sp = fixtureSpec(fx);
+    const h = sp.install === 'counter' ? Math.max(60, sp.panel.h) : fx.h;
+    const y = sp.install === 'counter' ? fx.y - h : fx.y;
+    const x = PAD + fx.x * S;
+    const yy = PAD + y * S;
+    const w = fx.w * S;
+    const hh = Math.max(4, h * S);
+    s += `<g data-fixture="${escXml(fx.id)}" style="pointer-events:none">`;
+    s += `<rect x="${r2(x)}" y="${r2(yy)}" width="${r2(w)}" height="${r2(hh)}" fill="rgba(37,99,235,0.08)" stroke="${cFx}" stroke-width="1" stroke-dasharray="4 3"/>`;
+    if (w > 34) s += `<text x="${r2(x + w / 2)}" y="${r2(yy + hh / 2 + 3)}" text-anchor="middle" font-size="10" fill="${cFx}">${escXml(fixtureName(fx))}</text>`;
+    if (sp.cutout && opts.showCut !== false) {
+      s += `<text x="${r2(x + w / 2)}" y="${r2(yy + hh + 11)}" text-anchor="middle" font-size="9" fill="${cText}">孔 ${Math.round(sp.cutout.w)}×${Math.round(sp.cutout.h)}</text>`;
+    }
+    s += '</g>';
+  });
+  return s;
+}
+
 /* 生成完整墙面 SVG */
 export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
   const dark = theme === 'dark';
@@ -732,6 +792,9 @@ export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
   const ox = PAD, oy = PAD;
 
   const colors = { cFrame, cBody, cText, cGap, cGapLine, cSeal, cRail: dark ? '#6f7d8f' : '#8fa3bb' };
+  /* M19：功能位数据挂在墙段上；单墙 room 本体没有 → 从 walls[0] 取（只读） */
+  const fxWall = opts.wall || ((wall.walls && wall.walls[0]) || (Array.isArray(wall.fixtures) ? wall : null));
+  const drawOpts = fxWall ? { ...opts, wall: fxWall } : opts;
 
   let s = `<svg width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}" xmlns="http://www.w3.org/2000/svg">`;
   s += buildDefs(cGrid);
@@ -783,7 +846,8 @@ export function renderWallSVG(wall, theme, selection, styleIdx, opts = {}) {
   /* data-* 供画布上「选中对象右上角」的快捷工具条定位用：
    * 直接量 DOM 的 bbox 比按 mm×缩放反算可靠（缩放/居中都不用管）。 */
   wall.blocks.forEach((b) => { s += `<g data-block="${b.id}">${drawBlock(b, cText, selection, opts.hover)}</g>`; });
-  wall.cabinets.forEach((cb) => { s += `<g data-cab="${cb.id}">${drawCabinet(cb, colors, selection, styleIdx, opts)}</g>`; });
+  wall.cabinets.forEach((cb) => { s += `<g data-cab="${cb.id}">${drawCabinet(cb, colors, selection, styleIdx, drawOpts)}</g>`; });
+  if (fxWall) s += drawElevationFixtures(fxWall, colors, { cabinets: wall.cabinets });
 
   /* v3.6：旋转过的柜体在立面上打个角度角标。
    * 立面画的一直是「柜体自己的正视图」（否则旋转 90° 后没法编辑内部），
@@ -967,6 +1031,52 @@ function drawPlanOpenings(sg, wall, c) {
   return out;
 }
 
+/* =============================================================
+ * M19：平面图的台面带 / 开孔虚线 / 功能位符号
+ * 与 3D、导出、报价同一份派生数据（counterRuns / fixtureCutouts）。
+ * ============================================================= */
+function planPoly(sg, pts, side) {
+  return pts.map(([u, v]) => `${r2(planLocalToWorld(sg, 0, u, v, side).x)},${r2(planLocalToWorld(sg, 0, u, v, side).y)}`).join(' ');
+}
+
+export function drawPlanFixtures(sg, wall, room, c) {
+  if (!wall) return '';
+  const conf = normalizeCounter(wall.counter);
+  const fxs = Array.isArray(wall.fixtures) ? wall.fixtures : [];
+  if (!conf.on && !fxs.length) return '';
+  const cabinets = (room && room.cabinets) || [];
+  const cuts = fixtureCutouts(wall, cabinets);
+  const sides = [...new Set([1, ...fxs.map((f) => (Number(f.side) < 0 ? -1 : 1))])];
+  const sel = c.selFixture && c.selFixture.id ? c.selFixture : null;
+  const cCounter = c.dark ? 'rgba(220,214,200,0.30)' : 'rgba(214,203,180,0.46)';
+  const cCut = c.dark ? '#F3B36A' : '#B45309';
+  const cFx = c.dark ? '#7EA6DC' : '#2563EB';
+  let out = '';
+  sides.forEach((side) => {
+    const runs = conf.on ? counterRuns(wall, cabinets, side) : [];
+    runs.forEach((run) => {
+      const pts = planPoly(sg, [[run.x1, 0], [run.x2, 0], [run.x2, run.depth], [run.x1, run.depth]], side);
+      out += `<polygon data-counter="1" points="${pts}" fill="${cCounter}" stroke="${c.cText}" stroke-width="12" style="pointer-events:none"/>`;
+    });
+    cuts.filter((k) => k.side === side).forEach((cut) => {
+      const pts = planPoly(sg, [[cut.x, cut.y], [cut.x + cut.w, cut.y], [cut.x + cut.w, cut.y + cut.h], [cut.x, cut.y + cut.h]], side);
+      out += `<polygon data-cutout="${escXml(cut.id)}" points="${pts}" fill="none" stroke="${cCut}" stroke-width="16" stroke-dasharray="60 40" style="pointer-events:none"/>`;
+    });
+    fxs.filter((f) => (Number(f.side) < 0 ? -1 : 1) === side).forEach((fx) => {
+      const sp = fixtureSpec(fx);
+      const d = Math.min(sp.body ? sp.body.d : 550, 700);
+      const isSel = !!sel && sel.id === fx.id && (!sel.wallId || sel.wallId === sg.id);
+      const pts = planPoly(sg, [[fx.x, 0], [fx.x + fx.w, 0], [fx.x + fx.w, d], [fx.x, d]], side);
+      const mid = planLocalToWorld(sg, 0, fx.x + fx.w / 2, d / 2, side);
+      out += `<g data-fixture="${escXml(fx.id)}" data-fixture-wall="${escXml(sg.id)}" style="cursor:pointer">`;
+      out += `<polygon points="${pts}" fill="${isSel ? 'rgba(37,99,235,0.20)' : 'rgba(37,99,235,0.08)'}" stroke="${isSel ? c.cSel : cFx}" stroke-width="${isSel ? 26 : 14}" stroke-dasharray="70 44"/>`;
+      out += `<text x="${r2(mid.x)}" y="${r2(mid.y + 30)}" text-anchor="middle" font-size="86" fill="${isSel ? c.cSel : cFx}" style="pointer-events:none">${escXml(fixtureName(fx))}</text>`;
+      out += '</g>';
+    });
+  });
+  return out;
+}
+
 export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) {
   const dark = theme === 'dark';
   const cBg = dark ? '#1f2126' : '#f6f7f9';
@@ -991,6 +1101,8 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     cBg,
     cText,
     cSel,
+    dark,
+    selFixture: selection && selection.type === 'fixture' ? { id: selection.id, wallId: selection.wallId } : null,
     cWin: dark ? '#7FB0E0' : '#4F86B8',
     cWinFill: dark ? 'rgba(90,140,190,0.26)' : 'rgba(150,190,225,0.34)',
     cDoor: dark ? '#C9A36B' : '#8A6A3A',
@@ -1105,6 +1217,11 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
   segs.forEach((sg) => {
     const raw = wallById.get(sg.id);
     if (raw) s += drawPlanOpenings(sg, raw, openingColors);
+  });
+  /* M19：台面带 + 开孔虚线 + 功能位符号（画在最上层，功能位可点选） */
+  segs.forEach((sg) => {
+    const raw = wallById.get(sg.id);
+    if (raw) s += drawPlanFixtures(sg, raw, planRoom, openingColors);
   });
 
   if (tmarks.length) {
