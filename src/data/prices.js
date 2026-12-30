@@ -97,6 +97,25 @@ export const BAND_OPTIONS = [0, 0.5, 1, 2];
 /* 综合系数：材料成本 → 对外报价（含开料加工、封边人工、包装运输、门店利润） */
 export const LABOR_FACTOR = 2.2;
 
+/* =============================================================
+ * M27：投影面积计价（整包综合单价）
+ *
+ * 投影面积 = 柜体投影到所在墙面所占面积（并集口径，见 parts.cabinetFootprintArea）。
+ * 行业按投影面积报价时按「宽 × 高 × 综合单价」整包计价（含柜体、门板、封边、基础五金与利润），
+ * 这里把综合单价从当前所选板材单价折算出来，切板材 / 改单价 / 切货币都会同步：
+ *   综合单价 = (柜体板价 × 70% + 柜门板价 × 30%) × 投影展开系数 3.6 × 综合系数 2.2
+ * 3.6 = 每 1㎡ 投影面积对应的综合板件展开面积（柜身 + 层板 + 背板 + 门板 + 损耗）。
+ * ============================================================= */
+export const PROJECTION_BOARD_COEF = 3.6;
+export const PROJECTION_BODY_SHARE = 0.7;
+export const PROJECTION_DOOR_SHARE = 0.3;
+
+/* 报价计价方式：net = 按板件净面积（现口径，精确）；projection = 按投影面积（整包粗估） */
+export const PRICING_MODES = ['net', 'projection'];
+export function normalizePricingMode(v) {
+  return v === 'projection' ? 'projection' : 'net';
+}
+
 /* 顶留空的收口方式 */
 export const TOP_FILL_TYPES = [
   ['none', '不装（留空）'],

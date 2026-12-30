@@ -11,9 +11,11 @@ import {
 /* M19：功能位 / 台面 / 开孔（数据规范化唯一口径在 core/fixtures.js + data/fixtures.js） */
 import {
   clampFixture, makeFixture, normalizeCounter, normalizeCutouts, nextCutoutId, nextFixtureId,
-  fixtureCutouts, counterRuns, fixtureDrops, fixtureSchedule, counterReference,
+  fixtureCutouts, counterRuns, fixtureDrops, fixtureSchedule, counterReference, fitFixtureToHost,
 } from '../core/fixtures.js';
 import { fixtureById as fixtureDefById, fixtureName, FIXTURE_DISCLAIMER } from '../data/fixtures.js';
+/* P1 / M25：水电点位图例库 */
+import { normalizePoints as normPoints, makePoint, clampPoint, nextPointId, pointName as pointTypeName } from '../core/points.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { findFreePosFor, computeFreeRect, resolvePosition, overlaps, snapToWallNetwork, straightenOntoWall } from '../core/geometry.js';
 /* M9/T4.1：平面拖动吸附 + 平面干涉检测（转角对齐 / 穿模提示） */
@@ -29,7 +31,7 @@ import {
 } from '../core/cabinet.js';
 import { buildBOM, buildParts, summarizeParts, cabinetHardware } from '../core/parts.js';
 import {
-  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices,
+  BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices, normalizePricingMode,
 } from '../data/prices.js';
 import {
   snapshot, loadLocal, saveLocal, clearLocal, normalizeProject, parseProjectFile, isFreshMode,
@@ -88,6 +90,9 @@ function ensureWall(seg, i) {
   w.counter = normalizeCounter(w.counter);
   w.cutouts = normalizeCutouts(w.cutouts, w);
   if (!Array.isArray(w.fixtures)) w.fixtures = [];
+  /* P1 / M25：水电点位（旧快照补 []） */
+  if (!Array.isArray(w.points)) w.points = [];
+  else w.points = normPoints(w.points, w);
   return w;
 }
 
@@ -430,6 +435,8 @@ export const useDesignStore = defineStore('design', {
       boardDoor: BOARD_DOOR_DEFAULT,
       /* M20：板材单价自定义（按基材 key 覆盖默认价，空对象 = 全用默认价） */
       boardPrices: {},
+      /* M27：报价计价方式 —— net = 按板件净面积（默认/现口径）；projection = 按投影面积（整包综合单价） */
+      pricingMode: 'net',
       /* 持久化 */
       noPersist: isFreshMode(),
       restored: false,
@@ -450,6 +457,7 @@ export const useDesignStore = defineStore('design', {
       if (BOARD_TYPES[auto.boardBody]) base.boardBody = auto.boardBody;
       if (BOARD_TYPES[auto.boardDoor]) base.boardDoor = auto.boardDoor;
       base.boardPrices = normalizeBoardPrices(auto.boardPrices);
+      base.pricingMode = normalizePricingMode(auto.pricingMode);
       base.savedAt = auto.savedAt;
       base.restored = true;
       hydrate(base);
@@ -1359,6 +1367,30 @@ export const useDesignStore = defineStore('design', {
       }
       return true;
     },
+    /* P1 / M24：自动模数 —— 把宿主柜宽/高/深放大到能装下该功能位的标准模数（一步撤销）。
+     * 返回 { ok, changed, cabId, notes }；没有可改的项时不进撤销栈。 */
+    autoFitFixture(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      const list = wall && Array.isArray(wall.fixtures) ? wall.fixtures : null;
+      if (!list) return null;
+      const fx = list.find((f) => f.id === id);
+      if (!fx) return null;
+      const idx = list.indexOf(fx);
+      this.commit();
+      const res = fitFixtureToHost(wall, fx, this.room.cabinets);
+      if (!res.changed) {
+        this._undo.pop();
+        return res;
+      }
+      const fixed = clampFixture(wall, fx);
+      fixed.id = fx.id;
+      list[idx] = fixed;
+      if (res.cabId) {
+        const cb = this.cabinetById(res.cabId);
+        if (cb) ensureSpecs(cb);
+      }
+      return res;
+    },
     setCounter(wallId, patch = {}) {
       const wall = this._wallSeg(wallId);
       if (!wall) return null;
@@ -1371,14 +1403,29 @@ export const useDesignStore = defineStore('design', {
       if (!wall) return null;
       if (!Array.isArray(wall.cutouts)) wall.cutouts = [];
       this.commit();
+      const circle = opts.shape === 'circle';
       const raw = {
-        id: opts.id || nextCutoutId(wall), label: opts.label || '自留孔',
+        id: opts.id || nextCutoutId(wall), label: opts.label || (circle ? '自留圆孔' : '自留孔'),
+        shape: circle ? 'circle' : 'rect',
         x: opts.x != null ? opts.x : 200, y: opts.y != null ? opts.y : 100,
-        w: opts.w || 650, h: opts.h || 350, r: opts.r == null ? 10 : opts.r,
+        w: opts.w || (circle ? 400 : 650), h: opts.h || (circle ? 400 : 350),
+        r: opts.r == null ? (circle ? 200 : 10) : opts.r,
       };
       const c = normalizeCutouts([raw], wall)[0];
       wall.cutouts.push(c);
       return c;
+    },
+    /* P1：编辑手工开孔（形状 / 尺寸 / 位置 / 圆角半径） */
+    updateCutout(wallId, id, patch = {}) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !Array.isArray(wall.cutouts)) return null;
+      const i = wall.cutouts.findIndex((c) => c.id === id);
+      if (i < 0) return null;
+      this.commit();
+      const merged = { ...wall.cutouts[i], ...patch };
+      if (merged.shape === 'circle') { merged.h = merged.w; merged.r = Math.round(Number(merged.w) / 2); }
+      wall.cutouts[i] = normalizeCutouts([merged], wall)[0] || wall.cutouts[i];
+      return wall.cutouts[i];
     },
     removeCutout(wallId, id) {
       const wall = this._wallSeg(wallId);
@@ -1387,6 +1434,98 @@ export const useDesignStore = defineStore('design', {
       if (i < 0) return false;
       this.commit();
       wall.cutouts.splice(i, 1);
+      return true;
+    },
+    /* =============================================================
+     * P1 / M25：水电点位图例库（wall.points[]）
+     * 与 wall.fixtures 同构：增删改各一步撤销；拖动改 x 走 {noCommit:true}。
+     * ============================================================= */
+    findPoint(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !id) return null;
+      return (wall.points || []).find((p) => p.id === id) || null;
+    },
+    curPoint() {
+      const sel = this.selection;
+      if (!sel || sel.type !== 'point') return null;
+      return this.findPoint(sel.wallId, sel.id);
+    },
+    pointsOf(wallId) {
+      const wall = this._wallSeg(wallId);
+      return wall ? normPoints(wall.points, wall) : [];
+    },
+    addPoint(type = 'socket10', opts = {}) {
+      const wall = this._wallSeg(opts.wallId);
+      if (!wall) return null;
+      if (!Array.isArray(wall.points)) wall.points = [];
+      if (wall.points.length >= 40) { ElMessage.warning('单面墙最多 40 个点位'); return null; }
+      const anchor = { ...opts };
+      /* 未给锚点时跟随当前选中功能位 / 柜体中心落位 */
+      const sel = this.selection;
+      if (anchor.x == null && sel) {
+        if (sel.type === 'fixture') {
+          const fx = this.findFixture(sel.wallId || wall.id, sel.id);
+          if (fx) anchor.x = Math.round(fx.x + fx.w / 2);
+        } else if (sel.type === 'cabinet' || sel.type === 'board') {
+          const cb = this.cabinetById(sel.id);
+          if (cb) anchor.x = Math.round(cb.x + cb.w / 2);
+        }
+      }
+      if (!opts.noCommit) this.commit();
+      const pt = makePoint(wall, type, anchor);
+      wall.points.push(pt);
+      if (!opts.keepSelection) this.selection = { type: 'point', wallId: wall.id, id: pt.id };
+      return pt;
+    },
+    updatePoint(wallId, id, patch = {}, opts = {}) {
+      const wall = this._wallSeg(wallId);
+      const list = wall && Array.isArray(wall.points) ? wall.points : null;
+      if (!list) return null;
+      const i = list.findIndex((p) => p.id === id);
+      if (i < 0) return null;
+      if (!opts.noCommit) this.commit();
+      const merged = { ...list[i] };
+      ['type', 'x', 'h', 'side'].forEach((k) => {
+        if (Object.prototype.hasOwnProperty.call(patch, k)) merged[k] = patch[k];
+      });
+      list[i] = { ...clampPoint(wall, merged), id: list[i].id };
+      return list[i];
+    },
+    removePoint(wallId, id) {
+      const wall = this._wallSeg(wallId);
+      if (!wall || !Array.isArray(wall.points)) return false;
+      const i = wall.points.findIndex((p) => p.id === id);
+      if (i < 0) return false;
+      this.commit();
+      wall.points.splice(i, 1);
+      if (this.selection && this.selection.type === 'point' && this.selection.id === id) {
+        this.selection = { type: 'wall', wallId: wall.id };
+      }
+      return true;
+    },
+    /* P1：台面高低台快捷 —— 贴地地柜顶面抬高 / 降低 delta（底边仍贴地，单元格贴底跟着伸缩）
+     * 台面由 counterRuns 实时派生，顶高不同自动分段 → 天然形成高低台。 */
+    bumpCabinetTop(cbId, delta) {
+      const cb = this.cabinetById(cbId);
+      if (!cb) return false;
+      const d = Math.round(Number(delta) || 0);
+      if (!d) return false;
+      const wall = this._wallSeg(cb.wallId);
+      const H = Math.max(1000, Math.round(Number(wall && wall.height) || 2800));
+      if (Math.abs(Number(cb.y) + Number(cb.h) - H) > 5) return false;
+      const nh = Number(cb.h) + d;
+      if (nh < MIN_CELL || Number(cb.y) - d < 0) return false;
+      this.commit();
+      const b = bodyOf(cb);
+      const oh0 = b.oh;
+      (cb.cells || []).forEach((c) => {
+        if (Math.abs(Number(c.y) + Number(c.h) - oh0) < 0.5) c.h = Math.max(MIN_CELL, Number(c.h) + d);
+      });
+      (cb.panels || []).forEach((p) => {
+        if (Math.abs(Number(p.y) + Number(p.h) - oh0) < 0.5) p.h = Math.max(60, Number(p.h) + d);
+      });
+      cb.h = nh;
+      cb.y = Number(cb.y) - d;
       return true;
     },
     /* 柜体外轮廓（M2 渲染/拾取用；M1 只保证数据可存可取） */
@@ -1734,13 +1873,13 @@ export const useDesignStore = defineStore('design', {
 
     /* 场景模板：按活动墙宽高整墙排布一组柜体（一次 commit = 一步撤销）
      * 场景按整墙设计 → 用包围盒找空位；墙面放不下（已有柜体 / 墙太小）不改数据 */
-    applyScene(sceneId) {
+    applyScene(sceneId, opts = null) {
       const sc = sceneById(sceneId);
       if (!sc) return [];
       const wall = this.wall;
       const W = Number(wall && wall.w) || 0;
       const H = Number(wall && wall.h) || 0;
-      const plan = buildScenePlan(sceneId, W, H);
+      const plan = buildScenePlan(sceneId, W, H, opts);
       const bays = plan && plan.bays;
       if (!bays || !bays.length) {
         ElMessage.warning(`当前墙面（${Math.round(W)}×${Math.round(H)}）放不下「${sc.name}」`);
@@ -2157,6 +2296,13 @@ export const useDesignStore = defineStore('design', {
       const next = { ...this.boardPrices };
       delete next[key];
       this.boardPrices = next;
+      this.scheduleAutoSave();
+    },
+    /* M27：切换报价计价方式（net 板件净面积 / projection 投影面积） */
+    setPricingMode(mode) {
+      const next = normalizePricingMode(mode);
+      if (this.pricingMode === next) return;
+      this.pricingMode = next;
       this.scheduleAutoSave();
     },
     openHelp() { this.helpVisible = true; },
@@ -2829,6 +2975,7 @@ export const useDesignStore = defineStore('design', {
         boardBody: this.boardBody,
         boardDoor: this.boardDoor,
         boardPrices: this.boardPrices,
+        pricingMode: this.pricingMode,
         canvases: this.canvases,
       });
       if (ok) this.savedAt = Date.now();
@@ -2848,6 +2995,7 @@ export const useDesignStore = defineStore('design', {
       if (data.boardBody && BOARD_TYPES[data.boardBody]) this.boardBody = data.boardBody;
       if (data.boardDoor && BOARD_TYPES[data.boardDoor]) this.boardDoor = data.boardDoor;
       this.boardPrices = normalizeBoardPrices(data.boardPrices);
+      this.pricingMode = normalizePricingMode(data.pricingMode);
       this.selection = { type: 'wall' };
       this.drag = null;
       this.snapLines = [];

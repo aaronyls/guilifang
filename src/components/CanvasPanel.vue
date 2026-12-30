@@ -11,6 +11,10 @@ import MiniPlan from './MiniPlan.vue';
 
 const store = useDesignStore();
 const scrollEl = ref(null);
+/* 2D 缩放平移（px，屏幕坐标）：滚轮缩放时用平移补偿，保证光标下的图纸点不动 */
+const panX = ref(0);
+const panY = ref(0);
+const zoomStyle = computed(() => ({ '--zoom-pan-x': panX.value + 'px', '--zoom-pan-y': panY.value + 'px' }));
 
 const is2d = computed(() => store.viewMode === '2d');
 /* v3.7：2D 只剩平面图（用户已确认去掉 2D 立面视图）；顶部 Tab = 平面图 / 3D 效果。
@@ -67,11 +71,30 @@ function setZoom(z) {
   userScale = next / (lastFit || 1);
   applyFit();
 }
-function zoomBy(factor) { setZoom(store.zoom * factor); }
+function resetPan() { panX.value = 0; panY.value = 0; }
+function zoomBy(factor) {
+  resetPan();
+  setZoom(store.zoom * factor);
+}
 function onWheel(e) {
   if (!is2d.value) return;
   e.preventDefault();
-  zoomBy(e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+  const wrap = scrollEl.value;
+  const oldZ = store.zoom || 1;
+  const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
+  setZoom(oldZ * factor);
+  const newZ = store.zoom || 1;
+  if (wrap && Math.abs(newZ - oldZ) > 1e-6) {
+    /* 画布以 flex 居中：缩放中心 = 视口中心（不受 pan 影响）。
+     * 令光标下的图纸点缩放前后屏幕位置不变：pan' = pan + (p - C) * (1 - newZ/oldZ) */
+    const wr = wrap.getBoundingClientRect();
+    const cx = wr.left + wr.width / 2;
+    const cy = wr.top + wr.height / 2;
+    const rx = (e.clientX - cx - panX.value) / oldZ;
+    const ry = (e.clientY - cy - panY.value) / oldZ;
+    panX.value += rx * (oldZ - newZ);
+    panY.value += ry * (oldZ - newZ);
+  }
 }
 
 onMounted(() => {
@@ -89,7 +112,7 @@ onBeforeUnmount(() => {
 /* 视图切换 / 墙数 / 空间 / 活动墙变化 → 重新适配取景（top 视图跟随当前墙） */
 watch(
   () => [store.canvasMode, store.wallCount, store.currentCanvas, store.room.activeWallIdx],
-  () => nextTick(applyFit),
+  () => { resetPan(); nextTick(applyFit); },
 );
 /* 墙面尺寸变化 → 立面重新适配。
  * 平面图里不能跟：拖端点会连续改墙长，重算 zoom 会让「屏幕 → mm」比例
@@ -122,7 +145,7 @@ watch(
         @click="store.viewMode = '3d'">3D 效果</button>
     </div>
 
-    <div ref="scrollEl" class="canvas-scroll" :class="{ 'is-3d': !is2d }" @wheel="onWheel">
+    <div ref="scrollEl" class="canvas-scroll" :class="{ 'is-3d': !is2d }" :style="zoomStyle" @wheel="onWheel">
       <Canvas2D v-show="is2d" />
       <Canvas3D v-if="show3d" v-show="!is2d" />
     </div>

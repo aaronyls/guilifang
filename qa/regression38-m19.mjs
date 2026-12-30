@@ -338,7 +338,10 @@ async (page) => {
     const m = await import('/src/core/checks.js');
     return { ok: true, names: Object.keys(m.CHECK_RULE_NAMES).filter((k) => k.startsWith('fx-')) };
   });
-  ok('G7.3 CHECK_RULE_NAMES 含 6 条 fx 规则中文名', g7names.ok && g7names.names.length === 6, g7names.names.join(','));
+  ok('G7.3 CHECK_RULE_NAMES 含 13 条 fx 规则中文名（P0 6 + P1 7）',
+    g7names.ok && g7names.names.length === 13
+    && ['fx-clearance', 'fx-hood-height', 'fx-sink-hob-gap', 'fx-steam-above-oven', 'fx-washer-box', 'fx-counter-margin', 'fx-counter-height'].every((k) => g7names.names.includes(k)),
+    g7names.names.join(','));
   ok('G7.4 全流程无 pageerror', errs.length === 0, errs.slice(0, 3).join(' ; '));
 
   return log;

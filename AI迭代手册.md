@@ -14,10 +14,10 @@
 | 产品 | **柜立方 CabiCube** · 定制柜效果设计工具（纯前端、离线单文件、file:// 双击即用） |
 | 一句话定位 | 快速搭出柜子基础框架 → 看效果调到满意 → **导出带标注尺寸的设计图交设计师**（工程图与精确报价由设计师做） |
 | 技术栈 | Vue 3 + Vite + Pinia + Element Plus + Three.js（无后端、无构建时外部请求） |
-| 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈7.14MB，文件名不可变） |
-| 当前版本 | v4.8 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** + **M15 样式效果（R3：门板造型库 / 一键换装 / 3D 视角预设）** + **M16 设计助手（R4：方案体检 / 新手引导 / 平板触控）** + **M17 界面视觉升级（Architectural Studio 设计语言 / 玻璃浮层 / 自适应顶栏 / 3D 渐变棚景）** + **M18 墙体厚度自定义（60–400）+ 门窗洞口（门/窗贯穿开洞、平面符号与沿墙拖动、3D 门窗套与玻璃、导出与持久化、体检挡洞口）** + **M19 功能位系统 P0（功能件目录 / 挂墙功能位 / 台面实时派生与开孔 / 非破坏性 drops / 3D 带孔台面 / 6 条体检 / 场景升级 / 点位表与开孔图 / 报价参考项）** + **M20 界面三修（分层弹窗按钮单行 / 开放格宽高直改联动柜体 / 3D 拖层板实时读数）** + **M21 共用门板 3D 可选 + 板材单价自定义（工程级覆盖表 / 报价·BOM·方案包全链路）** + **M22 品牌识别（柜立方 CabiCube + 产品 LOGO 落位顶栏 / 加载页 / favicon / 方案包 / 图纸）** |
-| 验证水位 | 在线 **1587 PASS / 0 FAIL**（50 套）= 1575（M21）+ **12（r42 品牌）**；离线 **23 + 8 PASS / 0 FAIL**、构建自检 15 项；离线包 **7,193,417 B**（sha256 `fefce372…`） |
-| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）** → **M15（R3 门板造型库 / 一键换装 / 视角预设）** → **M16（R4 方案体检 / 新手引导 / 平板触控）** → **M17（界面视觉升级 v4.7，2026-12-28）** → **M18（墙厚自定义 + 门窗洞口 v4.8，2026-12-28）** → **M19（功能位系统 P0 v4.9，2026-12-29）** → **M20（界面三修 v4.10，2026-12-30）** → **M21（共用门板可选 + 板材单价自定义 v4.11，2026-12-30）** → **M22（品牌识别：柜立方 CabiCube + LOGO，v4.12，2026-12-30）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§30；M19 方案见 `docs/定制柜功能位系统-研究与实施计划.md`） |
+| 唯一交付物 | `dist/柜立方-离线单文件版.html`（≈7.29MB，文件名不可变） |
+| 当前版本 | v4.8 = v3.0 R1/R1+ + **M1 多墙地基** + **M2 平面图/异形** + **M3 多墙 3D** + **M4 墙体几何** + **M5 柜体旋转** + **M6 双面墙 / 四分之一圆弧 / 2D 立面下线** + **M7 画墙工具** + **M8 接头端面贴侧面 / 接墙角度吸附** + **M9 交付闭环（面积口径 + 方案包平面图/按面立面 + 转角吸附/干涉）** + **M10 3D 直改分格（拖层板/中竖板抓手）** + **M11 3D 墙身接头闭合（2D/3D 墙带口径分离）** + **M12 3D 墙身斜接（斜墙端面沿宿主外表面切）** + **M13 搭建效率（R2：柜内布局模板 / 场景模板 / 镜像柜体）** + **M14 把手对齐（预设 / 布局 / 场景）+ 3D 抽屉随开门抽出** + **M15 样式效果（R3：门板造型库 / 一键换装 / 3D 视角预设）** + **M16 设计助手（R4：方案体检 / 新手引导 / 平板触控）** + **M17 界面视觉升级（Architectural Studio 设计语言 / 玻璃浮层 / 自适应顶栏 / 3D 渐变棚景）** + **M18 墙体厚度自定义（60–400）+ 门窗洞口（门/窗贯穿开洞、平面符号与沿墙拖动、3D 门窗套与玻璃、导出与持久化、体检挡洞口）** + **M19 功能位系统 P0（功能件目录 / 挂墙功能位 / 台面实时派生与开孔 / 非破坏性 drops / 3D 带孔台面 / 6 条体检 / 场景升级 / 点位表与开孔图 / 报价参考项）** + **M20 界面三修（分层弹窗按钮单行 / 开放格宽高直改联动柜体 / 3D 拖层板实时读数）** + **M21 共用门板 3D 可选 + 板材单价自定义（工程级覆盖表 / 报价·BOM·方案包全链路）** + **M22 品牌识别（柜立方 CabiCube + 产品 LOGO 落位顶栏 / 加载页 / favicon / 方案包 / 图纸）** + **M23 设置与交互深化（设置抽屉：中英双语 / 12 种计价货币 / 5 种长度单位；3D 拖洞口与功能位吸附对齐；滚轮光标锚定缩放；开门 100%=原 85%；报价/开料单按画布统计）** + **M24 功能位 P1-A（自动模数：对齐宿主柜宽/高/深标准档位；体检新增 7 条散热/净距/台面规则 + 自动调整按钮；自由开孔圆孔/圆角矩形可编辑；3D 防水盘/散热槽/通风孔/过管孔表现）** + **M25 功能位 P1-B（水电点位图例库 wall.points[] 可拖 + 水电点位图与方案包/导出；台面参数 前伸/挡水/圆角 R 与高低台快捷；场景扩展：厨房可选件 洗碗机/蒸烤箱/冰箱 + 餐边水吧 + 浴室柜）** + **M26 3D 选区与翻门修（开放格/面板选中轮廓对齐柜身顶；上/下翻门绕水平合页轴开合；长柜翻门条形把手横装贴开启边；选中墙体 3D 蓝框 + 快捷条锚点/标签）** + **M27 计价方式与导出弹窗（报价新增按板件净面积 / 按投影面积切换；投影综合单价 = 板价加权 × 3.6 × 2.2；导出弹窗加宽至 860px + 单行说明，一屏完整显示）** |
+| 验证水位 | 在线 **1769 PASS / 0 FAIL**（57 套）= M26 1750（56 套）+ **19（r47 M27）**；离线 **23 + 8 PASS / 0 FAIL**、构建自检 15 项；离线包 **7,295,994 B**（sha256 `c24bbf1a…`） |
+| 接手状态 | 2026-11-11 M1/M2；2026-11-13 M3/M4/M5；2026-11-16 M6 → M7 → M8 → **M9（M4 交付闭环）** → **M10（3D 直改分格）** → **M11（3D 墙身接头闭合）** → **M12（3D 墙身斜接）** → **M13（R2 搭建效率：布局模板 / 场景模板 / 镜像）** → **M14（把手对齐 + 3D 抽屉抽出）** → **M15（R3 门板造型库 / 一键换装 / 视角预设）** → **M16（R4 方案体检 / 新手引导 / 平板触控）** → **M17（界面视觉升级 v4.7，2026-12-28）** → **M18（墙厚自定义 + 门窗洞口 v4.8，2026-12-28）** → **M19（功能位系统 P0 v4.9，2026-12-29）** → **M20（界面三修 v4.10，2026-12-30）** → **M21（共用门板可选 + 板材单价自定义 v4.11，2026-12-30）** → **M22（品牌识别：柜立方 CabiCube + LOGO，v4.12，2026-12-30）** → **M23（设置抽屉 / 3D 洞口与功能位拖动 / 光标锚定缩放 / 开门 85% 口径 / 按画布统计，v4.13，2026-12-30）** → **M24（功能位 P1-A：自动模数 / 7 条新体检 + 自动调整 / 圆形开孔编辑 / 3D 适配表现，v4.14，2026-12-30）** → **M25（功能位 P1-B：水电点位图例与点位图 / 台面参数与高低台 / 场景可选件 + 餐边水吧 + 浴室柜，v4.15，2026-12-30）** → **M26（3D 选区与翻门修：格选中轮廓对齐 / 翻门开合 / 翻门把手横装 / 墙体选中轮廓与锚点，v4.16，2026-12-30）** → **M27（计价方式：按板件净面积 / 按投影面积切换 + 导出弹窗加宽一屏显示，v4.17，2026-12-30）**（记录见 `docs/迭代准备-多墙体P0开工.md` §15–§30；M19 方案见 `docs/定制柜功能位系统-研究与实施计划.md`） |
 
 ---
 
@@ -101,7 +101,7 @@ src/
     GuideModal.vue      M16 新手引导（三步上手 + 一键示例衣柜墙；首次启动无工程时自动弹）
   data/                 presets/styles/doorStyles/decor/prices/materials/index
 scripts/                构建 + 模型生成（Python：pack/optimize/gen-parametric）
-qa/                     ★ 回归脚本 40 套（含 unit-*）+ 统一 runner `qa/_runner.mjs` + verify-offline
+qa/                     ★ 回归脚本 55 套（含 unit-*）+ 统一 runner `qa/_runner.mjs` + verify-offline
 index.html             启动 Loading（#glf-boot 遮罩）
 ```
 
@@ -361,6 +361,74 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **实现**：`src/brand/logo.js`（`CABICUBE_LOGO_URI`），`index.html` 独立内联同一 data URI（flight 前可显示）。`designerPack` 与 `TopBar` 均从 `src/brand/logo.js` 导入，不产生额外资源请求，离线单文件自包含。
 - 回归：`qa/regression42-brand.mjs`（12：标题/favicon/顶栏 LOGO/加载页跳动图标与三行品牌/方案包品牌与内嵌 LOGO/引导标题/零报错）。
 
+### 4.14 设置与交互深化（M23 / v4.13）
+
+- **设置抽屉（`SettingsDrawer.vue` + `core/prefs.js`）**：顶栏「使用说明」左侧齿轮按钮（`data-role="btn-settings"`），鼠标移入向下滑出抽屉（`.settings-drawer`，fixed 顶栏下方，hover 延迟 180ms 关闭；点击保持展开；点击外部 / Esc 关闭）。
+  - 语言 `zh|en`：`core/i18n.js` 以 DOM 翻译层覆盖属性 `title/placeholder/aria-label` 与文本（`MutationObserver` 补翻动态节点，切回中文按 WeakMap 原文还原）；不再渲染中文原生元素但动态数据名走词表 / 正则；`HelpModal` 有独立 `SECTIONS_EN` 英文版；Element Plus 用 `el-config-provider` 切换 zh-cn / en 语言包。
+  - 货币：`CURRENCIES` 12 种（CNY/USD/EUR/GBP/JPY/HKD/AUD/CAD/SGD/KRW/MYR/THB，参考汇率静态配置）。`fmtMoney(cny)` 统一格式化；报价弹窗 / 开料单 / 方案包 / 状态栏金额全部走它，报价板材单价输入按当前货币显示并回写 CNY；工程内部永远是 CNY。`toCny/convertMoney` 往返。
+  - 长度单位：`LENGTH_UNITS`（mm/cm/m/in/ft）。`DimInput` 默认按当前单位显示 / 解析（算式也按当前单位解释），提交后仍写 mm；**角度输入（rotation / rotY）必须加 `unitless` 属性**，否则会被当成 cm 缩放；`fmtLength/fmtDims` 用于顶栏 / 状态栏 / 右栏读显；工程内部永远是 mm。
+  - 持久化：`localStorage['cabicube.prefs.v1']`（不写工程文件、不进撤销栈）；`window.__prefs` / `window.__setPref` 供自动化。
+  - 守门：`regression43-m23.mjs` G1（按钮在帮助左侧且 ≥28px；hover 展开；en/zh 切回；cm 输入 450 → 存 4500mm；USD 报价 / 改价 10 → 72.46 CNY；恢复存储）。
+- **3D 拖动门窗洞口**：`Canvas3D` 对 `openingFrame / openingGlass / openingHit` 命中统一先选中 `{type:'opening',wallId,id}` 再进入 `objDrag.kind='opening'`；水平拖改 `x`，窗洞竖向拖改 `sill`（`orig.sill - dy`）。**门洞中心是空的，所以 `addOpeningTrim` 必须加一块 opacity=0 的 `openingHit` 拾取面（整洞大小、z=+0.02，不能复用 openingFrame 以免改 frame 计数）**；同时登记 `openingBounds` 供选中轮廓 / 快捷条锚点。
+- **3D 拖动功能位**：`hit.kind==='fixture'` 选中后 `objDrag.kind='fixture'`；`x` 拖沿墙（背面 `side=-1` 轴反向：`dx * side`）；`install` 为 `wall/cabinet` 时可上下拖 `y`，`counter`（台面派生）与 `bay`（落地）只水平拖；拖动比例用 `dragScaleAt({x,y,w,h,d:500,wallId}, side>0?0.35:-(tw+0.35))`。
+- **吸附对齐 `core/snapAlign.js`（纯函数）**：`snapAxis` 一维吸附（左/右/中心、阈值默认 18mm、未命中按 10mm 取整；`showSnap` 关闭时阈值 -1）；`snapOpeningX`（墙端/墙中线/同侧柜体边与中心/其他洞口边与中心）、`snapOpeningSill`（地面/柜体上下沿/其他洞口上下沿）、`snapFixtureX/Y`（再加其他功能位边与中心）。2D 平面拖动（`Canvas2D` openingMove / fixtureMove）与 3D 拖动共用同一函数。
+- **光标锚定缩放**：3D `onWheel` 取光标射线与「过目标、垂直于视线」平面交点 P，`C'/T' = P + k(C/T − P)`（严格不动点）；2D 不再改 transform-origin（改 origin 会跳），改为 `CanvasPanel` 维护 `panX/panY` 补偿 `pan += pRel*(oldZ-newZ)`，`Canvas2D` transform = `translate(var(--zoom-pan-x/y)) scale(zoom)`。回归判据：缩放前后同一墙点 / 柜体中心屏幕漂移 ≤2px。
+- **开门 100% 口径**：`DOOR_MAX = 1.75 × 0.85 ≈ 1.4875rad`（抽屉仍按 `travel × v` 全行程）；`r34` G2.4 断言同步到 1.42–1.56；`debug()` 增 `doorCur/frames/disposed/rafOn`。⚠️ 无头浏览器空闲时 rAF 可能暂停，开门动画回归用页内 rAF 帧推进等待，别用固定 `waitForTimeout` 判死。
+- **报价 / 开料单按画布统计**：数据层 `store.bom = buildBOM(state.canvases[currentCanvas])` 本来就按整张画布（多墙全部计入）；本轮修掉的是**展示与入口仍按活动墙**：TopBar 报价前置检查改 `store.room.cabinets.length`（活动墙空也能报价）；TopBar / QuoteModal / BomModal / ExportModal BOM CSV 的标题与文件名改用 `room.name`（多墙下 `store.wall.name` 是活动墙名）；`QuoteModal.cabCount` 仍按全画布。回归 G6：两墙 2 柜 → 切活动墙不变；空墙可报价；切换画布变 1 柜，切回恢复 2。
+- 回归：`qa/unit-prefs.mjs`（33：货币 / 长度单位 / 吸附纯函数）、`qa/regression43-m23.mjs`（24：设置抽屉 / 双语 / 货币 / 单位 / 3D 洞口与功能位拖动+吸附 / 3D+2D 缩放锚点 / 开门 85% / 画布统计 / 零报错）。
+
+### 4.15 功能位系统 P1-A（M24 / v4.14）
+
+- **自动模数**（`core/fixtures.js`）：`FIXTURE_MODULES`（300–1200 每 50 一档）+ `standardModule(mm)`；`hostCabinetFor(wall, fx, cabinets)` 取覆盖交集最大的宿主柜；`fitFixtureToHost(wall, fx, cabs)` 就地放大：
+  - 柜宽 → 向上取标准档（≥ max(fx.w, niche.w)），右侧放不下时 `cb.x = min(cb.x, L − targetW)` 整柜左移；贴右边单元格 / 跨格门板拉长；**只放大不缩小**；
+  - 嵌入类 `fx.h < niche.h` 先补到 `niche.h`，柜高不足再向上取 50 模数（贴地柜向上长 `y -= grow`，否则不动 y）；
+  - 柜深 < `niche.d` → 升到 `ceil(niche.d/10)*10`；功能位居中 / `floor` 回落地面；**独立位无宿主柜只把功能位宽度对齐模数**。
+  - `store.autoFitFixture(wallId, id)`：一次 commit，无改动时 `_undo.pop()` 不进撤销栈；UI：功能位属性「对齐模数（自动调整柜体）」`data-role="fx-autofit"`；体检弹窗 `fx-fit-width / fx-fit-height / fx-fit-depth` 条目带「自动调整」`data-role="check-autofix"`（`issue.fix = 'fixture'`，点击不关闭弹窗）。
+- **体检 7 条新规则**（`checks.js`，`CHECK_RULE_NAMES` 共 13 条 `fx-*`）：
+  - `fx-clearance` 冰箱散热：上方 `fx.y < 50` 或与灶/烤箱/蒸烤箱/消毒柜水平净距 < 100；
+  - `fx-hood-height` 烟机底距台面（顶吸 650–750 / 侧吸 350–450，±10 容差，按 `counterRuns` 完成面算）；
+  - `fx-sink-hob-gap` 水槽与灶中心距 < 600；
+  - `fx-steam-above-oven` 蒸烤箱/烤箱正上方 450mm 内叠嵌电器；
+  - `fx-washer-box` 洗衣机/烘干机位宽 < niche.w、宿主柜深不足、洗烘叠放净高 < 1700 / > 1900；
+  - `fx-counter-margin` 开孔距台面四边 < 50（自动孔带 `fixtureId`，手工孔 `fixtureId:''` + `otherId:cutId`）；
+  - `fx-counter-height` 台面完成面离地 < 780 或 > 920。
+  - ⚠️ 台面两条规则只在 `counter.on && fxs.length` 时跑（满足「无功能位零 fx 提醒」的旧断言）；`fx-counter-*` 无 fixtureId 时 CheckModal goto 选中墙面。
+- **自由开孔**：`normalizeCutouts` 支持 `shape:'rect'|'circle'`（圆孔 h=w=直径、r=半径）；`wall.cutouts` 可编辑：`store.updateCutout(wallId, id, patch)`；右栏台面区手工孔列表点击展开（`[data-cut-edit]`）：名称 / 形状 / 宽深（圆形为直径）/ 沿墙 X / 进深 Y / 圆角 R；3D 圆孔用 `Path.absarc` 塞 `Shape.holes`，2D 平面图圆孔 `<circle data-cut-shape="circle">`，开孔图圆孔 `<circle>` + `Ø` 标注。
+- **3D 适配表现**：`Canvas3D.buildCabinet` 末尾按 `drops.extras` 生成 `kind:'fixtureExtra'` 网格（raycast 置空不参与拾取）：水槽柜底板防水金属片 / 烤箱背板 3 条散热槽 / 灶下通风孔格栅 / 邻柜 100×100 过管孔；`debug().fixtureExtras` 计数。
+- 回归：`qa/unit-fixtures-p1.mjs`（原 35 条，M25 扩到 43）、`qa/regression44-m24.mjs`（18）；`qa/regression38-m19.mjs` G7.3 同步为 13 条 fx 规则。
+
+### 4.16 功能位系统 P1-B（M25 / v4.15）
+
+- **水电点位图例库**（`data/points.js` + `core/points.js`）：`wall.points = [{ id, type, x, h, side }]`（x 沿墙、h 离地高、side 安装面）；9 类 `POINT_TYPES`（socket10/socket16/cold/hot/drain/floorDrain/gas/flue/switch，带默认离地高与颜色/短字）；`normalizePoints / makePoint / clampPoint / pointElev`；`persist.normalizeWall` 白名单加 `points`（缺省 []，SCHEMA 3）。
+  - store：`pointsOf / findPoint / curPoint / addPoint(type, opts) / updatePoint(wallId, id, patch, {noCommit}) / removePoint`；选区 `{type:'point', wallId, id}`。
+  - 2D 平面图：`render2d.drawPlanFixtures` 末尾画点位圆标（`[data-point][data-point-wall]`，在墙内表面线），Canvas2D `onFloorplanDown` 新增 `pointMove` 拖动（`snapPointX`，吸附墙端 / 柜体边 / 功能位边 / 其他点位，未命中 10mm）；`selPoint` 高亮。
+  - 右栏：墙面属性「水电点位」区（类型下拉 `data-role="point-type"` + 添加 `add-point` + 列表 `[data-point-row]`）；选中点位属性分支（类型 / 沿墙 X / 离地高 h / 安装面 / 删除）。
+  - 导出：`exporters.buildUtilityPointsSVG(room)`（按墙×面立面展开：墙框 / 柜体虚线参考 / 台面线 / 点位圆标 + P1 编号 + 离地高 + 点位表）；方案包在平面图之后渲染（`r.pointsOn`，**放在「无柜体早退」之前**，空房间也能出图）；ExportModal 新增「水电点位图 PNG」（`utility` 项）。
+- **台面参数 / 高低台**：`normalizeCounter` 增 `cornerR`（0–150，`COUNTER_DEFAULT.cornerR=0`）；右栏台面区加 前伸 / 后挡水 / 前挡水 / 台面圆角 R（`data-role="counter-overhang|back|front|corner"`）；3D `roundedFrontShape` 只圆前口两角（cornerR=0 时保留原 0.04 圆角）；`store.bumpCabinetTop(cbId, delta)` 贴地地柜柜顶抬高/降低（底边仍贴地、贴底单元格与跨格门板伸缩、`y -= delta`），右栏柜体属性「台面抬高」`data-role="counter-bump"`（+20 / +60 / −20，仅 `cbIsFloor && counterCfg.on`）；抬高的地柜台面由 `counterRuns` 自动分段成高低台。
+- **场景扩展**：
+  - `buildKitchenScene(W, H, opts)`：opts `{ dishwasher, steamOven, fridge }`（默认 `{true,false,true}` 保持 P0 行为不变）；`steamOven` 时在 tall 跨补中段「电器柜」（`y=topY+700, h=720, d=600, layout kitchen-fx`）并放蒸烤一体（居中有 1293 → 中心离地 ≈1167，在 800–1200）；`dishwasher/fridge=false` 只跳过对应功能位；
+  - `buildDiningBarScene`：台面完成面 900（柜高 880、深 550、前伸 20、后挡水 20）+ 小水槽（w≤500，spec 覆盖 panel/body/cutout/niche）+ 吊柜（底距台面 600、高 700）；
+  - `buildBathVanityScene`：台盆柜（高 800、深 550）+ 台面完成面 820 + `basin`（spec 覆盖 cutout 440×300 避免贴边）+ 镜柜（底离地 1150、高 700、深 350）；
+  - `buildScenePlan(sceneId, W, H, opts)` 透传 opts，`store.applyScene(sceneId, opts)`；`SCENES` 由 6 → 8（r33 G6.2 同步）；右栏场景 Tab 顶部 3 个勾选（`[data-role="scene-opts"]` / `scene-opt-dishwasher|steam|fridge`）只作用于 kitchen-wall。
+- 回归：`qa/regression45-m25.mjs`（23：点位 UI/2D 拖动/点位图/方案包/持久化、台面参数与高低台、场景 8 张 + 蒸烤电器柜 + 餐边水吧 + 浴室柜）；`qa/unit-fixtures-p1.mjs` D 组（8：normalizePoints / makePoint / clampPoint / pointElev / snapPointX）。
+
+### 4.17 3D 选区与翻门修（M26 / v4.16）
+
+- **格选中轮廓对齐柜身顶**：`registerCellBounds` 的世界 y 改用 `body.bottom + body.oh`（原误用 `body.top`）→ 带底部离地 / 顶部留空的柜体，选中开放格 / 面板时蓝框不再整体下移。选中轮廓的包围盒另存 `outlineSelBox`，`debugOutline().selBox` 暴露世界中心与尺寸供回归断言。
+- **翻门开合动画**：`buildCabinet` 的 `flapUp / flapDown` 分支改为建 pivot（上翻合页在顶边、下翻在底边，pivot z = D），`flapPivots`（独立于 `doorPivots`，不污染 `doors` 计数）随 `doorOpen` 进度绕 X 轴转：下翻 `+a`、上翻 `−a`，幅值沿用 `DOOR_MAX = 1.4875`（85% 口径）。把手挂进同一 pivot 随门扇一起转。`debug()` 增 `flaps / flapX / flapParts`。
+- **翻门把手横装**（`core/handles.js`）：`isFlap` 时 `vertical=false`（再高也不做竖条）；长度取 `snapLen(clamp(leafW×0.45, 128, 400))`；`y` 保持下翻 60 / 上翻 `h−60`；竖条高度夹取改按杆径 `spec.dia/2`（旧代码误用横杆 `len/2` 把翻门把手往中间推）。2D 与 3D 共用此函数，自动同步。
+- **选中墙体轮廓 + 标记**：`wallBounds`（每面墙按 `wallJoinSolids` 实际四边形：含接头外延 / 斜接）→ `boundsOf('wall')`；`refreshOutline` / `updateAnchor` 不再跳过 `type:'wall'`，3D 选中墙出现蓝框 + 快捷条锚点与「墙面」标签（`.dot.wall` 补蓝点样式）。`debugOutline()` 增 `wallBounds / selBox`。
+- 回归：`qa/regression46-m26.mjs`（22：轮廓对齐 / 翻门把手 6 项 / 翻门 3D 开合 5 项 / 单墙点选与轮廓锚点 / 多墙 L 型旋转轮廓 / 零报错）。
+
+### 4.18 报价计价方式与导出弹窗（M27 / v4.17）
+
+- **数据与纯函数**：`data/prices.js` 增 `PROJECTION_BOARD_COEF=3.6`、`PROJECTION_BODY_SHARE=0.7`、`PROJECTION_DOOR_SHARE=0.3`、`PRICING_MODES`、`normalizePricingMode`；`core/parts.js` 增 `projectionPricing({ area, boardBody, boardDoor, boardPrices })` → `{ area, unitRaw, unit, total, bodyUnit, doorUnit, bodyShare, doorShare, coef, factor }`（`unit = round((body×70%+door×30%)×3.6×2.2)`、`total = round(area×unit)`）；`summarizeParts` 返回 `projection` 子树（`buildBOM` 用 `cabinetFootprintArea(wall)` 并集口径传入 `projectionArea`）。**净面积 `cost` 与 `projection` 同时返回、由调用方按模式选用**。
+- **状态与持久化**：`store.pricingMode`（`'net'` 默认 / `'projection'`）+ `setPricingMode`；随 `snapshot` / `buildProjectJSON` / `normalizeProject` / `applyProject` / 本地自动保存往返（旧工程缺省 net）。
+- **报价弹窗**：顶部 `[data-role=pricing-mode]` 单选（`pricing-group` 下两个 `el-radio-button`）；投影模式 hero 总价改用 `summary.projection.total`，显示「投影面积 × 综合单价 = 预估报价」块 `[data-role=projection-quote]`，隐藏净面积的材料构成 / 分项明细；板材类型、板材单价、台面参考项两侧共用；复制文本首行带「计价方式：…」，投影模式给出公式与净面积明细作为参考。BOM/方案包顶部「预估报价 / 粗估价格」跟随 `store.pricingMode`（BOM 明细始终按板件净面积）。
+- **导出弹窗（同轮）**：`width 860px`、`top=3vh`；10 个选项改「名称固定列 196px + 说明单行（nowrap/ellipsis）」+ checkbox 高度 20px、收紧行距 → 整窗高约 634px（1366×768 / 1500×940 均一屏完整、说明无折行/无截断）；desc 文案去掉硬换行。
+- 回归：`qa/regression47-m27.mjs`（19：投影计价纯函数 5 / 报价弹窗 6 / 持久化 / BOM 与方案包各 1 / 导出弹窗一屏 3 / 零报错）。
+
+
 ---
 
 ## 5. 唯一交付物与构建守门
@@ -381,8 +449,9 @@ const ready = Object.values(m).filter(v => v.state === 'ready').length;
 - **门禁合计 933**（27 套）= 187 主口径 + 30（r10 图层）+ 66（r20 M1）+ 79（r21 M2）+ 80（r22 M2.1）+ 58（r23 M2.2/M2.3）+ 45（r24 M3）+ 31（r25 墙体几何）+ 26（r26 柜体旋转）+ 29（r27 双面墙 / 四分之一圆弧 / 2D 立面下线）+ 25（r28 画墙 / T 型接头 + 两点距离）+ **21（r29 端面贴侧面 / 角度吸附）** + 127 单测（`unit-dim`28 + `unit-geom`13 + `unit-handle`13 + `unit-outline`87）+ 36（`unit-frame3d`）+ **40（`unit-walljoint` 延展 + 拉直）** + 39（`unit-cabrot`）；离线 `verify-offline` 23 + `verify-offline-m3` 8 另算。**任何一项红都不合并。**
 - **专项清单**：`regression25-m4`（31：端面延展 60 / 共线不延展 / 拖拽实时伸缩与尺寸 / 3D 墙长墙厚 / 竖向拖动方向 / 新墙同空间）、`regression28-m7`（25：L 角贴合 / 画墙开关 / 草稿预览 / 从墙上任意位置起笔 / 从外部接到墙中段 / 拖端点吸附到中线 / T 型标注两点距离 / 3D 无墙柱）、`regression29-m8`（21：L 角无缺口 / T 墙延展 / 3D 墙身同步 / 拖起点与终点拉直 / 共线校准 / 画墙草稿拉直）、`unit-walljoint`（40：接头判定 / 延展量 / T 型与偏心 T / 共线 / 容差 / 不同墙厚 / 三墙共点 / 短墙保护 / 吸附 / 脏数据 / `straightenOntoWall`）、`regression24-m3`（45：单墙 group 单位变换 / L 型 2 组 / U 型 3 组 / 相机按空间取景 / 跨墙拾取与拖动 / 点墙切墙 / 多墙异形挤出 / 墙体显隐 / undo 回单墙 / 零报错）、`unit-frame3d`（36：墙心/锚点/±角度/局部↔世界往返/包围盒/内侧法线/脏数据）、`regression20-m1`（66：单墙身份/迁移幂等/多墙/undo/创建点归属）、`regression21-m2`（79：几何库/平面轮廓/平面图渲染/拖端点/导航）、`regression22-ux`（80：画布删除/三级图层/删墙级联/MiniPlan/缩放与端点建墙/跨墙拖柜/顶封板三块）、`regression23-m22`（58：去顶视图/顶栏精简/平面图圆角/墙体拖拽吸附/闭合区域/柜体贴墙/3D 圆弧/Tab 切换/手柄缩放）、`unit-outline`（87：轮廓几何/平面轮廓/投影）。
 - **legacy 脚本**（`regression.js`/`2`/`3`/`5~9`/`11`）：仍在跑 **v3.7 已下线的 2D 立面**，因此会红（click 超时 / 立面断言），**不在门禁内**，不要为它们改业务代码。
-- **M22 门禁 = 50 套 / 1587 PASS**：33 非 legacy `regression*` + 17 `unit-*`（新增 `regression42-brand.mjs` 守产品名与 LOGO 落位）。一键命令：
+- **M23 门禁 = 52 套 / 1644 PASS**：34 非 legacy `regression*` + 18 `unit-*`（新增 `regression43-m23.mjs` 守设置抽屉/双语/货币/单位/3D 拖动与吸附/缩放锚点/开门口径/画布统计，`unit-prefs.mjs` 守偏好与吸附纯函数）。一键命令：
   `FILES=$(ls qa/regression*.js qa/regression*.mjs qa/unit-*.mjs | grep -vE "qa/regression(\.js|2\.js|3\.js|5\.js|6\.js|7\.js|8\.js|9\.js|11\.js)$" | sort -V) && node qa/_runner.mjs $FILES`（需 5183/5193 dev server；禁止用 `--all`，它会把 legacy 脚本也算进来）。
+- **M27 门禁 = 57 套 / 1769 PASS**（M26 56 套 1750 → + `qa/regression47-m27.mjs`(19)）：守门投影计价纯函数 / 报价弹窗两种计价方式切换与联动 / 持久化往返 / BOM 与方案包跟随 / 导出弹窗 1366×768 与 1500×940 一屏完整且说明单行。一键命令：
 - 每个回归脚本要**自己 `page.goto(...)`**（runner 每套用新 context，不共享页面状态）。
 - 断言「真模型就绪」前先 `viewMode='3d'` 并等 3 秒（3D 按需挂载）。
 - 离线包校验：`node qa/_runner.mjs qa/verify-offline.mjs`（打开 `dist/*.html` 的 file://，不需要 dev server）。
@@ -639,6 +708,16 @@ dist/柜立方-离线单文件版.html（双击即用，文件名不可变）。
 - **品牌识别（M22，2026-12-30，见 §4.13）**：正式名「柜立方 CabiCube」；用户设计的立方 LOGO 落位到顶栏
   （30px 图 + 两行中英文）、加载页跳动图标（78px + `glf-bounce`）、favicon、方案包页头与导出图纸标题；
   新增 `src/brand/logo.js`（data URI）与 `qa/regression42-brand.mjs`(12)。
+- **设置与交互深化（M23，2026-12-30，见 §4.14）**：顶栏使用说明左侧新增设置抽屉（语言 中文/English、
+  计价货币 12 种、长度单位 mm/cm/m/in/ft，localStorage 偏好；货币/单位只影响显示与输入，工程仍存 CNY/mm）；
+  3D 直接拖门/窗洞与功能位（含不可见洞口拾取面、`core/snapAlign.js` 吸附墙端/柜体/其他洞口与功能位）；
+  3D + 2D 滚轮缩放改为严格光标锚定；开门 100% = 原最大角 85%（抽屉仍全行程）；报价 / 开料单标题、入口、
+  导出文件名统一按整张画布而非活动墙。新增 `qa/unit-prefs.mjs`(33) + `qa/regression43-m23.mjs`(24)，
+  `r34` 开门角度断言与 `r40` 右栏位置选择器同步新口径。
+- **功能位系统 P1-A（M24，2026-12-30，见 §4.15）**：自动模数（`fitFixtureToHost` + `autoFitFixture` + 右栏「对齐模数」/ 体检「自动调整」）；体检 7 条新规则（散热 / 烟机高度 / 水槽灶距 / 蒸烤箱上方 / 洗衣机净空 / 开孔边距 / 台面高度）；圆孔手挖孔与右栏编辑；3D 防水盘 / 散热槽 / 通风孔 / 过管孔表现。新增 `qa/unit-fixtures-p1.mjs`（35→43）、`qa/regression44-m24.mjs`(18)，门禁 **1697 PASS / 54 套**。
+- **功能位系统 P1-B（M25，2026-12-30，见 §4.16）**：水电点位图例库（`wall.points[]` 9 类，右栏增删改 + 2D 沿墙拖动吸附 + 点位图 SVG + 方案包 / 导出 PNG）；台面参数（前伸 / 后挡水 / 前挡水 / 圆角 R）与高低台快捷（`bumpCabinetTop` + 右栏 `counter-bump`）；场景扩展（kitchen-wall 可选件 洗碗机 / 蒸烤箱 / 冰箱、`dining-bar` 餐边水吧、`bath-vanity` 浴室柜，SCENES 6→8）。新增 `qa/regression45-m25.mjs`(23)，门禁 **1728 PASS / 55 套**，离线包 **7,285,538 B**（sha256 `8328f232…`）。
+- **3D 选区与翻门修（M26，2026-12-30，见 §4.17）**：开放格 / 面板选中轮廓对齐柜身顶；上翻门 / 下翻门 3D 绕水平合页轴开合（独立 `flapPivots`）；长柜翻门条形把手改为横装贴开启边；选中墙体显示 3D 蓝框 + 快捷条锚点 / 墙面色标。新增 `qa/regression46-m26.mjs`(22)，门禁 **1750 PASS / 56 套**，离线包 **7,286,725 B**（sha256 `650791e7…`）。
+- **报价计价方式与导出弹窗（M27，2026-12-30，见 §4.18）**：报价弹窗新增「计价方式」切换（按板件净面积 / 按投影面积，投影综合单价 = 板价加权 × 3.6 × 2.2，随板材类型 / 自定义单价 / 货币联动；BOM 顶部与方案包汇总跟随）；导出弹窗加宽到 860px、说明改单行，1366×768 一屏完整显示。新增 `qa/regression47-m27.mjs`(19)，门禁 **1769 PASS / 57 套**，离线包 **7,295,994 B**（sha256 `c24bbf1a…`）。
 
 【改代码后的验证（必做）】
 1. 语法：node --check 改动的 .js/.mjs

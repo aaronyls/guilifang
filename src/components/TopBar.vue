@@ -4,11 +4,15 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
 import { buildProjectJSON, downloadText, stamp } from '../core/exporters.js';
 import { CABICUBE_LOGO_URI as logoUrl } from '../brand/logo.js';
+import { fmtLength } from '../core/prefs.js';
+import SettingsDrawer from './SettingsDrawer.vue';
 
 const store = useDesignStore();
 const fileInput = ref(null);
 
-const canvasName = computed(() => store.wall.name);
+/* 画布名以画布（空间）为准：多墙时 store.wall.name 是活动墙名，会随切墙变化 */
+const canvasName = computed(() => (store.room && store.room.name) || (store.wall && store.wall.name) || '画布');
+const sizeText = computed(() => `${fmtLength(store.wall.w)} × ${fmtLength(store.wall.h)}`);
 /* 多墙体：顶部只保留墙位小字「墙 N / 共 M 面」。
  * M2.2 起加墙/视图切换等「墙面操作区」全部移除，导航改由画布左上角 MiniPlan 承担。 */
 const wallCount = computed(() => store.wallCount);
@@ -28,7 +32,8 @@ const saveText = computed(() => {
 });
 
 function onQuote() {
-  if (!store.wall.cabinets.length) { ElMessage.info('画布还没有柜体，先添加柜体再报价'); return; }
+  /* 报价按当前画布（整个空间）统计，不因活动墙没有柜体而拦下 */
+  if (!(store.room.cabinets || []).length) { ElMessage.info('画布还没有柜体，先添加柜体再报价'); return; }
   store.openQuote();
 }
 
@@ -45,7 +50,7 @@ function onStyle() { store.openStyle(); }
 function onExport() { store.exportVisible = true; }
 
 function onSave() {
-  const base = `柜立方-${store.wall.name.replace(/[\\/:*?"<>|\s]/g, '')}-${stamp()}`;
+  const base = `柜立方-${canvasName.value.replace(/[\\/:*?"<>|\s]/g, '')}-${stamp()}`;
   downloadText(buildProjectJSON(store), `${base}.json`);
   ElMessage.success('工程文件已下载；本地也一直在自动保存');
 }
@@ -105,7 +110,7 @@ async function onRename() {
 
     <div class="doc" @dblclick="onRename" :title="'双击重命名：' + canvasName">
       <span class="nd">{{ canvasName }}</span>
-      <span class="meta">{{ store.wall.w }} × {{ store.wall.h }} mm</span>
+      <span class="meta" data-role="top-size">{{ sizeText }}</span>
       <span v-if="wallInfo" class="meta wall-info" data-role="wall-info">{{ wallInfo }}</span>
       <span class="save-dot" :class="{ off: store.noPersist }" :title="saveText"></span>
     </div>
@@ -155,6 +160,7 @@ async function onRename() {
     </div>
     <input ref="fileInput" type="file" accept=".json,application/json" class="file-in" @change="onFilePicked" />
     <div class="vdiv"></div>
+    <SettingsDrawer />
     <button class="ibtn" title="使用说明" aria-label="使用说明" @click="store.openHelp()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
         <circle cx="12" cy="12" r="9" /><path d="M9.6 9.2a2.5 2.5 0 114 2c-.9.7-1.6 1.2-1.6 2.4" /><path d="M12 17.2h.01" />

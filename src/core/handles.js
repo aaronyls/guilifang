@@ -71,7 +71,11 @@ function oneHandle(cell, leaves, k) {
   else if (cell.type === 'door') hinge = hingeOf(cell);
   else hinge = 'center';
 
-  const vertical = kind === 'bar' && cell.h > cell.w * 1.35;
+  /* M26：上翻门 / 下翻门 —— 把手沿水平开启边横装。
+   * 长柜用翻门时 h 远大于 w，旧判据 h > 1.35w 会把拉手当成竖条摆在门正中；
+   * 翻门的开启边在顶边（下翻）或底边（上翻），正确做法是横条居中贴近开启边。 */
+  const isFlap = cell.type === 'flapUp' || cell.type === 'flapDown';
+  const vertical = kind === 'bar' && !isFlap && cell.h > cell.w * 1.35;
 
   /* 端点距板边的最小余量：低于这个值，拉手看起来像「贴到缝里」 */
   const M = 26;
@@ -80,6 +84,7 @@ function oneHandle(cell, leaves, k) {
   let len;
   if (kind === 'dot') len = spec.dia;
   else if (vertical) len = snapLen(Math.max(200, Math.min(1200, cell.h * 0.34)));
+  else if (isFlap) len = snapLen(Math.max(128, Math.min(400, leafW * 0.45)));
   else len = snapLen(Math.max(128, Math.min(256, leafW * 0.3)));
   /* 定档后再夹一次：480 宽的单门板配 128 中心距是常规做法，
    * 但 320 宽的小门就必须退到更短的一档，否则端点会伸出板边。
@@ -126,8 +131,8 @@ function oneHandle(cell, leaves, k) {
         : cell.h / 2;
   }
   /* 竖向也要夹：翻门的 60mm 偏移在矮面板上会让把手压到板边；
-   * 竖拉手的杆长占竖向空间，夹取半径是 len/2 而不是杆径。 */
-  const halfY = vertical ? len / 2 : half;
+   * 竖拉手在竖向占杆长 len，横拉手/圆点只占杆径 dia。 */
+  const halfY = vertical ? len / 2 : spec.dia / 2;
   if (halfY * 2 <= cell.h - 2 * M) y = Math.min(Math.max(y, M + halfY), cell.h - M - halfY);
 
   return { kind, vertical, x: leafX + x, y, len, dia: spec.dia, standoff: spec.standoff, leaf: k };

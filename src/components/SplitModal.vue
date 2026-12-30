@@ -1,6 +1,7 @@
 <script setup>
 import { computed, watch, ref } from 'vue';
 import { useDesignStore } from '../store/design.js';
+import { fmtDims, fmtLength } from '../core/prefs.js';
 
 const store = useDesignStore();
 const count = ref(2);
@@ -16,10 +17,10 @@ const target = computed(() => {
   if (store.split.scope === 'cell') {
     const cb = store.curCabinet;
     const c = cb ? cb.cells[store.split.cellIndex] : null;
-    return c ? `选中单元格 ${Math.round(c.w)} × ${Math.round(c.h)} mm` : '选中单元格';
+    return c ? `选中单元格 ${fmtDims(c.w, c.h)}` : '选中单元格';
   }
   const cb = store.curCabinet;
-  return cb ? `整个柜体 ${Math.round(cb.w)} × ${Math.round(cb.h)} mm` : '整个柜体';
+  return cb ? `整个柜体 ${fmtDims(cb.w, cb.h)}` : '整个柜体';
 });
 
 const partSize = computed(() => {
@@ -65,7 +66,7 @@ function confirm() {
 
     <div class="summary">
       <div class="line"><span>作用范围</span><b>{{ target }}</b></div>
-      <div class="line"><span>每份尺寸</span><b>{{ partSize }} mm</b></div>
+      <div class="line"><span>每份尺寸</span><b>{{ fmtLength(partSize) }}</b></div>
     </div>
 
     <template #footer>

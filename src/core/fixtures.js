@@ -40,6 +40,8 @@ export function normalizeCounter(c) {
     overhang: clamp(ri(o.overhang, COUNTER_DEFAULT.overhang), 0, 80),
     back: clamp(ri(o.back, COUNTER_DEFAULT.back), 0, 200),
     front: clamp(ri(o.front, COUNTER_DEFAULT.front), 0, 100),
+    /* P1：台面前角大圆角（0 = 直角；最大 150） */
+    cornerR: clamp(ri(o.cornerR, COUNTER_DEFAULT.cornerR || 0), 0, 150),
     mat,
   };
 }
@@ -60,19 +62,22 @@ export function normalizeCutouts(list, wall) {
   const arr = Array.isArray(list) ? list : [];
   const seen = new Set();
   return arr.filter((c) => c && typeof c === 'object').map((c) => {
+    const shape = c.shape === 'circle' ? 'circle' : 'rect';
     const w = clamp(ri(c.w, 600), CUT_MIN, L);
-    const h = clamp(ri(c.h, 400), CUT_MIN, 1200);
+    /* 圆孔：宽=深=直径（沿墙方向），r = 半径；矩形才读 h / r */
+    const h = shape === 'circle' ? w : clamp(ri(c.h, 400), CUT_MIN, 1200);
     let id = typeof c.id === 'string' && c.id ? c.id : 'cut1';
     if (seen.has(id)) id = nextCutoutId({ cutouts: [...arr.filter((x) => x !== c)] });
     seen.add(id);
     return {
       id,
       src: 'manual',
+      shape,
       label: typeof c.label === 'string' ? c.label.slice(0, 24) : '',
       x: clamp(ri(c.x, 0), 0, Math.max(0, L - w)),
       y: Math.max(-h, ri(c.y, 60)),
       w, h,
-      r: clamp(ri(c.r, 10), 0, Math.min(w, h) / 2),
+      r: shape === 'circle' ? Math.round(w / 2) : clamp(ri(c.r, 10), 0, Math.min(w, h) / 2),
     };
   });
 }
@@ -404,6 +409,149 @@ export function fixtureDrops(cb, wall) {
       res.extras.push({ type: 'pipeHole', label: '邻柜 100×100 过管孔', fid: h.fx.id });
     }
   });
+  return res;
+}
+
+/* =============================================================
+ * P1（M24）：自动模数 —— 标准柜宽档位 + 宿主柜自动对齐
+ *
+ * 目标：功能位放不进（净宽/净高/净深不足）时，一键把宿主柜调到最近的标准模数：
+ *   · 柜宽：向上取到 FIXTURE_MODULES（300…1200，≥ 需求净宽），右侧长不下则整柜左移；
+ *            贴右边的单元格 / 跨格门板跟着拉长（与 setCabinetSize 同口径）。
+ *   · 柜高：嵌入类净高不足时向上取 50 模数；贴地柜向上长（y 减小、底边仍贴墙底）。
+ *   · 柜深：升到功能位要求的净深（向上取 10）。
+ *   · 功能位：宽度不超柜宽；嵌入类按推荐基准重新落位（floor 贴地 / center 居中）。
+ * 只放大不缩小；不传 wall 或找不到宿主柜时退化为「功能位自身宽度对齐模数」。
+ * ============================================================= */
+export const FIXTURE_MODULES = [300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950, 1000, 1100, 1200];
+
+/** 最近的标准模数（≥ mm；超过 1200 后按 50 向上取整） */
+export function standardModule(mm) {
+  const v = Math.max(200, Math.ceil(Number(mm) || 0));
+  const hit = FIXTURE_MODULES.find((m) => m >= v);
+  return hit || Math.ceil(v / 50) * 50;
+}
+
+/** 功能位的宿主柜：同墙、同面、覆盖交集宽度最大的那个柜体（跨柜功能位取最大覆盖） */
+export function hostCabinetFor(wall, fx, cabinets = []) {
+  if (!wall || !fx) return null;
+  let best = null;
+  (cabinets || []).forEach((cb) => {
+    if (!cb || cb.hidden) return;
+    if (String(cb.wallId || '') !== String(wall.id || '')) return;
+    if (sign(cb.side) !== sign(fx.side)) return;
+    const hits = fixturesForCabinet(cb, { ...wall, fixtures: [fx] });
+    if (!hits.length) return;
+    const hit = hits[0];
+    if (!best || hit.iw > best.hit.iw) best = { cb, hit };
+  });
+  return best;
+}
+
+/**
+ * 把功能位自动对齐到宿主柜模数（就地修改 wall.cabinets? 否：只改 fx / cb 对象；调用方负责 commit）。
+ * @returns {{ok:boolean, changed:boolean, cabId:string, notes:string[], before:object|null, after:object|null}}
+ */
+export function fitFixtureToHost(wall, fx, cabinets = []) {
+  const res = { ok: false, changed: false, cabId: '', notes: [], before: null, after: null };
+  if (!wall || !fx) return res;
+  const sp = fixtureSpec(fx);
+  const L = Math.max(300, ri(wall.length, 4200));
+  const H = Math.max(1000, ri(wall.height, 2800));
+  const old = { x: ri(fx.x, 0), y: ri(fx.y, 0), w: ri(fx.w, 0), h: ri(fx.h, 0) };
+  res.ok = true;
+  res.before = { ...old };
+  const host = hostCabinetFor(wall, fx, cabinets);
+
+  if (!host) {
+    /* 独立位：没有宿主柜，只把功能位宽度对齐到标准模数（向上，不缩） */
+    const need = Math.max(old.w, ri((sp.niche && sp.niche.w) || 0));
+    const nw = Math.min(L, standardModule(need));
+    if (nw > old.w) {
+      fx.w = nw;
+      fx.x = clamp(Math.round(old.x - (nw - old.w) / 2), 0, Math.max(0, L - nw));
+      res.changed = true;
+      res.notes.push(`功能位宽对齐 ${nw}mm`);
+    }
+    res.after = { x: ri(fx.x, 0), y: ri(fx.y, 0), w: ri(fx.w, 0), h: ri(fx.h, 0) };
+    return res;
+  }
+
+  const cb = host.cb;
+  res.cabId = cb.id;
+  let widthChanged = false;
+  let heightChanged = false;
+
+  /* ① 柜宽：净宽需求（功能位宽 / 目录 niche.w）向上对齐标准模数 */
+  const needW = Math.max(old.w, ri((sp.niche && sp.niche.w) || 0));
+  const targetW = Math.min(L, standardModule(needW));
+  if (targetW > ri(cb.w, 0)) {
+    const d = targetW - ri(cb.w, 0);
+    const oldW = ri(cb.w, 0);
+    const nx = Math.min(ri(cb.x, 0), Math.max(0, L - targetW));
+    (cb.cells || []).forEach((c) => {
+      if (Math.abs(ri(c.x, 0) + ri(c.w, 0) - oldW) < 0.5) c.w = Math.max(200, ri(c.w, 0) + d);
+    });
+    (cb.panels || []).forEach((p) => {
+      if (Math.abs(ri(p.x, 0) + ri(p.w, 0) - oldW) < 0.5) p.w = Math.max(60, ri(p.w, 0) + d);
+    });
+    cb.x = nx;
+    cb.w = targetW;
+    widthChanged = true;
+    res.changed = true;
+    res.notes.push(`柜宽 ${oldW} → ${targetW}mm`);
+  }
+
+  /* ② 柜高 / 功能位高度：嵌入类净高不足才加大；先补功能位自身高度 */
+  if (sp.install === 'cabinet' && sp.niche && ri(sp.niche.h, 0) > 0) {
+    const nicheH = ri(sp.niche.h, 0);
+    if (ri(fx.h, 0) < nicheH) {
+      fx.h = nicheH;
+      res.changed = true;
+      res.notes.push(`功能位高 ${old.h} → ${nicheH}mm`);
+    }
+    const targetH = standardModule(Math.max(ri(fx.h, 0), nicheH));
+    if (targetH > ri(cb.h, 0)) {
+      const grow = Math.min(H, targetH) - ri(cb.h, 0);
+      if (grow > 0) {
+        const oldH = ri(cb.h, 0);
+        const body = bodyOf(cb);
+        const floor = Math.abs(ri(cb.y, 0) + oldH - H) <= 5;
+        (cb.cells || []).forEach((c) => {
+          if (Math.abs(ri(c.y, 0) + ri(c.h, 0) - body.oh) < 0.5) c.h = Math.max(200, ri(c.h, 0) + grow);
+        });
+        (cb.panels || []).forEach((p) => {
+          if (Math.abs(ri(p.y, 0) + ri(p.h, 0) - body.oh) < 0.5) p.h = Math.max(60, ri(p.h, 0) + grow);
+        });
+        cb.y = floor ? Math.max(0, ri(cb.y, 0) - grow) : ri(cb.y, 0);
+        cb.h = oldH + grow;
+        heightChanged = true;
+        res.changed = true;
+        res.notes.push(`柜高 ${oldH} → ${cb.h}mm`);
+      }
+    }
+  }
+
+  /* ③ 柜深：升到要求的净深（向上取 10） */
+  if (sp.niche && ri(sp.niche.d, 0) > 0 && ri(cb.d, 0) < ri(sp.niche.d, 0)) {
+    const nd = Math.min(1200, Math.max(ri(cb.d, 0), Math.ceil(ri(sp.niche.d, 0) / 10) * 10));
+    res.notes.push(`柜深 ${ri(cb.d, 0)} → ${nd}mm`);
+    cb.d = nd;
+    res.changed = true;
+  }
+
+  /* ④ 功能位落位：宽度不超柜宽；改过尺寸的按推荐基准重新对齐 */
+  if (ri(fx.w, 0) > ri(cb.w, 0)) fx.w = ri(cb.w, 0);
+  const inCabX = ri(fx.x, 0) >= ri(cb.x, 0) - 1 && ri(fx.x, 0) + ri(fx.w, 0) <= ri(cb.x, 0) + ri(cb.w, 0) + 1;
+  if (widthChanged || !inCabX) fx.x = Math.round(ri(cb.x, 0) + (ri(cb.w, 0) - ri(fx.w, 0)) / 2);
+  if (heightChanged) {
+    const ref = (sp.height && sp.height.ref) || 'center';
+    if (ref === 'floor' || sp.install === 'bay') fx.y = Math.max(0, H - ri(fx.h, 0));
+    else if (ref === 'center') fx.y = Math.round(ri(cb.y, 0) + (ri(cb.h, 0) - ri(fx.h, 0)) / 2);
+  }
+  fx.x = clamp(ri(fx.x, 0), 0, Math.max(0, L - ri(fx.w, 0)));
+  fx.y = clamp(ri(fx.y, 0), 0, Math.max(0, H - ri(fx.h, 0)));
+  res.after = { x: ri(fx.x, 0), y: ri(fx.y, 0), w: ri(fx.w, 0), h: ri(fx.h, 0) };
   return res;
 }
 

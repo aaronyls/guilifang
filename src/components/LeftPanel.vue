@@ -6,6 +6,7 @@ import { cabinetDividers, shelfTypeOf, railsOf } from '../core/cabinet.js';
 import { matFill } from '../utils/color.js';
 import { TYPE_NAMES } from '../data/presets.js';
 import { openingName, openingSizeText } from '../core/openings.js';
+import { fmtDims, fmtLength } from '../core/prefs.js';
 
 const store = useDesignStore();
 
@@ -286,7 +287,7 @@ function delLayer(target, cb, cell) {
               />
             </div>
             <b v-else :title="'双击重命名'">{{ c.name }}</b>
-            <span>{{ c.w }}×{{ c.h }} mm · {{ c.cabinets.length }} 柜</span>
+            <span>{{ fmtDims(c.w, c.h) }} · {{ c.cabinets.length }} 柜</span>
           </div>
           <button
             class="del2"
@@ -370,7 +371,7 @@ function delLayer(target, cb, cell) {
                 :class="{ editing: editingKey === 'wall:' + grp.wallId }"
                 @dblclick.stop="beginRename($event, 'wall:' + grp.wallId, { kind: 'wall', id: grp.wallId }, grp.wall.name)"
               >{{ grp.wall.name }}<i v-if="grp.wallId === store.activeWallId && store.wallCount > 1" class="first-tag">当前</i></span>
-              <span class="len">{{ Math.round(grp.wall.length) }} mm</span>
+              <span class="len">{{ fmtLength(Math.round(grp.wall.length)) }}</span>
               <button
                 class="wdel"
                 :disabled="store.wallCount <= 1"

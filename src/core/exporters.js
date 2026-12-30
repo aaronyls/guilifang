@@ -11,6 +11,8 @@ import { drawCabinetPlain, floorplanViewport } from './render2d.js';
 import { planOutlineWorld, planRectWorld, planWallEdge } from './planGeom.js';
 /* M19：台面开孔图与 2D/3D 用同一套台面派生 / 开孔数据 */
 import { counterRuns, fixtureCutouts } from './fixtures.js';
+/* P1 / M25：水电点位图图例 */
+import { POINT_TYPES } from '../data/points.js';
 /* 工程文件的 schema 版本只有 persist.js 一个真相源：
  * 导出侧硬编码会导致「导出 schema:2 → 再导入被旧迁移逻辑重建 walls」的数据丢失。 */
 import { SCHEMA } from './persist.js';
@@ -54,6 +56,8 @@ export function buildProjectJSON(store) {
     boardBody: store.boardBody,
     boardDoor: store.boardDoor,
     boardPrices: store.boardPrices || {},
+    /* M27：报价计价方式（net 板件净面积 / projection 投影面积） */
+    pricingMode: store.pricingMode || 'net',
     canvases: store.canvases,
   }, null, 2);
 }
@@ -996,22 +1000,151 @@ export function buildCounterCutoutSVG(room, opts = {}) {
       s += dimH(x, x + ww, y + hh + 26, `${Math.round(r.x2 - r.x1)}`, INK2);
       s += `<line x1="${fmt(x)}" y1="${fmt(y + hh + 3)}" x2="${fmt(x + ww)}" y2="${fmt(y + hh + 3)}" stroke="${SOFT}" stroke-width="0.4" stroke-dasharray="3 3"/>`;
     });
-    /* 开孔：实线圆角矩形 + 尺寸 / 距段左 / 左右余量 */
+    /* 开孔：实线圆角矩形 / 圆形 + 尺寸 / 距段左 / 左右余量 */
     b.cuts.forEach((c, i) => {
       const run = b.runs.find((r) => c.x + c.w / 2 >= r.x1 - 1 && c.x + c.w / 2 <= r.x2 + 1) || b.runs[0];
       const x = X(c.x), y = top + c.y * k, ww = c.w * k, hh = c.h * k;
+      const isCircle = c.shape === 'circle';
       const rr = Math.min(c.r || 0, c.w / 2, c.h / 2) * k;
-      s += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(ww)}" height="${fmt(hh)}" rx="${fmt(rr)}" fill="#ffffff" stroke="#c0392b" stroke-width="1.4" data-cutout="${i + 1}" data-cut-src="${escTxt(c.src)}"/>`;
-      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y + hh / 2 - 2)}" font-size="8.5" fill="#c0392b" text-anchor="middle" font-weight="700">${Math.round(c.w)}×${Math.round(c.h)}</text>`;
+      if (isCircle) {
+        s += `<circle cx="${fmt(x + ww / 2)}" cy="${fmt(y + hh / 2)}" r="${fmt(Math.min(ww, hh) / 2)}" fill="#ffffff" stroke="#c0392b" stroke-width="1.4" data-cutout="${i + 1}" data-cut-src="${escTxt(c.src)}" data-cut-shape="circle"/>`;
+      } else {
+        s += `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(ww)}" height="${fmt(hh)}" rx="${fmt(rr)}" fill="#ffffff" stroke="#c0392b" stroke-width="1.4" data-cutout="${i + 1}" data-cut-src="${escTxt(c.src)}" data-cut-shape="rect"/>`;
+      }
+      const sizeTxt = isCircle ? `Ø${Math.round(c.w)}` : `${Math.round(c.w)}×${Math.round(c.h)}`;
+      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y + hh / 2 - 2)}" font-size="8.5" fill="#c0392b" text-anchor="middle" font-weight="700">${sizeTxt}</text>`;
       s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y + hh / 2 + 10)}" font-size="7.5" fill="${INK2}" text-anchor="middle">${escTxt(c.name || c.label || '自留孔')}</text>`;
       const fromLeft = Math.round(c.x - run.x1);
       const margin = c.runX1 != null
         ? Math.round(Math.min(c.x - c.runX1, c.runX2 - c.x - c.w)) : null;
-      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y - 5)}" font-size="8" fill="${INK2}" text-anchor="middle">距段左 ${fromLeft}${margin != null ? ` ｜ 余量 ${margin}` : ''}${c.r ? ` ｜ R${Math.round(c.r)}` : ''}</text>`;
+      s += `<text x="${fmt(x + ww / 2)}" y="${fmt(y - 5)}" font-size="8" fill="${INK2}" text-anchor="middle">距段左 ${fromLeft}${margin != null ? ` ｜ 余量 ${margin}` : ''}${(c.r && !isCircle) ? ` ｜ R${Math.round(c.r)}` : ''}</text>`;
     });
     cy += bandH(b) + ROW_GAP;
   });
   s += `<text x="12" y="${vbH - 14}" font-size="8" fill="#9aa0a8">红色实线 = 需开孔（含圆角 R）｜ 灰色虚线 = 台面前口 ｜ 台面段由贴地地柜实时派生</text>`;
+  s += `</svg>`;
+  return s;
+}
+
+/* =============================================================
+ * P1 / M25：水电点位图（墙面立面展开 + 点位表）
+ *   每面墙 × 每个安装面画一块：墙外框 / 贴地柜与吊柜参考轮廓 / 台面线 /
+ *   点位符号（类型色圆标 + 编号 P1…）+ 离地高标注；底部汇总点位表。
+ *   定位：与设计师 / 水电工沟通的参考图，最终以现场定位与厂家说明为准。
+ * ============================================================= */
+export function buildUtilityPointsSVG(room, opts = {}) {
+  const k = Number(opts.scale) || 0.14;          // mm → px
+  const ML = 64, MT = 78, MR = 40, GAP = 54;
+  const escTxt = (v) => String(v == null ? '' : v).replace(/[<>&"]/g, '');
+  const fmt = (v) => (Math.round(v * 10) / 10).toFixed(1);
+  const walls = (room && room.walls) || [];
+  const cabs = (room && room.cabinets) || [];
+
+  const blocks = [];
+  const table = [];
+  walls.forEach((w) => {
+    if (!w) return;
+    const pts = Array.isArray(w.points) ? w.points : [];
+    if (!pts.length) return;
+    const L = Math.max(300, Number(w.length) || 4200);
+    const H = Math.max(1000, Number(w.height) || 2800);
+    const sides = [...new Set(pts.map((p) => (Number(p.side) < 0 ? -1 : 1)))];
+    sides.forEach((side) => {
+      const list = pts.filter((p) => (Number(p.side) < 0 ? -1 : 1) === side);
+      blocks.push({ wall: w, side, list, L, H });
+      list.forEach((p) => {
+        const ty = POINT_TYPES[p.type] || POINT_TYPES.socket10;
+        table.push({
+          no: 'P' + (table.length + 1), wallName: w.name || w.id, side,
+          name: ty.name, color: ty.color, short: ty.short,
+          x: Math.round(Number(p.x) || 0), h: Math.round(Number(p.h) || 0),
+        });
+      });
+    });
+  });
+
+  const maxL = blocks.length ? Math.max(...blocks.map((b) => b.L)) : 0;
+  const contentW = Math.max(620, maxL * k + 60, 620);
+  const vbW = Math.round(ML + contentW + MR);
+  const bodyH = blocks.reduce((a, b) => a + b.H * k + 30 + GAP, 0);
+  const tableH = table.length ? 44 + table.length * 20 + 16 : 0;
+  const vbH = Math.round(MT + bodyH + tableH + 34);
+
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${vbW}" height="${vbH}" viewBox="0 0 ${vbW} ${vbH}">`;
+  s += `<style>text{font-family:"Microsoft YaHei","PingFang SC",Arial,sans-serif}</style>`;
+  s += `<rect x="0" y="0" width="${vbW}" height="${vbH}" fill="#ffffff"/>`;
+  s += `<text x="${ML}" y="26" font-size="13" fill="${INK}" font-weight="700">柜立方 CabiCube · 水电点位图${opts.title ? ' · ' + escTxt(opts.title) : ''}</text>`;
+  s += `<text x="${ML}" y="44" font-size="8.5" fill="#9aa0a8">墙面立面展开 ｜ 点位坐标为「沿墙距左 x + 离地高 h」｜ 单位 mm ｜ 仅供与水电工沟通，最终以现场定位为准</text>`;
+
+  if (!blocks.length) {
+    s += `<text x="${ML}" y="${MT + 24}" font-size="11" fill="${INK2}">当前空间没有水电点位。</text></svg>`;
+    return s;
+  }
+
+  let top = MT;
+  let idx = 0;
+  blocks.forEach((b) => {
+    const W = b.L * k, H = b.H * k;
+    const x0 = ML, y0 = top;
+    const wname = escTxt(b.wall.name || b.wall.id);
+    s += `<text x="${x0}" y="${y0 - 8}" font-size="10.5" fill="${INK}" font-weight="700" data-points-wall="${escTxt(b.wall.id)}">${wname} · ${b.side < 0 ? '背面' : '正面'} · ${b.list.length} 个点位 · ${b.L} × ${b.H}</text>`;
+    s += `<rect x="${fmt(x0)}" y="${fmt(y0)}" width="${fmt(W)}" height="${fmt(H)}" fill="#fafbfc" stroke="${INK}" stroke-width="1"/>`;
+    s += `<line x1="${fmt(x0)}" y1="${fmt(y0 + H)}" x2="${fmt(x0 + W)}" y2="${fmt(y0 + H)}" stroke="${INK}" stroke-width="2"/>`;
+    /* 柜体 / 台面参考 */
+    cabs.forEach((cb) => {
+      if (!cb || cb.hidden) return;
+      if (String(cb.wallId || '') !== String(b.wall.id || '')) return;
+      if ((Number(cb.side) < 0 ? -1 : 1) !== b.side) return;
+      const rx = x0 + (Number(cb.x) || 0) * k, ry = y0 + (Number(cb.y) || 0) * k;
+      const rw = (Number(cb.w) || 0) * k, rh = (Number(cb.h) || 0) * k;
+      s += `<rect x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(rw)}" height="${fmt(rh)}" fill="none" stroke="#c7ccd4" stroke-width="0.7" stroke-dasharray="3 3"/>`;
+    });
+    if (b.wall.counter && b.wall.counter.on) {
+      counterRuns(b.wall, cabs, b.side).forEach((run) => {
+        const rx = x0 + run.x1 * k, ry = y0 + run.topY * k;
+        s += `<rect x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt((run.x2 - run.x1) * k)}" height="${fmt(Math.max(2, (b.wall.counter.thick || 20) * k))}" fill="#e9dcc4" stroke="#b98a4d" stroke-width="0.5"/>`;
+      });
+    }
+    /* 点位符号 + 编号 + 离地高 */
+    b.list.forEach((p) => {
+      idx++;
+      const row = table[idx - 1];
+      const ty = POINT_TYPES[p.type] || POINT_TYPES.socket10;
+      const cx = x0 + (Number(p.x) || 0) * k;
+      const cy = y0 + (b.H - (Number(p.h) || 0)) * k;
+      s += `<g data-point-no="${row.no}" data-point-type="${escTxt(p.type)}">`;
+      s += `<line x1="${fmt(cx)}" y1="${fmt(cy)}" x2="${fmt(cx)}" y2="${fmt(y0 + H)}" stroke="${ty.color}" stroke-width="0.5" stroke-dasharray="2 3" opacity="0.55"/>`;
+      s += `<circle cx="${fmt(cx)}" cy="${fmt(cy)}" r="8.5" fill="${ty.color}" stroke="#ffffff" stroke-width="1.6"/>`;
+      s += `<text x="${fmt(cx)}" y="${fmt(cy + 3.4)}" text-anchor="middle" font-size="${ty.short.length > 2 ? 6.4 : 8}" fill="#ffffff" font-weight="700">${escTxt(ty.short)}</text>`;
+      s += `<text x="${fmt(cx)}" y="${fmt(cy - 12)}" text-anchor="middle" font-size="8" fill="${INK}" font-weight="700">${row.no}</text>`;
+      s += `<text x="${fmt(cx)}" y="${fmt(cy + 20)}" text-anchor="middle" font-size="7" fill="${INK2}">离地 ${row.h}</text>`;
+      s += `</g>`;
+    });
+    /* 沿墙 x 标注（点位在墙左上角投影） */
+    top += H + 30 + GAP;
+  });
+
+  /* 点位表 */
+  if (table.length) {
+    const ty0 = top;
+    s += `<text x="${ML}" y="${ty0 + 12}" font-size="10.5" fill="${INK}" font-weight="700">点位表（共 ${table.length} 个）</text>`;
+    const cols = [0, 54, 190, 300, 370, 450];
+    ['编号', '类型', '所在墙 · 面', '沿墙 x', '离地高', '备注'].forEach((t, i) => {
+      s += `<text x="${ML + cols[i]}" y="${ty0 + 32}" font-size="8.5" fill="${INK2}" font-weight="700">${t}</text>`;
+    });
+    s += `<line x1="${ML}" y1="${ty0 + 38}" x2="${ML + 520}" y2="${ty0 + 38}" stroke="${INK}" stroke-width="0.6"/>`;
+    table.forEach((r, i) => {
+      const yy = ty0 + 54 + i * 20;
+      s += `<circle cx="${ML + 24}" cy="${yy - 3}" r="6.5" fill="${r.color}"/>`;
+      s += `<text x="${ML + 24}" y="${yy}" text-anchor="middle" font-size="${r.short.length > 2 ? 4.8 : 6}" fill="#fff" font-weight="700">${escTxt(r.short)}</text>`;
+      s += `<text x="${ML + cols[0] + 14}" y="${yy}" font-size="8.5" fill="${INK}" font-weight="700">${r.no}</text>`;
+      s += `<text x="${ML + cols[1]}" y="${yy}" font-size="8.5" fill="${INK}">${escTxt(r.name)}</text>`;
+      s += `<text x="${ML + cols[2]}" y="${yy}" font-size="8.5" fill="${INK2}">${escTxt(r.wallName)} · ${r.side < 0 ? '背面' : '正面'}</text>`;
+      s += `<text x="${ML + cols[3]}" y="${yy}" font-size="8.5" fill="${INK2}">距左 ${r.x}</text>`;
+      s += `<text x="${ML + cols[4]}" y="${yy}" font-size="8.5" fill="${INK2}">离地 ${r.h}</text>`;
+      s += `<text x="${ML + cols[5]}" y="${yy}" font-size="8" fill="#9aa0a8">插座/角阀避开水槽正后与灶具正上</text>`;
+    });
+  }
   s += `</svg>`;
   return s;
 }

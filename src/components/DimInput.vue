@@ -7,8 +7,9 @@
  * - 有算式时在下方浮出「= 1415」实时预览
  * - 上下箭头 / ↑↓ 键按 step 步进，行为与 el-input-number 一致
  * ============================================================= */
-import { ref, computed, watch, nextTick } from 'vue';
-import { parseDim, exprHint } from '../utils/dim.js';
+import { ref, computed, watch } from 'vue';
+import { evalExpr } from '../utils/dim.js';
+import { prefs, convertLength, toMm, lengthValue, unitCode } from '../core/prefs.js';
 
 const props = defineProps({
   modelValue: { type: Number, default: 0 },
@@ -18,13 +19,23 @@ const props = defineProps({
   disabled: { type: Boolean, default: false },
   integer: { type: Boolean, default: true },
   size: { type: String, default: 'default' },
+  /* 非长度字段（角度等）：不参与长度单位换算 */
+  unitless: { type: Boolean, default: false },
 });
 const emit = defineEmits(['update:modelValue', 'change']);
 
 const inputEl = ref(null);
 const focused = ref(false);
-const text = ref(String(props.modelValue == null ? '' : props.modelValue));
 const bad = ref(false);
+
+/* 显示单位：当前偏好单位（mm/cm/m/in/ft）；对外 v-model 永远是 mm */
+const curUnit = computed(() => (props.unitless ? 'mm' : (prefs.unit || 'mm')));
+function showValue(mm) {
+  if (mm == null || mm === '') return '';
+  if (props.unitless || curUnit.value === 'mm') return String(mm);
+  return lengthValue(mm, curUnit.value);
+}
+const text = ref(showValue(props.modelValue));
 
 const clamp = (v) => {
   let n = props.integer ? Math.round(v) : v;
@@ -35,11 +46,38 @@ const clamp = (v) => {
 
 watch(() => props.modelValue, (v) => {
   if (focused.value) return;      // 聚焦期间不打断用户输入
-  text.value = v == null ? '' : String(v);
+  text.value = showValue(v);
   bad.value = false;
 });
+watch(curUnit, () => {
+  if (!focused.value) text.value = showValue(props.modelValue);
+});
 
-const hint = computed(() => (focused.value ? exprHint(text.value) : ''));
+/* 当前输入文本 → mm（支持四则运算，输入值按当前单位解释） */
+function parseToMm(raw) {
+  const v = evalExpr(raw);
+  if (v == null) return null;
+  if (props.unitless) {
+    let n = Math.round(v);
+    if (props.min != null) n = Math.max(props.min, n);
+    if (props.max != null) n = Math.min(props.max, n);
+    return n;
+  }
+  let mm = curUnit.value === 'mm' ? v : toMm(v, curUnit.value);
+  mm = Math.round(mm);
+  if (props.min != null) mm = Math.max(props.min, mm);
+  if (props.max != null) mm = Math.min(props.max, mm);
+  return mm;
+}
+
+const hint = computed(() => {
+  if (!focused.value) return '';
+  const s = String(text.value || '').trim();
+  if (!s || !/[+\-*/()]/.test(s.replace(/^\s*-/, ''))) return '';
+  const mm = parseToMm(s);
+  if (mm == null) return '';
+  return '= ' + showValue(mm) + (props.unitless ? '' : ' ' + unitCode());
+});
 
 function onFocus() {
   focused.value = true;
@@ -47,15 +85,15 @@ function onFocus() {
 }
 
 function commit() {
-  const v = parseDim(text.value, { min: props.min, max: props.max, integer: props.integer });
+  const v = parseToMm(text.value);
   if (v == null) {
     /* 解析失败：回退到上一个有效值，并短暂标红 */
-    text.value = props.modelValue == null ? '' : String(props.modelValue);
+    text.value = showValue(props.modelValue);
     bad.value = true;
     setTimeout(() => { bad.value = false; }, 900);
     return;
   }
-  text.value = String(v);
+  text.value = showValue(v);
   if (v !== props.modelValue) {
     emit('update:modelValue', v);
     emit('change', v);
@@ -73,10 +111,10 @@ function onInput(e) {
 
 function step(dir) {
   if (props.disabled) return;
-  const baseRaw = parseDim(text.value, { min: null, max: null, integer: props.integer });
-  const base = baseRaw == null ? Number(props.modelValue) || 0 : baseRaw;
-  const v = clamp(base + dir * props.step);
-  text.value = String(v);
+  const raw = evalExpr(text.value);
+  const base = raw == null ? Number(props.modelValue) || 0 : (curUnit.value === 'mm' ? raw : toMm(raw, curUnit.value));
+  const v = clamp(Math.round(base) + dir * props.step);
+  text.value = showValue(v);
   if (v !== props.modelValue) {
     emit('update:modelValue', v);
     emit('change', v);
@@ -87,7 +125,7 @@ function onKeydown(e) {
   if (props.disabled) return;
   if (e.key === 'Enter') { commit(); e.target.blur(); return; }
   if (e.key === 'Escape') {
-    text.value = props.modelValue == null ? '' : String(props.modelValue);
+    text.value = showValue(props.modelValue);
     focused.value = false;
     e.target.blur();
     return;

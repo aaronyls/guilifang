@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue';
+import { ElMessage } from 'element-plus';
 import { useDesignStore } from '../store/design.js';
 
 const store = useDesignStore();
@@ -18,12 +19,30 @@ function goto(it) {
     store.checkVisible = false;
     return;
   }
+  /* P1：台面类提醒（开孔边距 / 台面高度）没有具体功能位 → 选中所在墙面 */
+  if (it.wallId && !it.cabId && it.rule && it.rule.startsWith('fx-counter')) {
+    if (store.viewMode !== '2d') store.viewMode = '2d';
+    store.setSelection({ type: 'wall', wallId: it.wallId });
+    store.checkVisible = false;
+    return;
+  }
   const sel = it.cellIndex != null
     ? { type: 'board', id: it.cabId, boardIndex: it.cellIndex }
     : (it.pid ? { type: 'panel', id: it.cabId, pid: it.pid } : { type: 'cabinet', id: it.cabId });
   if (store.viewMode !== '2d') store.viewMode = '2d';
   store.setSelection(sel);
   store.checkVisible = false;
+}
+
+/* P1：自动调整 —— 把宿主柜宽 / 高 / 深对齐到功能位的标准模数（不关闭弹窗，改完立刻看结果） */
+function autoFix(it) {
+  const res = store.autoFitFixture(it.wallId, it.fixtureId);
+  if (res && res.changed) {
+    store.setSelection({ type: 'fixture', wallId: it.wallId, id: it.fixtureId });
+    ElMessage.success(res.notes.length ? '已对齐模数：' + res.notes.join('；') : '已对齐模数');
+  } else {
+    ElMessage.info('当前尺寸已符合，无需调整');
+  }
 }
 </script>
 
@@ -46,7 +65,8 @@ function goto(it) {
             <span class="ck-head"><b>{{ it.cabName }}</b><em>{{ it.ruleName }}</em></span>
             <span class="ck-msg">{{ it.message }}</span>
           </span>
-          <span class="ck-go">定位 →</span>
+          <span v-if="it.fix === 'fixture'" class="ck-fix" data-role="check-autofix" @click.stop="autoFix(it)">自动调整</span>
+          <span v-else class="ck-go">定位 →</span>
         </button>
       </div>
       <p class="ck-foot">体检只做提醒，不会自动改你的方案；点任意一条会选中对应柜体 / 格子。挂衣净高按图层名（如「挂衣区」「长衣区」「短衣区」）识别。</p>
@@ -138,6 +158,20 @@ function goto(it) {
     background var(--dur-1) var(--ease);
 }
 .ck-item:hover .ck-go { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.ck-fix {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  line-height: 1.5;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+.ck-fix:hover { background: var(--accent); color: #fff; }
 .ck-foot {
   margin: 12px 0 0;
   padding: 9px 11px;

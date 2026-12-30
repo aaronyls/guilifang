@@ -5,7 +5,7 @@ import { useDesignStore } from '../store/design.js';
 import { getThreeApi } from '../core/sceneBridge.js';
 import { renderWallSVG } from '../core/render2d.js';
 import {
-  buildThreeViewSVG, buildProjectJSON, buildFloorplanExportSVG, buildCounterCutoutSVG,
+  buildThreeViewSVG, buildProjectJSON, buildFloorplanExportSVG, buildCounterCutoutSVG, buildUtilityPointsSVG,
   svgToPngDataUrl, downloadDataUrl, downloadText, stamp,
 } from '../core/exporters.js';
 import { fixtureSchedule } from '../core/fixtures.js';
@@ -13,7 +13,7 @@ import { partsToCSV } from '../core/parts.js';
 import { downloadDesignerPack } from '../core/designerPack.js';
 
 const store = useDesignStore();
-const checks = ref(['designPack', 'plan', 'cutout', 'points', 'effect', 'views', 'project']);
+const checks = ref(['designPack', 'plan', 'cutout', 'utility', 'points', 'effect', 'views', 'project']);
 const scale = ref(2);
 const exporting = ref(false);
 
@@ -23,15 +23,16 @@ const visible = computed({
 });
 
 const OPTIONS = [
-  { key: 'designPack', name: '设计师方案包', desc: '一个文件全打包：带标注立面图 + 柜体参数与\n分格明细 + 3D 效果图 + 粗估汇总，可打印 PDF\n或直接发给设计师', tag: 'HTML', hot: true },
-  { key: 'plan', name: '平面布置图', desc: '多墙体空间俯视图：墙段 / 柜体占位 / 旋转与\n圆弧半径标注，带外形总尺寸，可打印', tag: 'PNG' },
-  { key: 'cutout', name: '台面开孔图', desc: '台面俯视图：自动孔 / 自留孔尺寸、圆角 R、\n距段左与左右余量，给设计师和台面厂核对', tag: 'PNG' },
-  { key: 'points', name: '功能位与水电点位表', desc: '编号 / 功能件 / 面板与机体尺寸 / 净空 /\n开孔 / 水电点位高度与位置，交给水电工', tag: 'CSV' },
+  { key: 'designPack', name: '设计师方案包', desc: '一个文件全打包：标注立面图 + 参数与分格明细 + 3D 效果图 + 粗估汇总，可打印或发设计师', tag: 'HTML', hot: true },
+  { key: 'plan', name: '平面布置图', desc: '多墙体空间俯视图：墙段 / 柜体占位 / 旋转与圆弧半径标注，带外形总尺寸，可打印', tag: 'PNG' },
+  { key: 'cutout', name: '台面开孔图', desc: '台面俯视图：自动孔 / 自留孔尺寸、圆角 R、距段左与左右余量，给设计师和台面厂核对', tag: 'PNG' },
+  { key: 'utility', name: '水电点位图', desc: '墙面立面展开：插座 / 角阀 / 排水等点位符号、编号与离地高，附点位表，给水电工定位', tag: 'PNG' },
+  { key: 'points', name: '功能位与水电点位表', desc: '编号 / 功能件 / 面板与机体尺寸 / 净空 / 开孔 / 水电点位高度与位置，交给水电工', tag: 'CSV' },
   { key: 'effect', name: '3D 渲染效果图', desc: '当前视角的立体效果，PNG 位图', tag: 'PNG' },
-  { key: 'views', name: '施工三视图', desc: '含柜门 / 无柜门各一张（无门版暴露内部格局），\n每格中心标注净宽×高，带尺寸标尺，可打印深化', tag: 'PNG' },
+  { key: 'views', name: '施工三视图', desc: '含柜门 / 无柜门各一张（无门版暴露内部格局），每格中心标注净宽×高，带尺寸标尺，可打印深化', tag: 'PNG' },
   { key: 'elevation', name: '2D 立面图', desc: '当前墙面的立面排版图，无网格背景', tag: 'PNG' },
-  { key: 'project', name: '工程文件', desc: '完整方案数据（墙体/柜体/分格/材质），\n可再次导入继续编辑', tag: 'JSON' },
-  { key: 'bom', name: '开料单', desc: '逐块板件的成品 / 净锯尺寸、封边、数量与金额，\n工厂可直接用于开料与报价', tag: 'CSV' },
+  { key: 'project', name: '工程文件', desc: '完整方案数据（墙体 / 柜体 / 分格 / 材质），可再次导入继续编辑', tag: 'JSON' },
+  { key: 'bom', name: '开料单', desc: '逐块板件的成品 / 净锯尺寸、封边、数量与金额，工厂可直接用于开料与报价', tag: 'CSV' },
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -60,6 +61,18 @@ async function doExport() {
       const png = await svgToPngDataUrl(svg, scale.value);
       downloadDataUrl(png, `${base}-台面开孔图.png`);
       ok++; await sleep(260);
+    }
+    if (has('utility')) {
+      /* P1：水电点位图（与方案包内嵌同源） */
+      const hasPts = (store.room.walls || []).some((w) => (w.points || []).length > 0);
+      if (!hasPts) {
+        ElMessage.warning('当前空间没有水电点位，已跳过点位图');
+      } else {
+        const svg = buildUtilityPointsSVG(store.room, { title: store.room.name || store.wall.name });
+        const png = await svgToPngDataUrl(svg, scale.value);
+        downloadDataUrl(png, `${base}-水电点位图.png`);
+        ok++; await sleep(260);
+      }
     }
     if (has('points')) {
       const rows = (store.room.walls || []).flatMap((w) => fixtureSchedule(w, store.room.cabinets || []).rows);
@@ -114,7 +127,7 @@ async function doExport() {
       if (!bom.parts.length) {
         ElMessage.warning('画布没有柜体，已跳过开料单');
       } else {
-        const csv = partsToCSV(bom.parts, { wallName: store.wall.name, summary: bom.summary });
+        const csv = partsToCSV(bom.parts, { wallName: (store.room && store.room.name) || store.wall.name, summary: bom.summary });
         downloadText('\uFEFF' + csv, `${base}-开料单.csv`, 'text/csv;charset=utf-8');
         ok++; await sleep(260);
       }
@@ -132,11 +145,11 @@ async function doExport() {
 </script>
 
 <template>
-  <el-dialog v-model="visible" title="导出" width="480px" :close-on-click-modal="false" append-to-body>
+  <el-dialog v-model="visible" title="导出" width="860px" top="3vh" :close-on-click-modal="false" append-to-body class="export-dlg">
     <div class="sub">勾选需要导出的内容，可多选，将分别下载到浏览器默认目录。</div>
 
     <div class="options">
-      <label v-for="o in OPTIONS" :key="o.key" class="opt" :class="{ on: checks.includes(o.key) }">
+      <label v-for="o in OPTIONS" :key="o.key" class="opt" :class="{ on: checks.includes(o.key) }" :title="o.desc">
         <el-checkbox v-model="checks" :value="o.key" />
         <div class="txt">
           <div class="nm">{{ o.name }}<span class="tag">{{ o.tag }}</span><span v-if="o.hot" class="hot">推荐</span></div>
@@ -162,22 +175,23 @@ async function doExport() {
 </template>
 
 <style scoped>
-.sub { font-size: 12px; color: var(--text-2); margin-bottom: 14px; line-height: 1.6; }
-.options { display: flex; flex-direction: column; gap: 9px; margin-bottom: 16px; }
+.sub { font-size: 12px; color: var(--text-2); margin-bottom: 8px; line-height: 1.5; }
+.options { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .opt {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  padding: 10px 12px;
+  padding: 6px 12px;
   cursor: pointer;
   transition: 0.15s;
 }
+.opt :deep(.el-checkbox) { height: 20px; }
 .opt:hover { border-color: var(--primary-light); }
 .opt.on { border-color: var(--primary); background: var(--card-active-bg); }
-.opt .txt { flex: 1; min-width: 0; }
-.opt .nm { font-size: 13px; color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.opt .txt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.opt .nm { font-size: 13px; color: var(--text); font-weight: 600; display: flex; align-items: center; gap: 6px; flex: 0 0 196px; white-space: nowrap; }
 .opt .tag {
   font-size: 10px;
   color: var(--text-3);
@@ -186,7 +200,7 @@ async function doExport() {
   padding: 0 4px;
   line-height: 15px;
 }
-.opt .ds { font-size: 11px; color: var(--text-3); margin-top: 3px; white-space: pre-line; line-height: 1.5; }
+.opt .ds { flex: 1; min-width: 0; font-size: 11px; color: var(--text-3); margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
 .opt .hot {
   font-size: 10px;
   color: #fff;
@@ -195,7 +209,7 @@ async function doExport() {
   padding: 0 6px;
   line-height: 15px;
 }
-.row { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.row { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
 .row .lbl { font-size: 12px; color: var(--text-2); }
 .tip {
   font-size: 11px;

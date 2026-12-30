@@ -1,6 +1,10 @@
 <script setup>
-import { onMounted, onBeforeUnmount, watch } from 'vue';
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { ElMessage } from 'element-plus';
+import zhCn from 'element-plus/es/locale/lang/zh-cn';
+import enLocale from 'element-plus/es/locale/lang/en';
+import { prefs } from './core/prefs.js';
+import { initI18n } from './core/i18n.js';
 import { useDesignStore } from './store/design.js';
 import TopBar from './components/TopBar.vue';
 import LeftPanel from './components/LeftPanel.vue';
@@ -18,6 +22,7 @@ import CheckModal from './components/CheckModal.vue';
 import GuideModal from './components/GuideModal.vue';
 
 const store = useDesignStore();
+const epLocale = computed(() => (prefs.lang === 'en' ? enLocale : zhCn));
 
 // 调试挂钩：便于在控制台或自动化脚本中检查数据模型
 window.__design = store;
@@ -78,6 +83,7 @@ function onKeydown(e) {
 store.$subscribe(() => store.scheduleAutoSave(), { detached: true });
 
 onMounted(() => {
+  initI18n();
   document.addEventListener('keydown', onKeydown);
   if (store.restored) {
     ElMessage.success('已恢复上次的工程，可继续编辑');
@@ -89,6 +95,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <el-config-provider :locale="epLocale">
   <div class="app">
     <TopBar />
     <div class="main">
@@ -107,6 +114,7 @@ onBeforeUnmount(() => {
     <CheckModal />
     <GuideModal />
   </div>
+  </el-config-provider>
 </template>
 
 <style scoped>

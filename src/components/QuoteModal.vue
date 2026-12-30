@@ -14,6 +14,7 @@ import { useDesignStore } from '../store/design.js';
 import { MATERIALS } from '../data/index.js';
 import { BOARD_TYPES, HARDWARE_PRICE, boardUnitPrice } from '../data/prices.js';
 import { cabinetFootprintArea, roomPlanFootprintArea, COST_CAT_NAMES } from '../core/parts.js';
+import { prefs, fmtMoney, currencySuffix, convertMoney, toCny } from '../core/prefs.js';
 
 const store = useDesignStore();
 
@@ -23,10 +24,13 @@ const visible = computed({
 });
 
 const summary = computed(() => store.bom.summary);
+/* 报价按当前画布（空间）统计与命名，不随活动墙体变化 */
+const canvasName = computed(() => (store.room && store.room.name) || (store.wall && store.wall.name) || '');
 /* M19：台面 / 挡水 / 开孔加工费是「参考项」，与板材 ×2.2 的主报价口径分离 */
 const reference = computed(() => store.bom.counter || { on: false, items: [], total: 0 });
 
-const money = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
+const money = (n) => fmtMoney(n);
+const priceUnit = computed(() => currencySuffix());
 const num = (n, d = 0) => Number(n || 0).toFixed(d);
 
 const cabCount = computed(() => (store.room.cabinets || []).filter((c) => !c.hidden).length);
@@ -40,7 +44,7 @@ const planArea = computed(() => roomPlanFootprintArea(store.room));
 /* M20：板材单价自定义 —— 工程级覆盖（按基材 key 存），缺省用 BOARD_TYPES 默认价 */
 const boardOptions = computed(() => Object.keys(BOARD_TYPES).map((k) => ({
   value: k,
-  label: `${BOARD_TYPES[k].name}（¥${boardUnitPrice(k, store.boardPrices)}/㎡）`,
+  label: `${BOARD_TYPES[k].name}（${fmtMoney(boardUnitPrice(k, store.boardPrices))}/㎡）`,
 })));
 const boardBodySel = computed({
   get: () => store.boardBody,
@@ -50,19 +54,36 @@ const boardDoorSel = computed({
   get: () => store.boardDoor,
   set: (v) => store.setBoardType('door', v),
 });
+/* 单价输入按当前货币显示，落库仍为 CNY/㎡ */
+function priceGet(key) {
+  const v = convertMoney(boardUnitPrice(key, store.boardPrices));
+  return Number.isInteger(v) ? v : Math.round(v * 100) / 100;
+}
+function priceSet(key, v) {
+  store.setBoardPrice(key, Number(v) > 0 ? toCny(v) : v);
+}
 const bodyPrice = computed({
-  get: () => boardUnitPrice(store.boardBody, store.boardPrices),
-  set: (v) => store.setBoardPrice(store.boardBody, v),
+  get: () => priceGet(store.boardBody),
+  set: (v) => priceSet(store.boardBody, v),
 });
 const doorPrice = computed({
-  get: () => boardUnitPrice(store.boardDoor, store.boardPrices),
-  set: (v) => store.setBoardPrice(store.boardDoor, v),
+  get: () => priceGet(store.boardDoor),
+  set: (v) => priceSet(store.boardDoor, v),
 });
 const bodyCustom = computed(() => !!(store.boardPrices && store.boardPrices[store.boardBody] != null));
 const doorCustom = computed(() => !!(store.boardPrices && store.boardPrices[store.boardDoor] != null));
 
 const cost = computed(() => summary.value.cost);
 const material = computed(() => cost.value.material || 0);
+
+/* M27：计价方式 —— net 按板件净面积（现口径）/ projection 按投影面积（投影面积 × 综合单价） */
+const pricingMode = computed(() => (store.pricingMode === 'projection' ? 'projection' : 'net'));
+const isProjection = computed(() => pricingMode.value === 'projection');
+const projQuote = computed(() => summary.value.projection || {
+  area: projArea.value, unit: 0, total: 0, bodyUnit: 0, doorUnit: 0,
+  bodyShare: 0.7, doorShare: 0.3, coef: 3.6, factor: 2.2,
+});
+const activeTotal = computed(() => (isProjection.value ? projQuote.value.total : cost.value.total));
 
 /* 三档成本构成（板材 / 封边 / 五金） */
 const segs = computed(() => {
@@ -112,9 +133,9 @@ const costRows = computed(() => {
   return rows;
 });
 
-/* 折合单价：按投影面积（客户最熟悉的口径）与板件净面积各给一个 */
-const perProj = computed(() => (projArea.value ? cost.value.total / projArea.value : 0));
-const perNet = computed(() => (summary.value.area ? cost.value.total / summary.value.area : 0));
+/* 折合单价：按投影面积（客户最熟悉的口径）与板件净面积各给一个（跟随当前计价方式的总价） */
+const perProj = computed(() => (projArea.value ? activeTotal.value / projArea.value : 0));
+const perNet = computed(() => (summary.value.area ? activeTotal.value / summary.value.area : 0));
 
 const shelfLine = computed(() => {
   const s = summary.value.shelves || {};
@@ -127,19 +148,25 @@ const shelfLine = computed(() => {
 
 function quoteText() {
   const s = summary.value;
+  const proj = projQuote.value;
   const lines = [
-    `柜立方 CabiCube · 报价单（${store.wall.name}）`,
-    `柜体 ${cabCount.value} 组 ｜ 板件 ${s.pieces} 块（${s.rows} 种规格）｜ 板材 ${s.sheets} 张 ｜ 净面积 ${num(s.area, 2)} ㎡ ｜ 封边 ${num(s.bandM, 1)} m`,
-    `板材类型：柜体 ${s.boardTypes.bodyName}（¥${s.boardTypes.bodyUnit}/㎡） ｜ 柜门 ${s.boardTypes.doorName}（¥${s.boardTypes.doorUnit}/㎡）（面板贴皮饰面不计价差）`,
+    `柜立方 CabiCube · 报价单（${canvasName.value}）`,
+    `计价方式：${isProjection.value ? '按投影面积' : '按板件净面积'} ｜ 柜体 ${cabCount.value} 组 ｜ 板件 ${s.pieces} 块（${s.rows} 种规格）｜ 板材 ${s.sheets} 张 ｜ 净面积 ${num(s.area, 2)} ㎡ ｜ 封边 ${num(s.bandM, 1)} m`,
+    `板材类型：柜体 ${s.boardTypes.bodyName}（${fmtMoney(s.boardTypes.bodyUnit)}/㎡） ｜ 柜门 ${s.boardTypes.doorName}（${fmtMoney(s.boardTypes.doorUnit)}/㎡）（面板贴皮饰面不计价差）`,
   ];
   if (shelfLine.value) lines.push(`工艺：${shelfLine.value}`);
-  lines.push(`材料成本：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}`);
-  lines.push(`预估报价：${money(s.cost.total)}（材料 × ${s.cost.factor}，含开料加工 / 封边人工 / 运输 / 利润）`);
+  if (isProjection.value) {
+    lines.push(`投影面积 ${num(proj.area, 2)} ㎡ × 综合单价 ${money(proj.unit)}/㎡ ＝ 预估报价：${money(proj.total)}（综合单价 =（柜体板价 × ${Math.round(proj.bodyShare * 100)}% ＋ 柜门板价 × ${Math.round(proj.doorShare * 100)}%）× 展开系数 ${proj.coef} × 综合系数 ${proj.factor}，已含封边 / 五金 / 开料加工 / 人工 / 利润）`);
+    lines.push(`材料成本（按板件净面积明细参考）：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}，× ${s.cost.factor} ≈ ${money(s.cost.total)}`);
+  } else {
+    lines.push(`材料成本：板材 ${money(s.cost.board)}（柜体 ${money(s.cost.boardBody)} / 柜门 ${money(s.cost.boardDoor)}${s.cost.special ? ' / 特殊面板 ' + money(s.cost.special) : ''}）＋ 封边 ${money(s.cost.band)} ＋ 五金 ${money(s.cost.hardware)} ＝ ${money(s.cost.material)}`);
+    lines.push(`预估报价：${money(s.cost.total)}（材料 × ${s.cost.factor}，含开料加工 / 封边人工 / 运输 / 利润）`);
+  }
   lines.push(`折合：投影面积 ${money(perProj.value)}/㎡（投影 ${num(projArea.value, 2)} ㎡） ｜ 板件净面积 ${money(perNet.value)}/㎡`);
   if (reference.value.items.length) {
     lines.push(`参考项（不计入报价）：${reference.value.items.map((it) => `${it.label} ${it.qty}${it.unit} ${money(it.amount)}`).join(' ＋ ')} ＝ ${money(reference.value.total)}`);
   }
-  lines.push('注：台面 / 后挡水 / 开孔加工费仅列为参考项，不参与材料 × 系数公式；不含五金升级、现场安装与运输上楼，实际以工厂复尺及台面厂报价为准。');
+  lines.push('注：台面 / 后挡水 / 开孔加工费仅列为参考项，不参与主报价公式；不含五金升级、现场安装与运输上楼，实际以工厂复尺及台面厂报价为准。');
   return lines.join('\n');
 }
 
@@ -183,16 +210,29 @@ function openBom() {
     <template #header>
       <div class="q-head">
         <h2>报价估算</h2>
-        <span class="q-head-sub">{{ store.wall.name }} · {{ cabCount }} 组柜体</span>
+        <span class="q-head-sub">{{ canvasName }} · {{ cabCount }} 组柜体</span>
       </div>
     </template>
+
+    <!-- M27：计价方式（板件净面积 / 投影面积） -->
+    <div class="q-mode" data-role="pricing-mode">
+      <span class="q-mode-lbl">计价方式</span>
+      <el-radio-group :model-value="pricingMode" size="small" data-role="pricing-group"
+        @change="(v) => store.setPricingMode(v)">
+        <el-radio-button value="net" data-role="pricing-net">按板件净面积</el-radio-button>
+        <el-radio-button value="projection" data-role="pricing-projection">按投影面积</el-radio-button>
+      </el-radio-group>
+    </div>
 
     <!-- 总价区 -->
     <div class="q-hero">
       <div class="q-hero-main">
-        <div class="q-eyebrow">预估报价</div>
-        <div class="q-total">{{ money(cost.total) }}</div>
-        <div class="q-caption">
+        <div class="q-eyebrow">预估报价{{ isProjection ? ' · 按投影面积' : '' }}</div>
+        <div class="q-total">{{ money(activeTotal) }}</div>
+        <div class="q-caption" v-if="isProjection">
+          投影 {{ num(projArea, 2) }} ㎡ × 综合单价 {{ money(projQuote.unit) }}/㎡（含封边 / 五金 / 人工 / 利润）
+        </div>
+        <div class="q-caption" v-else>
           材料 {{ money(cost.material) }} × {{ cost.factor }}（含开料加工 / 封边人工 / 运输 / 利润）
         </div>
       </div>
@@ -230,7 +270,7 @@ function openBom() {
         <label class="q-board-lbl">单价</label>
         <el-input-number v-model="bodyPrice" :min="1" :max="9999" :step="1" size="small"
           controls-position="right" class="q-price-in" data-role="board-price-body" />
-        <span class="q-price-unit">元/㎡</span>
+        <span class="q-price-unit">{{ priceUnit }}</span>
         <button class="q-price-reset" :disabled="!bodyCustom" title="恢复默认单价"
           data-role="board-price-reset-body" @click="store.resetBoardPrice(store.boardBody)">恢复默认</button>
       </div>
@@ -242,15 +282,16 @@ function openBom() {
         <label class="q-board-lbl">单价</label>
         <el-input-number v-model="doorPrice" :min="1" :max="9999" :step="1" size="small"
           controls-position="right" class="q-price-in" data-role="board-price-door" />
-        <span class="q-price-unit">元/㎡</span>
+        <span class="q-price-unit">{{ priceUnit }}</span>
         <button class="q-price-reset" :disabled="!doorCustom" title="恢复默认单价"
           data-role="board-price-reset-door" @click="store.resetBoardPrice(store.boardDoor)">恢复默认</button>
       </div>
-      <div class="q-note dim">玻璃、镜面、金属拉丝等特殊门板不是板材，按饰面单价单独计价；切换板材后下方明细与报价即时重算。</div>
+      <div class="q-note dim" v-if="!isProjection">玻璃、镜面、金属拉丝等特殊门板不是板材，按饰面单价单独计价；切换板材后下方明细与报价即时重算。</div>
+      <div class="q-note dim" v-else>投影面积计价按综合单价整包估算，封边 / 五金 / 人工已含；特殊门板不单独加价，台面仍列参考项。</div>
     </div>
 
-    <!-- 成本构成 -->
-    <div class="q-block">
+    <!-- 成本构成（按板件净面积） -->
+    <div class="q-block" v-if="!isProjection">
       <div class="q-block-hd">
         <span>材料成本构成</span>
         <span class="q-block-val">{{ money(cost.material) }}</span>
@@ -276,8 +317,37 @@ function openBom() {
       </div>
     </div>
 
-    <!-- 明细表 -->
-    <div class="q-block">
+    <!-- 投影面积计价（M27） -->
+    <div class="q-block" v-else data-role="projection-quote">
+      <div class="q-block-hd">
+        <span>投影面积计价</span>
+        <span class="q-block-val">{{ money(projQuote.total) }}</span>
+      </div>
+      <div class="q-proj">
+        <div class="q-proj-cell">
+          <span>投影面积</span>
+          <b>{{ num(projQuote.area, 2) }}<i>㎡</i></b>
+        </div>
+        <span class="q-proj-op">×</span>
+        <div class="q-proj-cell">
+          <span>综合单价</span>
+          <b>{{ money(projQuote.unit) }}<i>/㎡</i></b>
+        </div>
+        <span class="q-proj-op">=</span>
+        <div class="q-proj-cell total">
+          <span>预估报价</span>
+          <b>{{ money(projQuote.total) }}</b>
+        </div>
+      </div>
+      <div class="q-note dim">
+        综合单价 =（柜体 {{ summary.boardTypes.bodyName }} {{ money(projQuote.bodyUnit) }} × {{ Math.round((projQuote.bodyShare || 0.7) * 100) }}%
+        ＋ 柜门 {{ summary.boardTypes.doorName }} {{ money(projQuote.doorUnit) }} × {{ Math.round((projQuote.doorShare || 0.3) * 100) }}%）
+        × 展开系数 {{ projQuote.coef }} × 综合系数 {{ projQuote.factor }}；已含封边、五金、开料加工与利润。
+      </div>
+    </div>
+
+    <!-- 明细表（按板件净面积） -->
+    <div class="q-block" v-if="!isProjection">
       <div class="q-block-hd">
         <span>分项明细</span>
         <span class="q-block-hint">分项金额 × {{ cost.factor }} = 报价</span>
@@ -326,14 +396,21 @@ function openBom() {
         </el-table-column>
         <el-table-column prop="note" label="说明" min-width="160" show-overflow-tooltip />
       </el-table>
-      <div class="q-note dim">台面按贴地地柜实时派生的分段长度计延米，开孔加工按孔数计；仅作方案阶段粗估参考，由台面厂单独报价，不参与板材 × {{ cost.factor }} 公式。</div>
+      <div class="q-note dim">
+        台面按贴地地柜实时派生的分段长度计延米，开孔加工按孔数计；仅作方案阶段粗估参考，由台面厂单独报价，{{ isProjection ? '不参与投影面积综合单价' : `不参与板材 × ${cost.factor} 公式` }}。
+      </div>
     </div>
 
     <div class="q-note" v-if="shelfLine">工艺构成：{{ shelfLine }}</div>
-    <div class="q-note dim">
+    <div class="q-note dim" v-if="!isProjection">
       计价口径：板件按净锯面积（成品尺寸 − 封边厚度）× 所选板材类型单价 × 厚度系数；柜体 / 柜门板材分开计价，面板贴皮饰面不另计价；
       板材按 1220×2440、利用率 82% 折算张数。投影面积 = 柜体投影到墙面所占的面积（同一面墙重叠部分只算一次）；
       占地 = 平面 footprint 并集（转角 / 旋转柜真实占的地面），两者口径不同，不能互相比较。
+      不含台面、五金升级、现场安装与上楼费，实际以工厂复尺报价为准。
+    </div>
+    <div class="q-note dim" v-else>
+      计价口径：投影面积 = 柜体投影到墙面所占的面积（同一面墙重叠部分只算一次，各墙分别并集后相加）× 综合单价；
+      综合单价由柜体 / 柜门板材单价按 70% / 30% 加权 × 展开系数 {{ projQuote.coef }} × 综合系数 {{ projQuote.factor }} 折算，已含封边、五金、开料加工、人工与利润。
       不含台面、五金升级、现场安装与上楼费，实际以工厂复尺报价为准。
     </div>
 
@@ -352,6 +429,29 @@ function openBom() {
 .q-head { display: flex; align-items: baseline; gap: 10px; }
 .q-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
 .q-head-sub { font-size: 11.5px; color: var(--text-3); }
+
+/* M27：计价方式 */
+.q-mode { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.q-mode-lbl { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+
+/* 投影面积计价 */
+.q-proj {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.q-proj-cell { display: flex; flex-direction: column; gap: 2px; min-width: 110px; }
+.q-proj-cell span { font-size: 11px; color: var(--text-3); }
+.q-proj-cell b { font-size: 18px; color: var(--text); font-variant-numeric: tabular-nums; }
+.q-proj-cell b i { font-size: 10px; font-style: normal; color: var(--text-3); margin-left: 1px; }
+.q-proj-cell.total { margin-left: auto; text-align: right; }
+.q-proj-cell.total b { color: var(--primary); font-size: 20px; }
+.q-proj-op { font-size: 14px; color: var(--text-3); }
 
 /* ---------- 总价 ---------- */
 .q-hero {

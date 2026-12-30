@@ -303,6 +303,7 @@ onBeforeUnmount(() => {
 .ctx-tag .dot.divider { background: var(--ink-400); box-shadow: 0 0 0 2px rgba(124, 135, 148, 0.18); }
 .ctx-tag .dot.multi { background: var(--ink-600); box-shadow: 0 0 0 2px rgba(73, 83, 95, 0.18); }
 .ctx-tag .dot.opening { background: var(--select); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
+.ctx-tag .dot.wall { background: var(--select); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16); }
 .ctx-actions {
   display: flex;
   align-items: center;

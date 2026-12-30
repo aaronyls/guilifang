@@ -2,8 +2,10 @@
 import { ref, computed, watch } from 'vue';
 import { useDesignStore } from '../store/design.js';
 import DimInput from './DimInput.vue';
+import { unitCode } from '../core/prefs.js';
 
 const store = useDesignStore();
+const uCode = computed(() => unitCode());
 
 const visible = computed({
   get: () => !!store.genTargetId,
@@ -87,7 +89,7 @@ function confirm() {
           <el-radio-button :value="25">25 mm</el-radio-button>
         </el-radio-group>
       </div>
-      <div class="field"><label>柜深<span class="unit">mm</span></label>
+      <div class="field"><label>柜深<span class="unit">{{ uCode }}</span></label>
         <DimInput v-model="depth" :min="100" :max="1200" :step="10" />
       </div>
     </div>
@@ -116,20 +118,20 @@ function confirm() {
           <el-radio-button value="top">顶盖侧</el-radio-button>
         </el-radio-group>
       </div>
-      <div class="field"><label>顶封板高<span class="unit">mm</span></label>
+      <div class="field"><label>顶封板高<span class="unit">{{ uCode }}</span></label>
         <DimInput v-model="top" :min="0" :max="300" :step="10" />
       </div>
     </div>
     <div class="g-row">
-      <div class="field"><label>踢脚线高<span class="unit">mm</span></label>
+      <div class="field"><label>踢脚线高<span class="unit">{{ uCode }}</span></label>
         <DimInput v-model="bottom" :min="0" :max="300" :step="10" />
       </div>
-      <div class="field"><label>脚线板高<span class="unit">mm</span></label>
+      <div class="field"><label>脚线板高<span class="unit">{{ uCode }}</span></label>
         <DimInput v-model="plinthH" :min="0" :max="bottom" :step="10" :disabled="!bottom" />
       </div>
     </div>
     <div class="g-row">
-      <div class="field"><label>脚线后退<span class="unit">mm</span></label>
+      <div class="field"><label>脚线后退<span class="unit">{{ uCode }}</span></label>
         <DimInput v-model="plinthBack" :min="0" :max="Math.max(0, depth - 150)" :step="10" :disabled="!bottom || !plinthH" />
       </div>
       <div class="field"><label>层板默认</label>

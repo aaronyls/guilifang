@@ -4,6 +4,12 @@ import { useDesignStore } from '../store/design.js';
 import { TYPE_NAMES } from '../data/index.js';
 import { bodyOf, plinthOf, shelfTypeOf, railsOf } from '../core/cabinet.js';
 import { cabinetFootprintArea } from '../core/parts.js';
+import { prefs, fmtLength, lengthValue, unitCode } from '../core/prefs.js';
+
+/* 长度显示：默认 mm 时尽量保持原文本，切单位后所有读显跟随 */
+const numText = (v) => (prefs.unit === 'mm' ? String(Math.round(Number(v) || 0)) : lengthValue(Math.round(Number(v) || 0), prefs.unit));
+const dims = (...vals) => `${vals.map(numText).join(' × ')} ${unitCode()}`;
+const len = (v) => fmtLength(Math.round(Number(v) || 0));
 
 const store = useDesignStore();
 
@@ -17,7 +23,7 @@ const status = computed(() => {
   if (sel && sel.type === 'block') {
     const b = store.curBlock;
     selName = '预留块';
-    info = b ? `${b.w} × ${b.h} mm` : '';
+    info = b ? dims(b.w, b.h) : '';
   } else if (sel && sel.type === 'cabinet' && cb) {
     const body = bodyOf(cb);
     const pl = plinthOf(cb, body.bottom);
@@ -25,7 +31,7 @@ const status = computed(() => {
     selName = cb.name;
     const backMode = (cb.specs && cb.specs.backMode) === 'groove' ? '背板进槽' : '背板外盖';
     const railN = railsOf(cb).length;
-    info = `外框 ${cb.w} × ${cb.h} × ${cb.d} mm ｜ 柜身 ${Math.round(body.oh)} mm ｜ 留空 顶 ${body.top} / 底 ${body.bottom}` +
+    info = `外框 ${dims(cb.w, cb.h, cb.d)} ｜ 柜身 ${len(body.oh)} ｜ 留空 顶 ${len(body.top)} / 底 ${len(body.bottom)}` +
       ` ｜ ${styleName}` + (pl.hasKick ? ` ｜ 脚线 ${pl.plinthH}(退 ${pl.plinthBack})` : (body.bottom > 0 ? ' ｜ 踢脚留空' : '')) +
       ` ｜ ${backMode}` + (railN ? ` ｜ 拉条 ${railN}` : '');
   } else if (sel && sel.type === 'board' && cb) {
@@ -34,45 +40,45 @@ const status = computed(() => {
       const extra = c.type === 'door' ? (c.leaves === 2 ? ' · 双开' : (c.hinge === 'right' ? ' · 右开' : ' · 左开')) : '';
       const lbl = (cb.specs && cb.specs.labels && cb.specs.labels['cell:' + sel.boardIndex]) || '';
       selName = lbl || `${TYPE_NAMES[c.type]} ${sel.boardIndex + 1}`;
-      info = `${c.w} × ${c.h} mm${extra}${c.hidden ? ' ｜ 已隐藏' : ''}`;
+      info = `${dims(c.w, c.h)}${extra}${c.hidden ? ' ｜ 已隐藏' : ''}`;
     }
   } else if (sel && sel.type === 'decor' && cb) {
     const d = (cb.decos || []).find((k) => k.did === sel.decorId);
     if (d) {
       selName = d.name || '陈设';
       const zone = d.y + d.h <= 0.5 ? '柜顶' : (d.y < 0 ? '贴面' : '柜内');
-      info = `${d.w} × ${d.h} × ${d.d || 200} mm ｜ ${zone} ｜ x ${Math.round(d.x)} / y ${Math.round(d.y)}`;
+      info = `${dims(d.w, d.h, d.d || 200)} ｜ ${zone} ｜ x ${len(d.x)} / y ${len(d.y)}`;
     }
   } else if (sel && sel.type === 'panel' && cb) {
     const pn = (cb.panels || []).find((k) => k.pid === sel.pid);
     if (pn) {
       const lbl = (cb.specs && cb.specs.labels && cb.specs.labels['panel:' + pn.pid]) || '';
       selName = lbl || pn.name || '合并门板';
-      info = `${Math.round(pn.w)} × ${Math.round(pn.h)} mm ｜ ${pn.leaves === 2 ? '双开' : (pn.hinge === 'right' ? '右开' : '左开')}`;
+      info = `${dims(pn.w, pn.h)} ｜ ${pn.leaves === 2 ? '双开' : (pn.hinge === 'right' ? '右开' : '左开')}`;
     }
   } else if (sel && sel.type === 'opening' && store.curOpening) {
     /* M18：门窗洞口 */
     const op = store.curOpening;
     selName = op.kind === 'window' ? '窗洞' : '门洞';
-    info = `${Math.round(op.w)} × ${Math.round(op.h)} mm ｜ 距墙起点 ${Math.round(op.x)}` +
+    info = `${dims(op.w, op.h)} ｜ 距墙起点 ${len(op.x)}` +
       (op.kind === 'door'
         ? ` ｜ ${op.hinge === 'right' ? '右开' : '左开'} · ${op.swing < 0 ? '背面开' : '正面开'}`
-        : ` ｜ 窗台 ${Math.round(op.sill)} · 窗顶 ${Math.round(op.sill + op.h)}`);
+        : ` ｜ 窗台 ${len(op.sill)} · 窗顶 ${len(op.sill + op.h)}`);
   } else if (sel && sel.type === 'divider' && cb) {
     if (sel.dir === 'h') {
       const fixed = shelfTypeOf(cb, sel.pos) === 'fixed';
       selName = fixed ? '固定层板' : '活动层板';
-      info = `位置 ${sel.pos} mm ｜ ${fixed ? '三合一 / 木销固定，不打排钻' : '32mm 排钻 · 每层 4 个层板销'}`;
+      info = `位置 ${len(sel.pos)} ｜ ${fixed ? '三合一 / 木销固定，不打排钻' : '32mm 排钻 · 每层 4 个层板销'}`;
     } else {
       selName = '中竖板';
-      info = `位置 ${sel.pos} mm`;
+      info = `位置 ${len(sel.pos)}`;
     }
   }
 
   /* M18：墙面选中时带上墙厚（自定义墙厚在底栏一眼可见） */
   const aw = store.activeWall;
   if ((!sel || sel.type === 'wall') && aw) {
-    info = `${info} ｜ 墙厚 ${Math.round(Number(aw.thickness) || 120)} mm`;
+    info = `${info} ｜ 墙厚 ${len(Number(aw.thickness) || 120)}`;
   }
 
   /* 投影面积：柜体投影到墙面所占的面积（重叠柜体按并集只算一次） */

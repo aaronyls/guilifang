@@ -5,7 +5,7 @@
  *  - ?fresh=1 时既不读也不写，避免自动化测试互相污染
  * ============================================================= */
 
-import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices } from '../data/prices.js';
+import { BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, normalizeBoardPrices, normalizePricingMode } from '../data/prices.js';
 /* M2.1：平面轮廓派生（cornerR → outline），持久化时保持一致 */
 import { makePlanOutline } from './cabinet.js';
 import { doorStyleId } from '../data/doorStyles.js';
@@ -13,6 +13,8 @@ import { doorStyleId } from '../data/doorStyles.js';
 import { normalizeOpenings } from './openings.js';
 /* M19：台面参数 / 手工开孔 / 功能位规范化（唯一口径在 core/fixtures.js） */
 import { normalizeCounter, normalizeCutouts, normalizeFixtures } from './fixtures.js';
+/* P1 / M25：水电点位（wall.points[]）规范化 */
+import { normalizePoints } from './points.js';
 
 export const STORAGE_KEY = 'guilifang.project.v1';
 export const SCHEMA = 3;
@@ -66,6 +68,8 @@ export function normalizeWall(w, i, fallback = {}) {
   wall.counter = normalizeCounter(o.counter);
   wall.cutouts = normalizeCutouts(o.cutouts, wall);
   wall.fixtures = normalizeFixtures(o.fixtures, wall);
+  /* P1 / M25：水电点位图例（缺省 []，旧工程零变化） */
+  wall.points = normalizePoints(o.points, wall);
   return wall;
 }
 
@@ -312,6 +316,8 @@ export function normalizeProject(raw) {
       boardDoor: BOARD_TYPES[raw.boardDoor] ? raw.boardDoor : BOARD_DOOR_DEFAULT,
       /* M20：板材单价自定义覆盖（缺省 {}，旧工程零变化） */
       boardPrices: normalizeBoardPrices(raw.boardPrices),
+      /* M27：报价计价方式（缺省 net，旧工程零变化） */
+      pricingMode: normalizePricingMode(raw.pricingMode),
       savedAt: num(raw.savedAt, 0),
     },
     stats: { canvases: canvases.length, cabinets: totalCabs },
@@ -347,6 +353,8 @@ export function snapshot(state) {
     boardBody: state.boardBody,
     boardDoor: state.boardDoor,
     boardPrices: normalizeBoardPrices(state.boardPrices),
+    /* M27：报价计价方式随工程保存 */
+    pricingMode: normalizePricingMode(state.pricingMode),
     canvases: JSON.parse(JSON.stringify(state.canvases)),
   };
 }

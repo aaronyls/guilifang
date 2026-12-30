@@ -26,7 +26,9 @@
 import { cabinetDividerSegments } from './cabinet.js';
 import { leafCount, DOOR_GAP_MM } from './handles.js';
 import { fixtureSpec, fixtureName } from '../data/fixtures.js';
-import { fixtureRect, facadeRect, fixtureCenterX, fixturesForCabinet } from './fixtures.js';
+import {
+  fixtureRect, facadeRect, fixtureCenterX, fixturesForCabinet, counterRuns, fixtureCutouts,
+} from './fixtures.js';
 
 export const CHECK_RULE_NAMES = {
   'over-wall': '超出墙面',
@@ -46,6 +48,14 @@ export const CHECK_RULE_NAMES = {
   'fx-hood-align': '烟机与灶',
   'fx-dish-near-sink': '洗碗机距水槽',
   'fx-oven-under-hob': '灶下禁装电器',
+  /* P1 / M24：散热与操作净距全量规则 */
+  'fx-clearance': '冰箱散热',
+  'fx-hood-height': '烟机安装高度',
+  'fx-sink-hob-gap': '水槽灶间距',
+  'fx-steam-above-oven': '蒸烤箱上方',
+  'fx-washer-box': '洗衣机位净空',
+  'fx-counter-margin': '开孔距台面边',
+  'fx-counter-height': '台面高度',
 };
 
 const sign = (side) => (Number(side) < 0 ? -1 : 1);
@@ -207,8 +217,52 @@ export function checkRoom(room) {
   };
   walls.forEach((wall) => {
     const fxs = (wall && Array.isArray(wall.fixtures)) ? wall.fixtures.filter(Boolean) : [];
-    if (!fxs.length) return;
     const wallCabs = cabs.filter((cb) => (cb.wallId || (active && active.id)) === wall.id);
+
+    /* ---------------- P1：台面开孔边距 / 台面高度（按台面 run 与开孔实时派生） ---------------- */
+    const counterOn = !!(wall && wall.counter && wall.counter.on);
+    if (counterOn && fxs.length) {
+      const cutIssue = (level, rule, msg, extra) => {
+        issues.push({
+          key: `${rule}|${wall.id}|${extra.cutId || extra.runTopY || ''}`,
+          level, rule, ruleName: CHECK_RULE_NAMES[rule] || rule,
+          cabId: '', cabName: extra.cutName || '台面', wallId: wall.id, message: msg, ...extra,
+        });
+      };
+      const runsAll = [1, -1].flatMap((s) => counterRuns(wall, cabs, s).map((r) => ({ ...r, side: s })));
+      /* 开孔距台面各边 ≥ 50mm（运输 / 加工 / 受力） */
+      fixtureCutouts(wall, cabs).forEach((cut) => {
+        if (cut.runX1 == null || cut.runX2 == null) return;
+        const marginL = cut.x - cut.runX1;
+        const marginR = cut.runX2 - (cut.x + cut.w);
+        const run = runsAll.find((r) => r.side === sign(cut.side) && r.x1 <= cut.x + 1 && r.x2 >= cut.x + cut.w - 1);
+        const depth = (run && run.depth) || cut.depth || 620;
+        const marginF = depth - (cut.y + cut.h);
+        const marginB = cut.y;
+        const min = Math.min(marginL, marginR, marginF, marginB);
+        if (min < 50) {
+          const nm = cut.src === 'manual' ? (cut.label || '自留孔') : (cut.name || '开孔');
+          cutIssue('warn', 'fx-counter-margin',
+            `${nm}开孔距台面边最近仅 ${Math.round(Math.max(0, min))}mm（<50mm），运输与受力易开裂，建议内移或缩小孔`,
+            { cutId: cut.id, cutName: nm, fixtureId: cut.src === 'fixture' ? cut.fid : '', otherId: cut.id });
+        }
+      });
+      /* 台面完成面离地应在 780–920（灶/水槽常规 800–900；阳台盆 850–900） */
+      const seenTop = new Set();
+      runsAll.forEach((run) => {
+        const topAbs = Math.round((Number(wall.height) || 0) - run.topY);
+        const k = run.topY;
+        if (seenTop.has(k)) return;
+        seenTop.add(k);
+        if (topAbs < 780 || topAbs > 920) {
+          cutIssue('tip', 'fx-counter-height',
+            `台面完成面离地 ${topAbs}mm，偏离常规 800–900mm（建议按主要使用者身高调整）`,
+            { cutName: '台面', runTopY: k });
+        }
+      });
+    }
+
+    if (!fxs.length) return;
     const hostCabs = (fx) => wallCabs.filter((cb) => fixturesForCabinet(cb, { ...wall, fixtures: [fx] }).length > 0);
     const specOf = (fx) => fixtureSpec(fx);
     const byKind = (k) => fxs.filter((f) => f.kind === k);
@@ -218,12 +272,14 @@ export function checkRoom(room) {
       const sp = specOf(fx);
       const hosts = hostCabs(fx);
       const host0 = hosts[0];
-      const add = (level, rule, msg, otherId) => fxIssue(level, rule, wall, fx, msg, { cabId: host0 && host0.id, otherId });
+      const add = (level, rule, msg, otherId, extra = {}) => fxIssue(level, rule, wall, fx, msg, {
+        cabId: host0 && host0.id, otherId, ...extra,
+      });
       /* ① 净宽：占位宽 / 覆盖柜跨度 都要 ≥ niche.w */
       if (sp.niche && sp.niche.w > 0) {
         const need = sp.niche.w;
         if (Number(fx.w) + 20 < need) {
-          add('warn', 'fx-fit-width', `${fixtureName(fx)}位宽 ${Math.round(fx.w)}mm，需净宽 ${Math.round(need)}mm（差 ${Math.round(need - fx.w)}mm）`);
+          add('warn', 'fx-fit-width', `${fixtureName(fx)}位宽 ${Math.round(fx.w)}mm，需净宽 ${Math.round(need)}mm（差 ${Math.round(need - fx.w)}mm）`, undefined, { fix: 'fixture' });
         } else if (hosts.length) {
           const r = fixtureRect(fx);
           const span = Math.max(...hosts.map((cb) => {
@@ -231,7 +287,7 @@ export function checkRoom(room) {
             return Math.min(f.x2, r.x2) - Math.max(f.x1, r.x1);
           }));
           if (span + 20 < need) {
-            add('warn', 'fx-fit-width', `所在柜可用净宽 ${Math.round(span)}mm，${fixtureName(fx)}需 ${Math.round(need)}mm`);
+            add('warn', 'fx-fit-width', `所在柜可用净宽 ${Math.round(span)}mm，${fixtureName(fx)}需 ${Math.round(need)}mm`, undefined, { fix: 'fixture' });
           }
         }
       }
@@ -239,14 +295,14 @@ export function checkRoom(room) {
       if (sp.install === 'cabinet' && sp.niche && sp.niche.h > 0) {
         const need = sp.niche.h;
         if (Number(fx.h) + 20 < need) {
-          add('warn', 'fx-fit-height', `${fixtureName(fx)}开口高 ${Math.round(fx.h)}mm，需 ${Math.round(need)}mm（差 ${Math.round(need - fx.h)}mm）`);
+          add('warn', 'fx-fit-height', `${fixtureName(fx)}开口高 ${Math.round(fx.h)}mm，需 ${Math.round(need)}mm（差 ${Math.round(need - fx.h)}mm）`, undefined, { fix: 'fixture' });
         }
       }
       /* ③ 净深：所在柜进深（取覆盖柜的最小进深） */
       if (sp.niche && sp.niche.d > 0 && hosts.length) {
         const d = Math.min(...hosts.map((cb) => Number(cb.d) || 0));
         if (d + 10 < sp.niche.d) {
-          add('warn', 'fx-fit-depth', `柜深 ${Math.round(d)}mm < ${fixtureName(fx)}需净深 ${Math.round(sp.niche.d)}mm，机器会凸出或装不进`);
+          add('warn', 'fx-fit-depth', `柜深 ${Math.round(d)}mm < ${fixtureName(fx)}需净深 ${Math.round(sp.niche.d)}mm，机器会凸出或装不进`, undefined, { fix: 'fixture' });
         }
       }
       /* ④ 灶上烟机同轴 */
@@ -274,6 +330,88 @@ export function checkRoom(room) {
         const hobs = byKind('hob').filter((o) => sign(o.side) === sign(fx.side));
         const bad = hobs.find((o) => Math.abs(center(o) - center(fx)) < 200 && Number(fx.y) > Number(o.y));
         if (bad) add('warn', 'fx-oven-under-hob', `${fixtureName(fx)}装在燃气灶正下方，高温与燃气风险，建议移到高柜或邻跨`, bad.id);
+      }
+
+      /* ---------------- P1 / M24：散热 · 净距 · 操作台高度 ---------------- */
+      /* ⑦ 冰箱散热：上方净距 ≥50；与灶 / 烤箱 / 蒸烤箱 / 消毒柜水平净距 ≥100 */
+      if (fx.kind === 'fridge-free' || fx.kind === 'fridge-builtin') {
+        const topGap = Math.round(Number(fx.y) || 0);
+        if (topGap < 50) {
+          add('warn', 'fx-clearance', `${fixtureName(fx)}上方仅 ${topGap}mm（<50mm），散热不足且顶部无法检修`);
+        }
+        const heat = fxs.filter((o) => o.id !== fx.id && sign(o.side) === sign(fx.side)
+          && ['hob', 'oven', 'steam-oven', 'sterilizer'].includes(o.kind));
+        const near = heat.map((o) => {
+          const fxr = fixtureRect(fx);
+          const or = fixtureRect(o);
+          const gap = Math.max(0, Math.max(or.x1 - fxr.x2, fxr.x1 - or.x2));
+          return { o, gap };
+        }).sort((a, b) => a.gap - b.gap)[0];
+        if (near && near.gap < 100) {
+          add('warn', 'fx-clearance', `${fixtureName(fx)}距${fixtureName(near.o)}仅 ${Math.round(near.gap)}mm（<100mm），热源贴太近影响散热`, near.o.id);
+        }
+      }
+      /* ⑧ 烟机安装高度：底距台面 顶吸 650–750 / 侧吸 350–450（容差 ±10） */
+      if (fx.kind === 'hood-wall' || fx.kind === 'hood-side') {
+        const runs = counterRuns(wall, cabs, sign(fx.side));
+        const cx0 = center(fx);
+        const run = runs.find((r) => cx0 >= r.x1 - 1 && cx0 <= r.x2 + 1);
+        if (run) {
+          const H0 = Number(wall.height) || 0;
+          const counterAbs = H0 - run.topY;
+          const bottomAbs = H0 - ((Number(fx.y) || 0) + (Number(fx.h) || 0));
+          const gap = Math.round(bottomAbs - counterAbs);
+          const lo = Number(sp.height && sp.height.min) || 0;
+          const hi = Number(sp.height && sp.height.max) || 0;
+          if (lo && gap < lo - 10) {
+            add('warn', 'fx-hood-height', `烟机底距台面 ${gap}mm < ${lo}mm（偏低，易碰头），建议 ${lo}–${hi}mm`);
+          } else if (hi && gap > hi + 10) {
+            add('tip', 'fx-hood-height', `烟机底距台面 ${gap}mm > ${hi}mm（偏高，吸油烟效果下降），建议 ${lo}–${hi}mm`);
+          }
+        }
+      }
+      /* ⑨ 水槽与灶中心距 ≥600（建议 800–900） */
+      if (fx.kind === 'sink' || fx.kind === 'basin') {
+        const hobs = byKind('hob').filter((o) => sign(o.side) === sign(fx.side));
+        const near = hobs.map((o) => ({ o, d: Math.abs(center(o) - center(fx)) })).sort((a, b) => a.d - b.d)[0];
+        if (near && near.d < 600) {
+          add('warn', 'fx-sink-hob-gap', `水槽与灶中心距仅 ${Math.round(near.d)}mm（<600mm），洗切炒动线太挤，建议 800–900mm`, near.o.id);
+        }
+      }
+      /* ⑩ 蒸烤箱上方 450mm 内不再叠嵌电器 */
+      if (fx.kind === 'steam-oven' || fx.kind === 'oven') {
+        const above = fxs.find((o) => o.id !== fx.id && sign(o.side) === sign(fx.side)
+          && ['steam-oven', 'oven', 'microwave', 'sterilizer'].includes(o.kind)
+          && (Number(o.y) || 0) + (Number(o.h) || 0) <= (Number(fx.y) || 0) + 5
+          && (Number(fx.y) || 0) - ((Number(o.y) || 0) + (Number(o.h) || 0)) <= 450
+          && Math.min(Number(o.x) + Number(o.w), Number(fx.x) + Number(fx.w)) - Math.max(Number(o.x), Number(fx.x)) > 100);
+        if (above) {
+          const gapUp = Math.max(0, Math.round((Number(fx.y) || 0) - ((Number(above.y) || 0) + (Number(above.h) || 0))));
+          add('tip', 'fx-steam-above-oven', `${fixtureName(above)}紧贴${fixtureName(fx)}上方 ${gapUp}mm，蒸汽与散热叠加，建议错开或加隔热层`, above.id);
+        }
+      }
+      /* ⑪ 洗衣机位净空盒：净宽 / 净深 + 洗烘叠放净高 1700–1900 */
+      if (fx.kind === 'washer' || fx.kind === 'dryer') {
+        const niche = sp.niche || {};
+        if (niche.w && Number(fx.w) + 20 < niche.w) {
+          add('warn', 'fx-washer-box', `${fixtureName(fx)}位宽 ${Math.round(fx.w)}mm < 需净宽 ${Math.round(niche.w)}mm，机身塞不进`, undefined, { fix: 'fixture' });
+        }
+        if (niche.d && hosts.length) {
+          const d = Math.min(...hosts.map((cb) => Number(cb.d) || 0));
+          if (d + 10 < niche.d) {
+            add('warn', 'fx-washer-box', `柜深 ${Math.round(d)}mm < ${fixtureName(fx)}需净深 ${Math.round(niche.d)}mm（管线与机身凸出）`);
+          }
+        }
+        const pair = fxs.find((o) => o.id !== fx.id && sign(o.side) === sign(fx.side)
+          && ((fx.kind === 'washer' && o.kind === 'dryer') || (fx.kind === 'dryer' && o.kind === 'washer'))
+          && Math.min(Number(o.x) + Number(o.w), Number(fx.x) + Number(fx.w)) - Math.max(Number(o.x), Number(fx.x)) > 100);
+        if (pair && fx.kind === 'washer') {
+          const hiTop = Math.min(Number(fx.y) || 0, Number(pair.y) || 0);
+          const loBot = Math.max((Number(fx.y) || 0) + (Number(fx.h) || 0), (Number(pair.y) || 0) + (Number(pair.h) || 0));
+          const stackH = loBot - hiTop;
+          if (stackH < 1700) add('warn', 'fx-washer-box', `洗烘叠放净高仅 ${Math.round(stackH)}mm（<1700mm），叠放架与散热不足`);
+          else if (stackH > 1900) add('tip', 'fx-washer-box', `洗烘叠放净高 ${Math.round(stackH)}mm（>1900mm），上方取放偏高`);
+        }
       }
     });
   });

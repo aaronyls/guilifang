@@ -7,6 +7,7 @@ import { partsToCSV, PART_GROUPS } from '../core/parts.js';
 import { MATERIALS } from '../data/index.js';
 import { MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, thickFactor, BOARD_TYPES, boardUnitPrice } from '../data/prices.js';
 import { COST_CAT_NAMES } from '../core/parts.js';
+import { fmtMoney } from '../core/prefs.js';
 
 const store = useDesignStore();
 const tab = ref('detail');
@@ -19,7 +20,12 @@ const visible = computed({
 });
 
 const bom = computed(() => store.bom);
+const canvasName = computed(() => (store.room && store.room.name) || (store.wall && store.wall.name) || '');
 const summary = computed(() => bom.value.summary);
+/* M27：报价计价方式（net 板件净面积 / projection 投影面积）—— BOM 明细本身始终按板件净面积 */
+const isProjection = computed(() => store.pricingMode === 'projection');
+const projQuote = computed(() => summary.value.projection || { area: 0, unit: 0, total: 0 });
+const activeTotal = computed(() => (isProjection.value ? projQuote.value.total : summary.value.cost.total));
 
 const rows = computed(() => {
   let list = bom.value.parts;
@@ -55,12 +61,12 @@ const hardwareRows = computed(() => {
 });
 
 const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
-const money = (n) => '¥' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
+const money = (n) => fmtMoney(n);
 
 function onExportCSV() {
   if (!rows.value.length) { ElMessage.warning('没有可导出的板件'); return; }
-  const csv = partsToCSV(rows.value, { wallName: store.wall.name, summary: summary.value });
-  const base = `柜立方-开料单-${store.wall.name.replace(/[\\/:*?"<>|\s]/g, '')}-${stamp()}`;
+  const csv = partsToCSV(rows.value, { wallName: canvasName.value, summary: summary.value });
+  const base = `柜立方-开料单-${canvasName.value.replace(/[\\/:*?"<>|\s]/g, '')}-${stamp()}`;
   // 带 BOM 头，Excel 直接双击不乱码
   downloadText('\uFEFF' + csv, `${base}.csv`, 'text/csv;charset=utf-8');
   ElMessage.success(`已导出 ${rows.value.length} 行板件`);
@@ -98,9 +104,10 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
         <span class="u">m</span>
       </div>
       <div class="card total">
-        <span class="k">预估报价</span>
-        <b class="v">{{ money(summary.cost.total) }}</b>
-        <span class="u">材料 {{ money(summary.cost.material) }} × {{ summary.cost.factor }}（含加工/人工/利润）</span>
+        <span class="k">预估报价{{ isProjection ? ' · 投影面积' : '' }}</span>
+        <b class="v">{{ money(activeTotal) }}</b>
+        <span class="u" v-if="isProjection">投影 {{ projQuote.area }} ㎡ × 综合单价 {{ money(projQuote.unit) }}/㎡（含封边/五金/人工/利润）</span>
+        <span class="u" v-else>材料 {{ money(summary.cost.material) }} × {{ summary.cost.factor }}（含加工/人工/利润）</span>
       </div>
     </div>
 
@@ -166,7 +173,9 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
         <template #default="{ row }">{{ row.area.toFixed(2) }}</template>
       </el-table-column>
       <el-table-column prop="sheets" label="板材张数" width="90" align="right" />
-      <el-table-column prop="unit" label="单价 元/㎡" width="100" align="right" />
+      <el-table-column prop="unit" label="单价" width="100" align="right">
+        <template #default="{ row }">{{ fmtMoney(row.unit) }}</template>
+      </el-table-column>
       <el-table-column label="金额" width="100" align="right">
         <template #default="{ row }">{{ money(row.cost) }}</template>
       </el-table-column>
@@ -178,7 +187,9 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
     <el-table v-else :data="hardwareRows" height="416" size="small" border stripe>
       <el-table-column prop="name" label="五金" width="140" />
       <el-table-column prop="qty" label="数量" width="100" align="right" />
-      <el-table-column prop="price" label="单价" width="100" align="right" />
+      <el-table-column label="单价" width="100" align="right">
+        <template #default="{ row }">{{ money(row.price) }}</template>
+      </el-table-column>
       <el-table-column label="金额" width="120" align="right">
         <template #default="{ row }">{{ money(row.amount) }}</template>
       </el-table-column>
@@ -194,7 +205,12 @@ const GROUP_KEYS = Object.keys(PART_GROUPS);
 
     <div class="tip">
       计价板材：柜体 {{ summary.boardTypes.bodyName }} / 柜门 {{ summary.boardTypes.doorName }}（面板贴皮饰面不计价差；玻璃 / 镜面 / 金属按饰面单价）。
-      净锯尺寸 = 成品 − 两侧封边；报价 =（板材 + 封边 + 五金）× {{ summary.cost.factor }}。
+      <template v-if="isProjection">
+        当前预估报价按投影面积计价（投影 {{ projQuote.area }} ㎡ × 综合单价 {{ money(projQuote.unit) }}/㎡）；下方板件明细与金额仍按板件净面积汇总，可在报价弹窗切换计价方式。
+      </template>
+      <template v-else>
+        净锯尺寸 = 成品 − 两侧封边；报价 =（板材 + 封边 + 五金）× {{ summary.cost.factor }}。
+      </template>
       <template v-if="summary.shelves && summary.shelves.total">
         活动层板 {{ summary.shelves.adjustable }}（32mm 排钻 · 销 4/层）· 固定 {{ summary.shelves.fixed }}<template v-if="summary.rails"> · 拉条 {{ summary.rails }}</template>。
       </template>

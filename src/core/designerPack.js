@@ -11,13 +11,14 @@
  * ============================================================= */
 import {
   cabinetCellRows, downloadText, stamp,
-  buildFloorplanExportSVG, buildWallFaceSVG, buildCounterCutoutSVG,
+  buildFloorplanExportSVG, buildWallFaceSVG, buildCounterCutoutSVG, buildUtilityPointsSVG,
   wallFaceViews, cabinetTagMap, planShapeText,
 } from './exporters.js';
 import { fixtureSchedule } from './fixtures.js';
 import { buildBOM, cabinetFootprintArea, roomPlanFootprintArea } from './parts.js';
 import { roomInterferences } from './planGeom.js';
 import { BOARD_TYPES, boardUnitPrice } from '../data/prices.js';
+import { prefs, fmtMoney } from './prefs.js';
 import { UTILITY_WHERE_NAMES } from '../data/fixtures.js';
 import { getThreeApi } from './sceneBridge.js';
 import { CABICUBE_LOGO_URI as brandLogo } from '../brand/logo.js';
@@ -25,7 +26,10 @@ import { CABICUBE_LOGO_URI as brandLogo } from '../brand/logo.js';
 const esc = (v) => String(v == null ? '' : v)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const money = (n) => '¥ ' + Math.round(Number(n) || 0).toLocaleString('zh-CN');
+/* 默认 CNY 保持与旧版一致的「¥ 1,234」格式；切换币种后按参考汇率换算 */
+const money = (n) => (prefs.currency === 'CNY'
+  ? '¥ ' + Math.round(Number(n) || 0).toLocaleString('zh-CN')
+  : fmtMoney(n));
 
 /* 单个柜体的参数行 + 分格明细（编号走全空间映射，与平面图/立面图一致） */
 function cabinetTableRows(room, tags) {
@@ -98,6 +102,9 @@ export async function buildDesignerPackHTML(store, opts = {}) {
 
   const boardBody = BOARD_TYPES[store.boardBody] ? store.boardBody : 'particle';
   const boardDoor = BOARD_TYPES[store.boardDoor] ? store.boardDoor : 'particle';
+  /* M27：报价计价方式（net 板件净面积 / projection 投影面积） */
+  const pricingMode = store.pricingMode === 'projection' ? 'projection' : 'net';
+  const isProjection = pricingMode === 'projection';
 
   const rooms = store.canvases.map((room, i) => {
     const tags = cabinetTagMap(room);
@@ -115,6 +122,8 @@ export async function buildDesignerPackHTML(store, opts = {}) {
       /* M19：功能位与水电点位表 + 台面开孔图（与 store.scheduleOf / 3D 台面同源） */
       fx: (room.walls || []).flatMap((w) => fixtureSchedule(w, room.cabinets || []).rows),
       cutSheet: buildCounterCutoutSVG(room),
+      pointsSheet: buildUtilityPointsSVG(room),
+      pointsOn: (room.walls || []).some((w) => (w.points || []).length > 0),
       fxOn: (room.walls || []).some((w) => (w.counter && w.counter.on) || (w.fixtures || []).length),
       bom: buildBOM(room, { boardBody, boardDoor, boardPrices: store.boardPrices || {} }),
       proj: cabinetFootprintArea(room) || 0,
@@ -139,7 +148,8 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     a.plan += r.planArea;
     a.bandM += s.bandM || 0;
     a.material += (s.cost && s.cost.material) || 0;
-    a.total += (s.cost && s.cost.total) || 0;
+    a.netTotal += (s.cost && s.cost.total) || 0;
+    a.projTotal += (s.projection && s.projection.total) || 0;
     a.cabs += r.cabinets.length;
     a.walls += r.wallCount;
     a.faces += r.faces.length;
@@ -147,8 +157,10 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     a.cuts += (r.bom.cutouts || []).length;
     a.counter += (r.bom.counter && r.bom.counter.total) || 0;
     return a;
-  }, { pieces: 0, sheets: 0, area: 0, proj: 0, plan: 0, bandM: 0, material: 0, total: 0,
+  }, { pieces: 0, sheets: 0, area: 0, proj: 0, plan: 0, bandM: 0, material: 0, netTotal: 0, projTotal: 0, total: 0,
     cabs: 0, walls: 0, faces: 0, fx: 0, cuts: 0, counter: 0 });
+  /* M27：粗估价格跟随当前计价方式（净面积逐房合计 / 投影面积综合单价逐房合计） */
+  totals.total = isProjection ? totals.projTotal : totals.netTotal;
   const r2 = (v) => Math.round(v * 100) / 100;
   totals.area = r2(totals.area);
   totals.proj = r2(totals.proj);
@@ -232,13 +244,14 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     <div class="sumcard"><div class="k">板件数</div><div class="v">${totals.pieces}</div></div>
     <div class="sumcard"><div class="k">约需板材</div><div class="v">${totals.sheets} 张</div></div>
     <div class="sumcard"><div class="k">封边用量</div><div class="v">${totals.bandM} m</div></div>
-    <div class="sumcard"><div class="k">板材类型</div><div class="v" style="font-size:14px">柜体 ${bodyName} ¥${bodyPrice}/㎡<br>柜门 ${doorName} ¥${doorPrice}/㎡</div></div>
-    <div class="sumcard"><div class="k">粗估价格</div><div class="v">${money(totals.total)}</div></div>
+    <div class="sumcard"><div class="k">板材类型</div><div class="v" style="font-size:14px">柜体 ${bodyName} ${fmtMoney(bodyPrice)}/㎡<br>柜门 ${doorName} ${fmtMoney(doorPrice)}/㎡</div></div>
+    <div class="sumcard"><div class="k">粗估价格（${isProjection ? '按投影面积' : '按板件净面积'}）</div><div class="v">${money(totals.total)}</div></div>
     ${totals.fx ? `<div class="sumcard"><div class="k">功能位 / 台面孔</div><div class="v">${totals.fx} / ${totals.cuts}</div></div>
     <div class="sumcard"><div class="k">台面参考项</div><div class="v">${money(totals.counter)}</div></div>` : ''}
   </div>
   <div class="hint">投影面积 = 柜体投影到所在墙面的面积（同一面墙重叠只算一次，各墙分别并集后相加）；
-    占地 = 平面轮廓并集（转角 / 旋转柜真实占的地面）。两者口径不同，不能互相比较。</div>
+    占地 = 平面轮廓并集（转角 / 旋转柜真实占的地面）。两者口径不同，不能互相比较。
+    ${isProjection ? '预估报价按投影面积计价：投影面积 × 综合单价（由所选柜体 / 柜门板材单价折算，含封边 / 五金 / 人工 / 利润）。' : '预估报价按板件净面积计价：材料成本（板材 + 封边 + 五金）× 综合系数。'}</div>
 `;
 
   /* 每个空间：平面图 + 柜体参数 + 分格明细 + 各墙面展开立面 */
@@ -248,6 +261,11 @@ export async function buildDesignerPackHTML(store, opts = {}) {
     <div class="hint">墙长（输入长度）：${sizeTxt} mm　｜　投影 ${r.proj} ㎡　｜　占地 ${r.planArea} ㎡</div>
     <h3>平面布置图</h3>
     <div class="sheet nobreak">${r.plan}</div>`;
+
+    /* P1 / M25：水电点位图（墙面立面展开 + 点位表；不依赖柜体，放在空房间早退之前） */
+    if (r.pointsOn) {
+      h += `<h3>水电点位图</h3><div class="sheet nobreak" data-role="utility-points">${r.pointsSheet}</div>`;
+    }
 
     if (!r.cabinets.length) {
       h += `<p style="color:var(--ink2);font-size:12.5px">该空间暂无柜体。</p>`;
@@ -308,7 +326,10 @@ export async function buildDesignerPackHTML(store, opts = {}) {
           h += `<tr><td>${esc(it.label)}</td><td class="num">${it.qty}</td><td>${esc(it.unit)}</td>
             <td class="num">${money(it.price)}</td><td class="num">${money(it.amount)}</td><td>${esc(it.note)}</td></tr>`;
         });
-        h += `</table><div class="hint">台面 / 挡水 / 开孔加工费为<b>参考项</b>，不计入上方板材粗估价格（${money(r.bom.summary.cost.total)}），最终以台面厂报价为准。</div>`;
+        const roomQuote = isProjection
+          ? ((r.bom.summary.projection && r.bom.summary.projection.total) || 0)
+          : ((r.bom.summary.cost && r.bom.summary.cost.total) || 0);
+        h += `</table><div class="hint">台面 / 挡水 / 开孔加工费为<b>参考项</b>，不计入上方${isProjection ? '' : '板材'}粗估价格（${money(roomQuote)}），最终以台面厂报价为准。</div>`;
       }
     }
 

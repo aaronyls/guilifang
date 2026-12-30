@@ -11,6 +11,7 @@ import { cellIndexAt, panelAt, cabinetPlanFrame } from '../core/cabinet.js';
 import { DECOR_BY_ID } from '../data/decor.js';
 import { TYPE_NAMES } from '../data/index.js';
 import { ElMessage } from 'element-plus';
+import { snapOpeningX, snapFixtureX, snapPointX } from '../core/snapAlign.js';
 
 const store = useDesignStore();
 const stageEl = ref(null);
@@ -114,6 +115,8 @@ function floorplanTarget(ev) {
   const openingEl = t.closest('[data-opening]');
   /* M19：功能位符号（最上层） */
   const fixtureEl = t.closest('[data-fixture]');
+  /* P1：水电点位符号 */
+  const pointEl = t.closest('[data-point]');
   const wallEl = t.closest('[data-wall]');
   const cabEl = t.closest('[data-cab]');
   if (endEl) return { wallEl, endEl, cabEl, cornerEl, openingEl };
@@ -134,7 +137,7 @@ function floorplanTarget(ev) {
       };
     }
   }
-  return { wallEl, endEl: null, cabEl, cornerEl: null, openingEl, fixtureEl };
+  return { wallEl, endEl: null, cabEl, cornerEl: null, openingEl, fixtureEl, pointEl };
 }
 
 function selectWall(wallId) {
@@ -224,7 +227,7 @@ function startWallDraw(ev, ctm, vp) {
  *  墙体本体   → 选中并准备「整面平移」
  *  空白       → 清回墙面选择 */
 function onFloorplanDown(ev) {
-  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl, pointEl } = floorplanTarget(ev);
   const room = store.room || {};
   const ctm = captureCTM(svgEl());
   /* 拖拽期冻结取景（M3）：平面图 viewBox 随墙长/柜体位置变化实时重算会让画面轻微重排 */
@@ -287,6 +290,29 @@ function onFloorplanDown(ev) {
         type: 'fixtureMove', wallId, id, ctm,
         startX: ev.clientX, startY: ev.clientY, moved: false,
         offset: along - (Number(fx.x) || 0),
+      });
+      cursor.value = 'ew-resize';
+      return;
+    }
+  }
+
+  /* 1.7) P1 水电点位：选中并准备沿墙拖动（平面图里只改 x；离地高走右栏） */
+  if (pointEl) {
+    const wallId = pointEl.getAttribute('data-point-wall');
+    const id = pointEl.getAttribute('data-point');
+    const seg = (room.walls || []).find((w) => w.id === wallId);
+    const pt0 = seg && (seg.points || []).find((p) => p.id === id);
+    if (seg && pt0) {
+      const m = ptFromMatrix(ev, ctm);
+      const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+      const along = m
+        ? (m.x - (Number(seg.x) || 0)) * Math.cos(ar) + (m.y - (Number(seg.y) || 0)) * Math.sin(ar)
+        : (Number(pt0.x) || 0);
+      store.setSelection({ type: 'point', wallId, id });
+      store.drag = withVp({
+        type: 'pointMove', wallId, id, ctm,
+        startX: ev.clientX, startY: ev.clientY, moved: false,
+        offset: along - (Number(pt0.x) || 0),
       });
       cursor.value = 'ew-resize';
       return;
@@ -421,8 +447,11 @@ function onFloorplanMove(ev, svg) {
     if (!seg) return;
     const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
     const along = (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar);
-    const nx = Math.round((along - drag.offset) / 10) * 10;
-    if (typeof store.updateOpening === 'function') store.updateOpening(drag.wallId, drag.id, { x: nx }, { noCommit: true });
+    const op = (seg.openings || []).find((o) => o.id === drag.id);
+    if (!op) return;
+    const sn = snapOpeningX(seg, op, along - drag.offset, store.room.cabinets || [],
+      { threshold: store.showSnap ? 18 : -1 });
+    if (typeof store.updateOpening === 'function') store.updateOpening(drag.wallId, drag.id, { x: sn.value }, { noCommit: true });
     cursor.value = 'ew-resize';
     return;
   }
@@ -438,8 +467,32 @@ function onFloorplanMove(ev, svg) {
     if (!seg) return;
     const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
     const along = (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar);
-    const nx = Math.round((along - drag.offset) / 10) * 10;
-    store.updateFixture(drag.wallId, drag.id, { x: nx }, { noCommit: true });
+    const fx = (seg.fixtures || []).find((f) => f.id === drag.id);
+    if (!fx) return;
+    const sn = snapFixtureX(seg, fx, along - drag.offset, store.room.cabinets || [],
+      { threshold: store.showSnap ? 18 : -1 });
+    store.updateFixture(drag.wallId, drag.id, { x: sn.value }, { noCommit: true });
+    cursor.value = 'ew-resize';
+    return;
+  }
+  /* P1：水电点位沿墙拖动（吸附墙端 / 柜体边 / 功能位边 / 其他点位） */
+  if (drag && drag.type === 'pointMove') {
+    if (!drag.moved) {
+      if (!beyondSlop(drag, ev)) return;
+      drag.moved = true;
+      store.commit();
+    }
+    const pt = ptFromMatrix(ev, drag.ctm) || floorplanPt(ev, svg);
+    if (!pt) return;
+    const seg = (store.room.walls || []).find((w) => w.id === drag.wallId);
+    if (!seg) return;
+    const ar = ((Number(seg.angle) || 0) * Math.PI) / 180;
+    const along = (pt.x - (Number(seg.x) || 0)) * Math.cos(ar) + (pt.y - (Number(seg.y) || 0)) * Math.sin(ar);
+    const cur = (seg.points || []).find((p) => p.id === drag.id);
+    if (!cur) return;
+    const sn = snapPointX(seg, cur, along - drag.offset, store.room.cabinets || [],
+      { threshold: store.showSnap ? 18 : -1 });
+    store.updatePoint(drag.wallId, drag.id, { x: sn.value }, { noCommit: true });
     cursor.value = 'ew-resize';
     return;
   }
@@ -460,9 +513,9 @@ function onFloorplanMove(ev, svg) {
   }
   /* 无拖拽：手柄给抓手，柜体给手型，墙体本体给移动光标 */
   if (store.wallDraw) { cursor.value = 'crosshair'; return; }
-  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl } = floorplanTarget(ev);
+  const { wallEl, endEl, cabEl, cornerEl, openingEl, fixtureEl, pointEl } = floorplanTarget(ev);
   if (cornerEl || endEl) cursor.value = 'grab';
-  else if (openingEl || fixtureEl) cursor.value = 'ew-resize';
+  else if (openingEl || fixtureEl || pointEl) cursor.value = 'ew-resize';
   else if (cabEl) cursor.value = 'pointer';
   else if (wallEl) cursor.value = 'move';
   else cursor.value = 'default';
@@ -879,7 +932,7 @@ onBeforeUnmount(() => {
     ref="stageEl"
     class="canvas-stage"
     :class="{ 'is-floorplan': store.canvasMode === 'floorplan' }"
-    :style="{ transform: 'scale(' + store.zoom + ')', cursor }"
+    :style="{ transform: 'translate(var(--zoom-pan-x, 0px), var(--zoom-pan-y, 0px)) scale(' + store.zoom + ')', cursor }"
     v-html="svgString"
     @pointerdown="onMouseDown"
     @dblclick="onDblClick"
@@ -892,6 +945,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .canvas-stage {
   position: relative;
+  /* 缩放中心固定为自身中心；滚轮以光标为中心由 CanvasPanel 写入 --zoom-pan-x/y 平移补偿 */
   transform-origin: center center;
   touch-action: none;
 }

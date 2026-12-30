@@ -277,13 +277,13 @@ async (page) => {
   /* ================= G6 界面入口 ================= */
   await resetWall(3600, 2700);
   await page.waitForTimeout(400);
-  /* 底部预设区：场景 Tab 在第一个；M19 新增「阳台洗衣柜」→ 共 6 张场景卡 */
+  /* 底部预设区：场景 Tab 在第一个；M19 新增「阳台洗衣柜」，P1（M25）新增「餐边水吧 / 浴室柜」→ 共 8 张场景卡 */
   const sceneTab = page.locator('.preset-tabs .pt-tab', { hasText: '场景' });
   ok('G6.1 底部预设区有「场景」Tab', (await sceneTab.count()) === 1, `n=${await sceneTab.count()}`);
   await sceneTab.first().click();
   await page.waitForTimeout(250);
   const sceneCards = await page.locator('.scene-card').count();
-  ok('G6.2 场景 Tab 列出 6 个场景模板（含 M19 阳台洗衣柜）', sceneCards === 6, `n=${sceneCards}`);
+  ok('G6.2 场景 Tab 列出 8 个场景模板（含 M19 阳台洗衣柜 + P1 餐边水吧 / 浴室柜）', sceneCards === 8, `n=${sceneCards}`);
   await page.locator('.scene-card', { hasText: '整面衣柜墙' }).click();
   await page.waitForTimeout(500);
   const ui1 = await run(() => {

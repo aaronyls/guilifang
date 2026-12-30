@@ -15,6 +15,7 @@ import { SCALE, roomAnchor, wallFrame, localToWorld, worldToLocal, spaceBounds, 
 /* M19：台面派生 / 开孔 / 功能件目录 */
 import { counterRuns, fixtureCutouts, normalizeCounter, fixtureRect, fixtureDrops } from '../core/fixtures.js';
 import { fixtureSpec, fixtureName, COUNTER_MATS } from '../data/fixtures.js';
+import { snapOpeningX, snapOpeningSill, snapFixtureX, snapFixtureY } from '../core/snapAlign.js';
 
 const store = useDesignStore();
 
@@ -48,6 +49,7 @@ const MAT = {};         // 复用材质（墙/地/块/线框），避免重建�
  * wallFrames: wallId → { frame, seg, ww, wh, group }（重建时刷新） */
 const wallFrames = new Map();
 const wallSolidMap = new Map(); // M12：每面墙的墙身平面四边形（斜接切割），debug 用
+const wallBounds = new Map();   // M26：每面墙实体的世界包围盒（选中轮廓 / 快捷条锚点）
 /* 正在构建的墙段：buildCabinet 里的包围盒登记靠它判断「在哪面墙上」 */
 let buildSeg = null;
 /* 空间内最大墙厚（世界单位）：墙面用各自的 thickness，取景/地面用最大值 */
@@ -62,7 +64,12 @@ function maxWallTW() {
 const doorPivots = [];
 /* M14：抽屉滑出组（抽面 + 抽屉盒 + 把手挂进同一个 group；开门时沿 +Z 滑出 travel） */
 const drawerSlides = [];
-const DOOR_MAX = 1.75;  // 最大开启角 ≈ 100°
+/* M26：上翻门 / 下翻门枢轴（绕水平合页轴 rotation.x 开合；与平开门分开统计，避免旧口径被带偏） */
+const flapPivots = [];
+/* 最大开启角：以原 1.75rad（≈100°）的 85% 作为滑杆 100% —— 再大相邻门扇会互相穿模。
+ * 抽屉行程不折算，100% 仍按 travel 全行程抽出。 */
+const DOOR_ANGLE_FULL = 1.75;
+const DOOR_MAX = DOOR_ANGLE_FULL * 0.85;   // ≈ 1.4875rad（≈85.2°）
 let doorCur = 0;        // 当前开合进度 0..1
 
 const view = { theta: 0.62, phi: 0.32, dist: 62 };
@@ -170,6 +177,21 @@ function addOpeningTrim(wg, seg, op, wallTW) {
     glass.userData = { kind: 'openingGlass', wallId: seg.id, openingId: op.id, openingKind: op.kind };
     wg.add(glass);
   }
+  /* 不可见拾取面（整洞大小，略贴墙前表面）：让门洞中心也能点选/拖动 */
+  const pick = new THREE.Mesh(new THREE.PlaneGeometry(wW, hH), MAT.openingHit);
+  pick.position.set(cx, cy, 0.02);
+  pick.castShadow = false;
+  pick.receiveShadow = false;
+  pick.userData = { kind: 'openingHit', wallId: seg.id, openingId: op.id, openingKind: op.kind };
+  wg.add(pick);
+
+  /* 选中轮廓 / 快捷条锚点用的世界包围盒 */
+  const wp = toWorld(seg.id, cx, cy, 0);
+  openingBounds.set(`${seg.id}:${op.id}`, {
+    cx: wp.x, cy: wp.y, cz: wp.z,
+    w: Math.max(0.05, wW), h: Math.max(0.05, hH), d: Math.max(0.1, wallTW),
+    rot: rotOf(seg.id),
+  });
 }
 
 function addCyl(parent, radius, height, material, userData) {
@@ -306,6 +328,7 @@ function clearGroup() {
   group.clear();
   doorPivots.length = 0;
   drawerSlides.length = 0;
+  flapPivots.length = 0;
 }
 
 /* 把开合进度写进每个门扇的 rotation.y（合页在左 → 负角，在右 → 正角），
@@ -313,6 +336,8 @@ function clearGroup() {
 function applyDoorAngle(v) {
   const a = v * DOOR_MAX;
   for (const d of doorPivots) d.pivot.rotation.y = d.sign * a;
+  /* M26：翻门绕水平轴开合（合页在顶边 → rotation.x 负角，下沿朝 +Z 翻出；底边反之） */
+  for (const d of flapPivots) d.pivot.rotation.x = d.sign * a;
   for (const d of drawerSlides) d.group.position.z = d.travel * v;
 }
 
@@ -341,6 +366,8 @@ function ensureStaticMats() {
     MAT.wall = new THREE.MeshStandardMaterial({ color: 0xf7f6f3, roughness: 0.98, metalness: 0 });
     MAT.floor = new THREE.MeshStandardMaterial({ color: 0xf2f3f6, roughness: 0.95 });
     MAT.block = new THREE.MeshStandardMaterial({ color: 0x409eff, transparent: true, opacity: 0.18, roughness: 0.6 });
+    /* 洞口拾取面：透明不可见，覆盖整个门/窗洞，避免只能点细窗框（门洞中心是空的） */
+    MAT.openingHit = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide });
     MAT.blockEdge = new THREE.LineBasicMaterial({ color: 0x409eff });
     MAT.blockEdgeSel = new THREE.LineBasicMaterial({ color: 0xffd04a });
     MAT.axis = new THREE.LineBasicMaterial({ color: 0xb9bec7 });
@@ -982,8 +1009,20 @@ function buildCabinet(cb) {
           addHandles(slide, hc, bTop, D, udCell);
           drawerSlides.push({ group: slide, travel: +(boxD * 0.72).toFixed(4) });
         } else {
-          /* 翻门不做开合，直接贴在柜体前脸 */
-          addBox(g, leafW, ch - GAP, face, leafCx, cy, zc, mat, udCell);
+          /* M26：上翻门 / 下翻门 —— 绕水平合页轴开合（上翻合页在顶边、下翻合页在底边），
+           * 门扇与把手挂进同一个 pivot，随 doorOpen 进度一起翻起。 */
+          const isFlapUp = c.type === 'flapUp';
+          const fh = ch - GAP;
+          const hingeY = isFlapUp ? cy + fh / 2 : cy - fh / 2;
+          const flap = new THREE.Group();
+          flap.position.set(leafCx, hingeY, D);
+          const fmesh = addBox(flap, leafW, fh, face, 0, isFlapUp ? -fh / 2 : fh / 2, -face / 2, mat, udCell);
+          fmesh.userData = udCell;
+          flap.userData = udCell;
+          g.add(flap);
+          /* 轴心在顶边：负角把下沿推向 +Z；轴心在底边：正角把上沿推向 +Z */
+          flapPivots.push({ pivot: flap, sign: isFlapUp ? -1 : 1 });
+          addHandles(flap, hc, bTop, D, udCell, { px: leafCx, py: hingeY, pz: D });
         }
         continue;
       }
@@ -1011,7 +1050,6 @@ function buildCabinet(cb) {
       }
       addHandles(pivot, hc, bTop, D, udCell, { px: pivotX, py: cy, pz: D, leaf: k });
     }
-    if (c.type !== 'door' && c.type !== 'drawer') addHandles(g, hc, bTop, D, udCell);
   });
 
   /* M19：功能位同饰面装饰门（front:'panel'）—— 覆盖区原门被扣后补一整块 */
@@ -1269,6 +1307,41 @@ function buildCabinet(cb) {
     g.add(sh);
   }
 
+  /* P1 / M24：柜内功能位适配的 3D 表现（水槽柜底板防水 / 烤箱背板散热槽 / 灶下通风孔 / 过管孔）。
+   * 只做视觉提示，不参与拾取（raycast 置空），不改包围盒与 drops 口径。 */
+  if (drops && drops.extras && drops.extras.length) {
+    const extraUd = { kind: 'fixtureExtra' };
+    const noPick = (m) => { if (m) m.raycast = () => {}; return m; };
+    drops.hits.forEach((h) => {
+      const types = drops.extras.filter((e) => e.fid === h.fx.id).map((e) => e.type);
+      if (!types.length) return;
+      const wIn = Math.max(0.06, Math.min(h.iw, cb.w) * SCALE);
+      const cx = h.ix * SCALE + wIn / 2;
+      const zIn0 = innerZ0 + 0.004;
+      const zIn1 = Math.max(zIn0 + 0.05, D - inset - 0.004);
+      const zMid = (zIn0 + zIn1) / 2;
+      const zLen = Math.max(0.05, zIn1 - zIn0);
+      if (types.includes('waterproof')) {
+        noPick(addBox(g, Math.max(0.06, wIn - 0.04), 0.008, zLen, cx, botGap + t + 0.012, zMid, MAT.fx.steel, extraUd));
+      }
+      if (types.includes('ventSlot')) {
+        const yc = bTop - (h.iy + h.ih / 2) * SCALE;
+        const slotW = Math.max(0.08, wIn * 0.72);
+        [-0.05, 0, 0.05].forEach((dy) => {
+          noPick(addBox(g, slotW, 0.018, 0.006, cx, yc + dy, innerZ0 + 0.01, MAT.fx.dark, extraUd));
+        });
+      }
+      if (types.includes('ventHole')) {
+        const vw = Math.min(0.5, Math.max(0.2, wIn * 0.5));
+        noPick(addBox(g, vw, 0.06, 0.008, cx, botGap + t * 0.5 + 0.06, Math.max(0.05, D - 0.02), MAT.fx.dark, extraUd));
+      }
+      if (types.includes('pipeHole')) {
+        const px = Math.min(cx + wIn * 0.32, Math.max(0.08, W - 0.08));
+        noPick(addBox(g, 0.1, 0.01, 0.1, Math.max(0.08, px), botGap + t + 0.01, zIn0 + 0.08, MAT.fx.dark, extraUd));
+      }
+    });
+  }
+
   return g;
 }
 
@@ -1385,7 +1458,9 @@ function registerCellBounds(cb, c, i) {
   const wid = wallIdOf(cb);
   /* v3.6：面板跟着柜体一起转；v3.7：也要跟着换面 */
   const m = cabPlanToWall(cb, c.x + c.w / 2, cb.d / 2);
-  const wp = toWorld(wid, m.u * SCALE - ww / 2, y0 + (body.top + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, m.z * SCALE);
+  /* 单元格 y 相对「柜身顶」起算，世界高度 = y0 + (底板离地 + 柜身高度) − 格内 y。
+   * 曾误用 body.top（顶部留空）：带离地/留空的柜子选中框会整体下移（M26 修）。 */
+  const wp = toWorld(wid, m.u * SCALE - ww / 2, y0 + (body.bottom + body.oh) * SCALE - (c.y + c.h / 2) * SCALE, m.z * SCALE);
   cellBounds.set(`${cb.id}:${i}`, {
     cx: wp.x, cy: wp.y, cz: wp.z,
     w: c.w * SCALE, h: c.h * SCALE, d: D,
@@ -1397,6 +1472,21 @@ function registerCellBounds(cb, c, i) {
 function boundsOf(kind, id, extra) {
   if (kind === 'decor') return decorBounds.get(extra && extra.decorId) || null;
   if (kind === 'board') return cellBounds.get(`${id}:${extra && extra.boardIndex}`) || null;
+  /* M26：墙体选中轮廓 / 快捷条锚点（墙身四边形包围盒，多墙下按 wallId 精确取） */
+  if (kind === 'wall') {
+    const wid = (extra && (extra.wallId || extra.id))
+      || (store.selection && store.selection.wallId)
+      || store.activeWallId
+      || (store.activeWall && store.activeWall.id);
+    return wid ? wallBounds.get(wid) || null : null;
+  }
+  /* M23：门窗洞口包围盒（选中轮廓 / 快捷条） */
+  if (kind === 'opening') {
+    const wid = (extra && extra.wallId) || (store.selection && store.selection.wallId) || (store.activeWall && store.activeWall.id);
+    if (wid && openingBounds.has(`${wid}:${id}`)) return openingBounds.get(`${wid}:${id}`);
+    for (const [k, b] of openingBounds) { if (k.endsWith(':' + id)) return b; }
+    return null;
+  }
   /* M19：功能位包围盒在构建时登记（世界坐标，含背面墙 π 旋转） */
   if (kind === 'fixture') {
     const wid = (extra && extra.wallId) || (store.selection && store.selection.wallId) || (store.activeWall && store.activeWall.id);
@@ -1469,6 +1559,7 @@ function makeOutlineBox(b, material, dashed) {
 
 /* 重建 overlay：选中（深）+ 悬停（浅） */
 let outlineSel = null;
+let outlineSelBox = null;
 let outlineHover = null;
 let hoverKey = '';
 
@@ -1480,14 +1571,17 @@ function refreshOutline() {
     outlineRoot.remove(l);
     if (l.geometry) l.geometry.dispose();
   });  outlineSel = null;
+  outlineSelBox = null;
   outlineHover = null;
 
   const sel = store.selection;
-  if (sel && sel.type !== 'wall' && sel.id) {
+  /* M26：选中墙体（{type:'wall'} / {type:'wall', wallId}）同样画蓝框 + 标记锚点 */
+  if (sel && (sel.id || sel.type === 'wall')) {
     const b = boundsOf(sel.type, sel.id, sel);
     if (b) {
       outlineSel = makeOutlineBox(b, sel.type === 'divider' ? MAT.outlineDiv : MAT.outline, false);
       if (outlineSel) outlineRoot.add(outlineSel);
+      outlineSelBox = { cx: b.cx, cy: b.cy, cz: b.cz, w: b.w, h: b.h, d: b.d, rot: b.rot || 0 };
     }
   }
 
@@ -1764,7 +1858,7 @@ function updateAnchor() {
   if (!renderer || !camera || !container.value) return;
   const sel = store.selection;
   let b = null;
-  if (sel && sel.type !== 'wall' && sel.id) b = boundsOf(sel.type, sel.id, sel);
+  if (sel && (sel.id || sel.type === 'wall')) b = boundsOf(sel.type, sel.id, sel);
   if (!b) { setThreeAnchor(null); return; }
 
   const el = renderer.domElement;
@@ -1824,6 +1918,7 @@ function rebuild() {
   decorBounds.clear();
   cellBounds.clear();
   fixtureBounds.clear();
+  openingBounds.clear();
 
   const room = store.room;
   const walls = roomWalls();
@@ -1831,6 +1926,7 @@ function rebuild() {
   const anchor = roomAnchor(walls);
   wallFrames.clear();
   wallSolidMap.clear();
+  wallBounds.clear();
 
   /* 单墙：沿用 M2 的取景/地面口径（像素级等价，既有回归零破坏） */
   const wall0 = walls[0] || { length: (room && room.w) || 0, height: (room && room.h) || 0 };
@@ -1885,7 +1981,21 @@ function rebuild() {
     const solid = wallSolids.get(seg.id);
     const quad = solid ? solid.quad : [[-ww / SCALE / 2, 0], [ww / SCALE / 2, 0], [ww / SCALE / 2, wallTW / SCALE], [-ww / SCALE / 2, wallTW / SCALE]];
     const sVals = quad.map((q) => q[0]);
+    const dVals = quad.map((q) => q[1]);
     const lenMM = Math.round(Math.max(...sVals) - Math.min(...sVals));
+    /* M26：墙身世界包围盒（取实际墙身四边形：含接头外延 / 斜接），选中轮廓与快捷条锚点共用 */
+    {
+      const s0 = Math.min(...sVals), s1 = Math.max(...sVals);
+      const d0 = Math.min(...dVals), d1 = Math.max(...dVals);
+      const wc = localToWorld(fr, ((s0 + s1) / 2) * SCALE, wh / 2, -((d0 + d1) / 2) * SCALE);
+      wallBounds.set(seg.id, {
+        cx: wc.x, cy: wc.y, cz: wc.z,
+        w: Math.max(0.05, (s1 - s0) * SCALE),
+        h: Math.max(0.05, wh),
+        d: Math.max(0.05, (d1 - d0) * SCALE),
+        rot: fr.rad,
+      });
+    }
     if (store.showWall3d) {
       /* M18：门窗洞口 → openingPieces 把墙身拆成若干实心块（门楣 / 窗台 / 窗楣 / 墙垛），
        * 靠墙端的整高块仍用裁剪后的 quad 挤出 → 斜接端头照旧闭合。
@@ -2012,6 +2122,7 @@ let maxDepthRef = 0.6;
  * 所有几何 userData.kind='fixture'|'counter'，拾取与轮廓走既有链路。
  * ============================================================= */
 const fixtureBounds = new Map();   // `${wallId}:${fxId}` -> 世界包围盒
+const openingBounds = new Map();   // `${wallId}:${opId}` -> 世界包围盒（选中轮廓 / 快捷条锚点）
 
 function roundedRectShape(path, x, y, w, h, r) {
   const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
@@ -2041,6 +2152,19 @@ function fxHolder(wg, side, tw) {
   return h;
 }
 
+/** 台面外轮廓：只在「前口」两角做圆角（贴墙侧保持直角，与墙边贴合） */
+function roundedFrontShape(path, x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+  path.moveTo(x, y);
+  path.lineTo(x + w, y);
+  path.lineTo(x + w, y + h - rr);
+  if (rr) path.quadraticCurveTo(x + w, y + h, x + w - rr, y + h); else path.lineTo(x + w, y + h);
+  path.lineTo(x + rr, y + h);
+  if (rr) path.quadraticCurveTo(x, y + h, x, y + h - rr); else path.lineTo(x, y + h);
+  path.lineTo(x, y);
+  return path;
+}
+
 function addCounterRun(holder, seg, run, c, cuts, ww, wh, side) {
   const xa0 = fxLocalX(seg, side, ww, run.x1);
   const xb0 = fxLocalX(seg, side, ww, run.x2);
@@ -2048,11 +2172,22 @@ function addCounterRun(holder, seg, run, c, cuts, ww, wh, side) {
   const xb = Math.max(xa0, xb0);
   const D = run.depth * SCALE;
   const T = c.thick * SCALE;
-  const shape = roundedRectShape(new THREE.Shape(), xa, -D, xb - xa, D, 0.04);
+  const shape = roundedFrontShape(new THREE.Shape(), xa, -D, xb - xa, D, (Number(c.cornerR) > 0 ? Number(c.cornerR) * SCALE : 0.04));
   let holeCount = 0;
   cuts.forEach((cut) => {
     if (cut.side !== side) return;
     if (cut.x < run.x1 - 1 || cut.x + cut.w > run.x2 + 1) return;
+    if (cut.shape === 'circle') {
+      /* P1：圆形手挖孔（自留盆/自留灶圆孔）—— 直接往 Shape.holes 里塞圆路径 */
+      const cx0 = fxLocalX(seg, side, ww, cut.x + cut.w / 2);
+      const cy0 = -(cut.y + cut.h / 2) * SCALE;
+      const rad = Math.max(0.01, (Math.min(cut.w, cut.h) / 2) * SCALE);
+      const p = new THREE.Path();
+      p.absarc(cx0, cy0, rad, 0, Math.PI * 2, true);
+      shape.holes.push(p);
+      holeCount++;
+      return;
+    }
     const hx0 = fxLocalX(seg, side, ww, cut.x);
     const hx1 = fxLocalX(seg, side, ww, cut.x + cut.w);
     const hx = Math.min(hx0, hx1);
@@ -2455,6 +2590,13 @@ function initScene() {
       return out;
     },
     isReady: () => !!renderer,
+    /* 调试：当前 3D 拖动状态（洞口/功能位吸附验证） */
+    dragInfo: () => (objDrag ? {
+      kind: objDrag.kind, id: objDrag.id, fxId: objDrag.fxId, openingId: objDrag.openingId,
+      wallId: objDrag.wallId, side: objDrag.side, install: objDrag.install, armed: !!objDrag.armed, mmPerPxX: objDrag.mmPerPxX,
+      mmPerPxY: objDrag.mmPerPxY, signX: objDrag.signX, signY: objDrag.signY,
+      px: objDrag.px, py: objDrag.py, orig: objDrag.orig,
+    } : null),
     /* 调试 / 出图：直接设定球面相机（theta 方位角、phi 俯仰、dist 距离）
      * —— 自动化截图不用靠右键拖拽「蒙」一个角度 */
     setCam: (o = {}) => {
@@ -2540,8 +2682,14 @@ function initScene() {
       hoverKey,
       decorBounds: decorBounds.size,
       cellBounds: cellBounds.size,
+      wallBounds: wallBounds.size,
       /* 选中框是否跟着陈设朝向一起转（回归用） */
       selRot: outlineSel ? +outlineSel.rotation.y.toFixed(4) : null,
+      /* M26：当前选中包围盒（世界中心 + 尺寸），验证墙体 / 面板轮廓位置 */
+      selBox: outlineSelBox ? {
+        cx: +outlineSelBox.cx.toFixed(3), cy: +outlineSelBox.cy.toFixed(3), cz: +outlineSelBox.cz.toFixed(3),
+        w: +outlineSelBox.w.toFixed(3), h: +outlineSelBox.h.toFixed(3), d: +outlineSelBox.d.toFixed(3),
+      } : null,
     }),
     /* 各陈设旋转枢轴的实际角度：验证「数据改了、3D 模型真的转了」 */
     decorRotations: () => {
@@ -2637,8 +2785,16 @@ function initScene() {
       doors: doorPivots.length,
       drawers: drawerSlides.length,
       drawerZ: drawerSlides.map((d) => +d.group.position.z.toFixed(3)),
+      /* M26：上下翻门枢轴（绕水平轴 rotation.x 开合） */
+      flaps: flapPivots.length,
+      flapX: flapPivots.map((d) => +d.pivot.rotation.x.toFixed(4)),
+      flapParts: flapPivots.map((d) => d.pivot.children.length),
       doorAngle: +(doorCur * DOOR_MAX).toFixed(3),
       doorTarget: +(Number(store.doorOpen) || 0).toFixed(3),
+      doorCur: +Number(doorCur || 0).toFixed(4),
+      frames: frameCount,
+      disposed,
+      rafOn: !!rafId,
       wallVisible: !!store.showWall3d,
       /* M3：实体墙面网格数（每面墙一块，墙体显隐开关的守门断言） */
       wallMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'wall') n++; }); return n; })(),
@@ -2648,6 +2804,8 @@ function initScene() {
       counterMeshes: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'counter') n++; }); return n; })(),
       counterHoles: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'counter') n += o.userData.holes || 0; }); return n; })(),
       fixtureMeshes: (() => { let n = 0; group.traverse((o) => { if (o.userData && o.userData.kind === 'fixture') n++; }); return n; })(),
+      /* P1：功能位适配 3D 表现（防水盘 / 散热槽 / 通风孔 / 过管孔）网格数 */
+      fixtureExtras: (() => { let n = 0; group.traverse((o) => { if (o.isMesh && o.userData && o.userData.kind === 'fixtureExtra') n++; }); return n; })(),
       fixtureBoxes: [...fixtureBounds.entries()].map(([key, b]) => ({ key, cx: +b.cx.toFixed(2), cy: +b.cy.toFixed(2), cz: +b.cz.toFixed(2), w: +b.w.toFixed(2), h: +b.h.toFixed(2), d: +b.d.toFixed(2) })),
       wallT: +maxWallTW().toFixed(3),
       wallColor: MAT.wall ? '#' + MAT.wall.color.getHexString() : null,
@@ -2792,9 +2950,11 @@ function initScene() {
   }
 }
 
+let frameCount = 0;
 function animate() {
   if (disposed) return;
   rafId = requestAnimationFrame(animate);
+  frameCount++;
   const nowT = performance.now();
   const dt = lastDoorT ? Math.min(0.1, Math.max(0, (nowT - lastDoorT) / 1000)) : 1 / 60;
   lastDoorT = nowT;
@@ -2929,8 +3089,50 @@ function onPointerDown(e) {
   } else if (hit.kind === 'block') {
     store.setSelection({ type: 'block', id: hit.id });
   } else if (hit.kind === 'fixture') {
+    /* M23：3D 里可直接拖动功能位（水平沿墙 + 墙面/嵌入式可上下），带吸附对齐 */
+    const seg = wallSegOf({ wallId: hit.wallId });
+    const fx = seg && (seg.fixtures || []).find((f) => f.id === hit.id);
+    if (fx) {
+      store.setSelection({ type: 'fixture', wallId: seg.id, id: fx.id });
+      const sp = fixtureSpec(fx);
+      const side = Number(fx.side) < 0 ? -1 : 1;
+      const tw = Math.max(0.2, (Number(seg.thickness) || 120) * SCALE);
+      const sc = dragScaleAt(
+        { x: fx.x, y: fx.y, w: fx.w, h: fx.h, d: 500, wallId: seg.id },
+        side > 0 ? 0.35 : -(tw + 0.35),
+      );
+      objDrag = {
+        kind: 'fixture', id: seg.id, wallId: seg.id, fxId: fx.id,
+        orig: { x: fx.x, y: fx.y }, install: sp.install, side,
+        armed: false, px: e.clientX, py: e.clientY,
+        mmPerPxX: sc.x, mmPerPxY: sc.y, signX: sc.sx || 1, signY: sc.sy || 1,
+      };
+      renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
     store.setSelection({ type: 'fixture', wallId: hit.wallId, id: hit.id });
     return;
+  } else if (hit.kind === 'openingFrame' || hit.kind === 'openingGlass' || hit.kind === 'openingHit') {
+    /* M23：3D 里直接拖门窗洞口：沿墙改 x；窗洞还可上下改窗台高 */
+    const room = store.room;
+    const wall = (room.walls || []).find((w) => w.id === hit.wallId);
+    const op = wall && (wall.openings || []).find((o) => o.id === hit.openingId);
+    if (wall && op) {
+      store.setSelection({ type: 'opening', wallId: wall.id, id: op.id });
+      const H = Number(wall.height) || 2800;
+      const sc = dragScaleAt(
+        { x: op.x, y: H - (op.sill + op.h), w: op.w, h: op.h, d: wall.thickness || 120, wallId: wall.id },
+        ((Number(wall.thickness) || 120) * SCALE) / 2,
+      );
+      objDrag = {
+        kind: 'opening', id: wall.id, wallId: wall.id, openingId: op.id,
+        orig: { x: op.x, sill: op.sill },
+        armed: false, px: e.clientX, py: e.clientY,
+        mmPerPxX: sc.x, mmPerPxY: sc.y, signX: sc.sx || 1, signY: sc.sy || 1,
+      };
+      renderer.domElement.style.cursor = 'grabbing';
+      return;
+    }
   }
 
   const obj = hit.kind === 'block' ? store.blockById(hit.id) : store.cabinetById(hit.id);
@@ -3045,6 +3247,35 @@ function onPointerMove(e) {
       }
       return;
     }
+    if (objDrag.kind === 'fixture') {
+      const seg = (store.room.walls || []).find((w) => w.id === objDrag.wallId);
+      const fx = seg && (seg.fixtures || []).find((f) => f.id === objDrag.fxId);
+      if (!seg || !fx) return;
+      const th = { threshold: store.showSnap ? 18 : -1 };
+      const snX = snapFixtureX(seg, fx, objDrag.orig.x + dx * (objDrag.side || 1), store.room.cabinets || [], th);
+      const patch = { x: snX.value };
+      /* 台面器具的 y 由台面派生；落地电器（bay）保持落地 —— 只允许墙面 / 嵌入式上下拖 */
+      if (objDrag.install === 'wall' || objDrag.install === 'cabinet') {
+        const snY = snapFixtureY(seg, fx, objDrag.orig.y + dy, store.room.cabinets || [], th);
+        patch.y = snY.value;
+      }
+      store.updateFixture(seg.id, objDrag.fxId, patch, { noCommit: true });
+      return;
+    }
+    if (objDrag.kind === 'opening') {
+      const seg = (store.room.walls || []).find((w) => w.id === objDrag.wallId);
+      const op = seg && (seg.openings || []).find((o) => o.id === objDrag.openingId);
+      if (!seg || !op) return;
+      const th = { threshold: store.showSnap ? 18 : -1 };
+      const snX = snapOpeningX(seg, op, objDrag.orig.x + dx, store.room.cabinets || [], th);
+      const patch = { x: snX.value };
+      if (op.kind === 'window') {
+        const snS = snapOpeningSill(seg, op, objDrag.orig.sill - dy, store.room.cabinets || [], th);
+        patch.sill = snS.value;
+      }
+      store.updateOpening(seg.id, objDrag.openingId, patch, { noCommit: true });
+      return;
+    }
     store.moveObject(objDrag.kind, objDrag.id, objDrag.orig.x + dx, objDrag.orig.y + dy);
     return;
   }
@@ -3058,6 +3289,7 @@ function onPointerMove(e) {
   }
   const hit = pick(e);
   let tip = '';
+  const isOpeningHit = !!hit && (hit.kind === 'openingFrame' || hit.kind === 'openingGlass' || hit.kind === 'openingHit');
   if (hit && hit.kind !== 'wall' && hit.kind !== 'floor') {
     el.style.cursor = hit.kind === 'decor' && e.altKey ? 'ew-resize'
       : (e.shiftKey && hit.kind === 'decor' ? 'ns-resize' : 'move');
@@ -3065,13 +3297,16 @@ function onPointerMove(e) {
       ? '拖拽移动 · Shift 拖拽改离墙距离 · Alt 拖拽改朝向'
       : hit.kind === 'cell' ? '点击选中面板 · 拖拽移动柜体'
         : hit.kind === 'panel' ? '点击选中共用门板 · 拖拽移动柜体'
-        : hit.kind === 'cabinet' ? '点击选中柜体 · 拖拽移动' : '拖拽移动预留块';
+        : hit.kind === 'cabinet' ? '点击选中柜体 · 拖拽移动'
+          : (isOpeningHit || hit.kind === 'fixture') ? '拖拽移动 · 自动吸附对齐' : '拖拽移动预留块';
   } else {
     el.style.cursor = 'grab';
   }
   /* 悬停：浅色外轮廓（只在对象变化时写 state，不引起无谓重绘） */
+  const hoverType = isOpeningHit ? 'opening' : (hit && hit.kind === 'cell' ? 'board' : (hit && hit.kind));
+  const hoverId = isOpeningHit ? hit.openingId : (hit && hit.id);
   store.setHover(hit && hit.kind !== 'wall' && hit.kind !== 'floor' && hit.kind !== 'counter'
-    ? { type: hit.kind === 'cell' ? 'board' : hit.kind, id: hit.id, wallId: hit.wallId,
+    ? { type: hoverType, id: hoverId, wallId: hit.wallId,
         decorId: hit.decorId, boardIndex: hit.cellIndex, pid: hit.pid }
     : null);
 }
@@ -3088,7 +3323,12 @@ function onPointerUp() {
   if (renderer) renderer.domElement.style.cursor = 'grab';
 }
 
-/* 滚轮：以光标位置为中心缩放（先算光标在墙面的落点，再把观察中心朝它靠拢） */
+/* 滚轮：严格以光标所在位置为中心缩放。
+ * 做法：取光标射线与「过观察目标、垂直于视线」平面的交点 P；
+ * 相机与目标同时向 P 缩放 k = newDist / oldDist：
+ *   C' = P + k(C - P)，T' = P + k(T - P)
+ * 视线方向不变，且 P 在屏幕上的投影位置严格不变（曲面/柜体前方同样成立）。
+ * 旧实现把落点投到墙平面再乘 0.9，斜视角/柜体前脸会有明显漂移。 */
 function onWheel(e) {
   if (!THREE) return;
   e.preventDefault();
@@ -3097,21 +3337,29 @@ function onWheel(e) {
   const nd = Math.max(3, Math.min(500, oldDist * factor));
   if (Math.abs(nd - oldDist) < 0.001) return;
 
-  const p = pointOnWall(e);
-  if (p) {
-    const seg = ctxSeg();
-    const ww = ((seg && seg.length) || ctxSize().w) * SCALE;
-    const wh = ((seg && seg.height) || ctxSize().h) * SCALE;
-    /* 墙段局部落点 → 世界落点（多墙时观察中心要往世界坐标靠） */
-    const wp = toWorld(seg ? seg.id : null, p.x * SCALE - ww / 2, wh - p.y * SCALE, 0);
-    const k = 1 - nd / oldDist;   // 放大为正、缩小为负
-    SCALE_TARGET.x += (wp.x - SCALE_TARGET.x) * k * 0.9;
-    SCALE_TARGET.y += (wp.y - SCALE_TARGET.y) * k * 0.9;
-    if (roomWalls().length > 1) SCALE_TARGET.z += (wp.z - SCALE_TARGET.z) * k * 0.9;
-    if (roomWalls().length <= 1) {
-      // 单墙：限制观察中心，避免跑到墙外太远
-      SCALE_TARGET.x = Math.max(-ww, Math.min(ww, SCALE_TARGET.x));
-      SCALE_TARGET.y = Math.max(-wh * 0.5, Math.min(wh * 1.5, SCALE_TARGET.y));
+  const p = ndcFromEvent(e);
+  const rc = raycaster();
+  if (rc) {
+    rc.setFromCamera(new THREE.Vector2(p.x, p.y), camera);
+    const T = new THREE.Vector3(SCALE_TARGET.x, SCALE_TARGET.y, SCALE_TARGET.z);
+    const nrm = new THREE.Vector3(
+      camera.position.x - T.x, camera.position.y - T.y, camera.position.z - T.z,
+    ).normalize();
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, T);
+    const hit = new THREE.Vector3();
+    if (rc.ray.intersectPlane(plane, hit)) {
+      const k = nd / oldDist;
+      SCALE_TARGET.x = hit.x + (SCALE_TARGET.x - hit.x) * k;
+      SCALE_TARGET.y = hit.y + (SCALE_TARGET.y - hit.y) * k;
+      SCALE_TARGET.z = hit.z + (SCALE_TARGET.z - hit.z) * k;
+      /* 单墙：给一个宽松边界，避免极端缩放到墙外无限远 */
+      const seg = ctxSeg();
+      const ww = ((seg && seg.length) || ctxSize().w) * SCALE;
+      const wh = ((seg && seg.height) || ctxSize().h) * SCALE;
+      if (roomWalls().length <= 1) {
+        SCALE_TARGET.x = Math.max(-ww * 2, Math.min(ww * 2, SCALE_TARGET.x));
+        SCALE_TARGET.y = Math.max(-wh * 2, Math.min(wh * 3, SCALE_TARGET.y));
+      }
     }
   }
   view.dist = nd;

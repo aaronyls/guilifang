@@ -236,7 +236,7 @@ async (page) => {
     const s = window.__design;
     const cb = s.curCabinet;
     const info = window.__three.divDragInfo();
-    const ins = [...document.querySelectorAll('.right .el-input-number input')];
+    const ins = [...document.querySelectorAll('.right .dim input')];
     return {
       ok: true,
       drag: info ? { cur: info.cur, orig: info.orig } : null,
@@ -263,7 +263,7 @@ async (page) => {
     return {
       ok: true, sel: s.selection,
       cells: JSON.stringify((cb.cells || []).map((c) => [c.y, c.h])),
-      dom: [...document.querySelectorAll('.right .el-input-number input')].map((i) => i.value),
+      dom: [...document.querySelectorAll('.right .dim input')].map((i) => i.value),
     };
   });
   ok('G3.5 松手后落库：单元格变化且位置与显示一致',

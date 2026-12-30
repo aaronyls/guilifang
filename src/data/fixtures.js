@@ -57,7 +57,7 @@ export const COUNTER_SPLASH_UNIT = 90;
 /* on 默认 false：台面只在场景/用户显式开启时出现（衣柜墙、电视柜墙不该凭空长台面）。
  * 几何本身仍是「由地柜实时派生」，counter 只放参数，不存台面对象。 */
 export const COUNTER_DEFAULT = {
-  on: false, thick: 20, overhang: 20, back: 30, front: 0, mat: 'quartz',
+  on: false, thick: 20, overhang: 20, back: 30, front: 0, cornerR: 0, mat: 'quartz',
 };
 
 export const FIXTURES = [

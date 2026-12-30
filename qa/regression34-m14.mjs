@@ -157,7 +157,8 @@ async (page) => {
     const d = t.debug();
     return { ok: true, angle: d.doorAngle, target: d.doorTarget, drawers: d.drawers, info: t.drawerInfo(), z: d.drawerZ };
   });
-  ok('G2.4 开门 100%：门扇转开（角度接近 1.75 rad）', g1.ok && g1.angle > 1.6 && g1.target === 1, JSON.stringify([g1.angle, g1.target]));
+  /* M23：100% = 原最大开启角的 85%（1.75 × 0.85 ≈ 1.4875 rad），避免相邻门扇穿模 */
+  ok('G2.4 开门 100%：门扇转开（角度接近 1.4875 rad = 原 85%）', g1.ok && g1.angle > 1.42 && g1.angle < 1.56 && g1.target === 1, JSON.stringify([g1.angle, g1.target]));
   ok('G2.5 开门 100%：4 个抽屉全部抽出（位移 = 各自行程）',
     g1.ok && g1.info.length === 4 && g1.info.every((x) => x.travel >= 1.5 && x.travel <= 4.2 && Math.abs(x.z - x.travel) <= 0.08),
     JSON.stringify(g1.info));

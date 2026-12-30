@@ -28,6 +28,7 @@ import { fixtureDrops, fixtureCutouts, counterRuns, counterReference } from './f
 import {
   MATERIAL_PRICE, BAND_PRICE_PER_M, HARDWARE_PRICE, SHEET_AREA, thickFactor, LABOR_FACTOR,
   BOARD_TYPES, BOARD_BODY_DEFAULT, BOARD_DOOR_DEFAULT, SPECIAL_PANEL_MATS, boardUnitPrice,
+  PROJECTION_BOARD_COEF, PROJECTION_BODY_SHARE, PROJECTION_DOOR_SHARE,
 } from '../data/prices.js';
 
 export const PART_ROLE_NAMES = {
@@ -513,7 +514,10 @@ export function buildBOM(wall, opts = {}) {
 
   return {
     parts, byCab, hardware, extras, cutouts, counter,
-    summary: summarizeParts(parts, { hardware, boardBody: opts.boardBody, boardDoor: opts.boardDoor, boardPrices: opts.boardPrices }),
+    summary: summarizeParts(parts, {
+      hardware, boardBody: opts.boardBody, boardDoor: opts.boardDoor, boardPrices: opts.boardPrices,
+      projectionArea: cabinetFootprintArea(wall),
+    }),
   };
 }
 
@@ -522,11 +526,38 @@ export function buildBOM(wall, opts = {}) {
 const DOOR_ROLES = new Set(['door', 'drawer', 'flip']);
 export const COST_CAT_NAMES = { body: '柜体板材', door: '柜门板材', special: '特殊面板' };
 
+/* ---------- M27：投影面积计价（整包综合单价） ----------
+ * 投影面积由调用方给出（buildBOM 里用 cabinetFootprintArea(wall) 的并集口径）。
+ * 综合单价从当前所选板材单价折算：柜体 / 柜门板价按 70% / 30% 加权 × 展开系数 3.6 × 综合系数 2.2。
+ * 纯函数、无 store 依赖，unit 单测可直接跑。 */
+export const PRICING_MODE_NAMES = { net: '按板件净面积', projection: '按投影面积' };
+
+export function projectionPricing(opts = {}) {
+  const bodyKey = BOARD_TYPES[opts.boardBody] ? opts.boardBody : BOARD_BODY_DEFAULT;
+  const doorKey = BOARD_TYPES[opts.boardDoor] ? opts.boardDoor : BOARD_DOOR_DEFAULT;
+  const bodyUnit = boardUnitPrice(bodyKey, opts.boardPrices);
+  const doorUnit = boardUnitPrice(doorKey, opts.boardPrices);
+  const area = Math.max(0, Number(opts.area) || 0);
+  const blended = bodyUnit * PROJECTION_BODY_SHARE + doorUnit * PROJECTION_DOOR_SHARE;
+  const unitRaw = blended * PROJECTION_BOARD_COEF * LABOR_FACTOR;
+  const unit = Math.round(unitRaw);
+  const total = Math.round(area * unit);
+  return {
+    area: r2(area),
+    bodyKey, doorKey, bodyName: BOARD_TYPES[bodyKey].name, doorName: BOARD_TYPES[doorKey].name,
+    bodyUnit, doorUnit,
+    bodyShare: PROJECTION_BODY_SHARE, doorShare: PROJECTION_DOOR_SHARE,
+    coef: PROJECTION_BOARD_COEF, factor: LABOR_FACTOR,
+    blended: r2(blended), unitRaw: r2(unitRaw), unit, total,
+  };
+}
+
 /**
  * @param {Array} parts
- * @param {{hardware?:object, boardBody?:string, boardDoor?:string, boardPrices?:object}} opts
+ * @param {{hardware?:object, boardBody?:string, boardDoor?:string, boardPrices?:object, projectionArea?:number}} opts
  *   boardBody / boardDoor：柜体 / 柜门板材类型 key（颗粒板 particle / 多层板 plywood /
  *   大芯板 blockboard / 实木板 solid）。boardPrices：工程级自定义单价覆盖表（缺省用默认价）。
+ *   projectionArea：投影面积（㎡，并集口径）；不给则 projection.area = 0 / total = 0。
  *   面板花色（贴皮饰面）只影响外观不计价；玻璃 / 镜面 / 金属等特殊面材仍按饰面单价。
  */
 export function summarizeParts(parts, opts = {}) {
@@ -602,6 +633,10 @@ export function summarizeParts(parts, opts = {}) {
   const bandR = Math.round(bandCost);
   const hwR = Math.round(hardwareCost);
   const materialR = boardR + bandR + hwR;
+  /* M27：投影面积计价（整包综合单价；与净面积明细并列返回，由报价弹窗按计价方式选用） */
+  const projection = projectionPricing({
+    area: opts.projectionArea, boardBody: opts.boardBody, boardDoor: opts.boardDoor, boardPrices: opts.boardPrices,
+  });
 
   return {
     rows: parts.length,
@@ -631,6 +666,7 @@ export function summarizeParts(parts, opts = {}) {
       factor: LABOR_FACTOR,
       total: Math.round(materialR * LABOR_FACTOR),
     },
+    projection,
   };
 }
 

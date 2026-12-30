@@ -13,6 +13,8 @@ import {
 /* M19：台面带 / 开孔 / 功能位符号（与 3D、方案包同源派生） */
 import { normalizeCounter, counterRuns, fixtureCutouts, fixtureDrops } from './fixtures.js';
 import { fixtureSpec, fixtureName } from '../data/fixtures.js';
+/* P1 / M25：水电点位图例（平面图符号） */
+import { POINT_TYPES } from '../data/points.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 
@@ -1043,11 +1045,16 @@ export function drawPlanFixtures(sg, wall, room, c) {
   if (!wall) return '';
   const conf = normalizeCounter(wall.counter);
   const fxs = Array.isArray(wall.fixtures) ? wall.fixtures : [];
-  if (!conf.on && !fxs.length) return '';
+  const wpts = Array.isArray(wall.points) ? wall.points : [];
+  if (!conf.on && !fxs.length && !wpts.length) return '';
   const cabinets = (room && room.cabinets) || [];
   const cuts = fixtureCutouts(wall, cabinets);
-  const sides = [...new Set([1, ...fxs.map((f) => (Number(f.side) < 0 ? -1 : 1))])];
+  const sides = [...new Set([1,
+    ...fxs.map((f) => (Number(f.side) < 0 ? -1 : 1)),
+    ...wpts.map((p) => (Number(p.side) < 0 ? -1 : 1)),
+  ])];
   const sel = c.selFixture && c.selFixture.id ? c.selFixture : null;
+  const selPt = c.selPoint && c.selPoint.id ? c.selPoint : null;
   const cCounter = c.dark ? 'rgba(220,214,200,0.30)' : 'rgba(214,203,180,0.46)';
   const cCut = c.dark ? '#F3B36A' : '#B45309';
   const cFx = c.dark ? '#7EA6DC' : '#2563EB';
@@ -1059,6 +1066,11 @@ export function drawPlanFixtures(sg, wall, room, c) {
       out += `<polygon data-counter="1" points="${pts}" fill="${cCounter}" stroke="${c.cText}" stroke-width="12" style="pointer-events:none"/>`;
     });
     cuts.filter((k) => k.side === side).forEach((cut) => {
+      if (cut.shape === 'circle') {
+        const mid = planLocalToWorld(sg, 0, cut.x + cut.w / 2, cut.y + cut.h / 2, side);
+        out += `<circle data-cutout="${escXml(cut.id)}" data-cut-shape="circle" cx="${r2(mid.x)}" cy="${r2(mid.y)}" r="${r2(Math.min(cut.w, cut.h) / 2)}" fill="none" stroke="${cCut}" stroke-width="16" stroke-dasharray="60 40" style="pointer-events:none"/>`;
+        return;
+      }
       const pts = planPoly(sg, [[cut.x, cut.y], [cut.x + cut.w, cut.y], [cut.x + cut.w, cut.y + cut.h], [cut.x, cut.y + cut.h]], side);
       out += `<polygon data-cutout="${escXml(cut.id)}" points="${pts}" fill="none" stroke="${cCut}" stroke-width="16" stroke-dasharray="60 40" style="pointer-events:none"/>`;
     });
@@ -1073,6 +1085,17 @@ export function drawPlanFixtures(sg, wall, room, c) {
       out += `<text x="${r2(mid.x)}" y="${r2(mid.y + 30)}" text-anchor="middle" font-size="86" fill="${isSel ? c.cSel : cFx}" style="pointer-events:none">${escXml(fixtureName(fx))}</text>`;
       out += '</g>';
     });
+  });
+  /* P1：水电点位符号（画在墙内表面线上：小圆 + 类型字） */
+  wpts.forEach((pt) => {
+    const side = Number(pt.side) < 0 ? -1 : 1;
+    const mid = planLocalToWorld(sg, 0, Number(pt.x) || 0, 0, side);
+    const ty = POINT_TYPES[pt.type] || POINT_TYPES.socket10;
+    const isSel = !!selPt && selPt.id === pt.id && (!selPt.wallId || selPt.wallId === sg.id);
+    out += `<g data-point="${escXml(pt.id)}" data-point-wall="${escXml(sg.id)}" style="cursor:ew-resize">`;
+    out += `<circle cx="${r2(mid.x)}" cy="${r2(mid.y)}" r="${isSel ? 140 : 110}" fill="${isSel ? c.cSel : ty.color}" stroke="#ffffff" stroke-width="${isSel ? 34 : 18}"/>`;
+    out += `<text x="${r2(mid.x)}" y="${r2(mid.y + 36)}" text-anchor="middle" font-size="${ty.short.length > 2 ? 78 : 100}" fill="#ffffff" font-weight="700" style="pointer-events:none">${escXml(ty.short)}</text>`;
+    out += '</g>';
   });
   return out;
 }
@@ -1103,6 +1126,7 @@ export function renderFloorplanSVG(room, theme, selection, styleIdx, opts = {}) 
     cSel,
     dark,
     selFixture: selection && selection.type === 'fixture' ? { id: selection.id, wallId: selection.wallId } : null,
+    selPoint: selection && selection.type === 'point' ? { id: selection.id, wallId: selection.wallId } : null,
     cWin: dark ? '#7FB0E0' : '#4F86B8',
     cWinFill: dark ? 'rgba(90,140,190,0.26)' : 'rgba(150,190,225,0.34)',
     cDoor: dark ? '#C9A36B' : '#8A6A3A',
